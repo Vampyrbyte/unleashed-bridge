@@ -1,0 +1,6 @@
+---------------------------------------------------------------------------------------------------
+Version: 0.1.0
+Date: ????
+  Info:
+    - First release of Unleashed Bridge, the bridge mod for Factorio Unleashed.
+    - Based on the Zenith bridge 0.3.0 (GPL-3.0), renamed and rebranded. It can't be enabled together with the Zenith bridge (factorio-3d-bridge).

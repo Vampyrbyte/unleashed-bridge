@@ -1432,7 +1432,7 @@ rcon.print(asm.unit_number .. " " .. asm.position.x .. " " .. asm.position.y .. 
     live_lib.report(mb.get("m") == [["speed-module", 2]] and mb.get("n") == 1 and mb.get("de") == 1500 and mb.get("eff", {}).get("sp", 0) > 0,
            "hinfo: the beacon's modules, the machines it reaches, its effectivity and what it hands on (G12)", str(mb))
     live_lib.destroy_units([int(au), int(bu), int(pu)])
-    live_lib.mod_lua('package.loaded["__factorio-3d-bridge__/scripts/planets.lua"].territories_soon()')
+    live_lib.mod_lua('package.loaded["__unleashed-bridge__/scripts/planets.lua"].territories_soon()')
     msgs = c.pump(1.5, every=hello)
     terr = live_lib.of_type(msgs, "terr")
     si = live_lib.mod_lua("rcon.print(storage.f3d.puppet.surface.index)")

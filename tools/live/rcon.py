@@ -62,7 +62,7 @@ def mod_lua(code, port=None, timeout=10.0):
     """Runs Lua in the bridge mod's state (so storage is the bridge's) and returns what it
     rcon.prints. The lines are joined into one command, so a `--` comment would swallow the rest."""
     lines = " ".join(line.strip() for line in code.strip().splitlines())
-    return run("/c __factorio-3d-bridge__ " + lines, port=port, timeout=timeout).strip()
+    return run("/c __unleashed-bridge__ " + lines, port=port, timeout=timeout).strip()
 
 
 def main():

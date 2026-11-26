@@ -7,10 +7,10 @@ local ok, result = pcall(function()
 end)
 if ok then
   data:extend({ result })
-  log(string.format("[factorio-3d-bridge] graphics list: %d parts, %d bytes, fingerprint %s",
+  log(string.format("[unleashed-bridge] graphics list: %d parts, %d bytes, fingerprint %s",
     result.data.n, result.data.b, result.data.fp))
 else
-  log("[factorio-3d-bridge] graphics list not made: " .. tostring(result))
+  log("[unleashed-bridge] graphics list not made: " .. tostring(result))
 end
 
 -- The planets whose prototype has lightning (Fulgora), which the runtime API can't tell: planets.lua
@@ -29,7 +29,7 @@ end)
 if ok_planets then
   data:extend({ planets })
 else
-  log("[factorio-3d-bridge] planet list not made: " .. tostring(planets))
+  log("[unleashed-bridge] planet list not made: " .. tostring(planets))
 end
 
 -- Each minable entity's own mining_sound (J11), which the runtime API doesn't give: the sound Factorio
@@ -44,7 +44,7 @@ end)
 if ok_mining then
   data:extend({ mining })
 else
-  log("[factorio-3d-bridge] mining sound list not made: " .. tostring(mining))
+  log("[unleashed-bridge] mining sound list not made: " .. tostring(mining))
 end
 
 -- The character's steps from the prototypes (step 5 task 3a): each tile's, rail's, resource's and
@@ -57,5 +57,5 @@ end)
 if ok_steps then
   data:extend({ steps })
 else
-  log("[factorio-3d-bridge] step sound list not made: " .. tostring(steps))
+  log("[unleashed-bridge] step sound list not made: " .. tostring(steps))
 end

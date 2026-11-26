@@ -53,7 +53,7 @@ function M.throw(cmd)
   end
   local used, err = pcall(stack.use_capsule, c, target)
   if not used then
-    log("[factorio-3d-bridge] use_capsule: " .. tostring(err))
+    log("[unleashed-bridge] use_capsule: " .. tostring(err))
     puppet.message("Can't use " .. item_name)
   end
 end

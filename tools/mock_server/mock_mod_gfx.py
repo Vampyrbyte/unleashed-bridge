@@ -1,5 +1,5 @@
 """The mock's graphics list (`gfx`, docs/PROTOCOL.md), as the bridge's data stage makes it
-(mod/factorio-3d-bridge/scripts/gfx_extract.lua), for `mock_server.py --mod-gfx`.
+(mod/scripts/gfx_extract.lua), for `mock_server.py --mod-gfx`.
 
 The mock's world has no modded prototypes, so the list points some of its own at the fixture mod's
 pictures (tools/mod_tests/fixtures/zenith-gfx-test): the iron gear wheel's icon is the fixture's
@@ -52,7 +52,7 @@ class Sender:
         self.queue = []
 
     def welcome_fields(self, msg):
-        msg["mods"] = {"base": "2.1.24", "factorio-3d-bridge": "mock", FIXTURE: "1.0.0"}
+        msg["mods"] = {"base": "2.1.24", "unleashed-bridge": "mock", FIXTURE: "1.0.0"}
         msg["gf"] = fingerprint()
         msg["gn"] = len(parts())
         return msg

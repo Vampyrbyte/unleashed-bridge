@@ -1002,9 +1002,9 @@ st.quickbar = lua.table_from({"page": 3, "sel": 0, "items": {}})
 F.on_config(lua.table_from({"mod_changes": {"another-mod": {"old_version": "1.0.0", "new_version": "1.1.0"}}}, recursive=True))
 check(st.client is not None and st.techs_job is not None and g.storage.f3d_extra[PORT_OLD] is not None,
       "another mod's update leaves the bridge's clients and jobs alone")
-F.on_config(lua.table_from({"mod_changes": {"factorio-3d-bridge": {"old_version": "0.1.3", "new_version": "0.1.3"}}}, recursive=True))
+F.on_config(lua.table_from({"mod_changes": {"unleashed-bridge": {"old_version": "0.1.3", "new_version": "0.1.3"}}}, recursive=True))
 check(st.client is not None and st.techs_job is not None, "the same version of the bridge leaves them alone")
-F.on_config(lua.table_from({"mod_changes": {"factorio-3d-bridge": {"old_version": "0.1.1", "new_version": "0.1.3"}}}, recursive=True))
+F.on_config(lua.table_from({"mod_changes": {"unleashed-bridge": {"old_version": "0.1.1", "new_version": "0.1.3"}}}, recursive=True))
 check(st.client is None and st.techs_job is None and st.bi is None and st.hs_stage is None,
       f"a new version of the bridge drops the save's client and half-done jobs: {st.client} {st.techs_job} {st.bi} {st.hs_stage}")
 check(st.puppet.unit_number == old_unit and st.quickbar.page == 3 and st.outbox is not None and st.subs is not None,

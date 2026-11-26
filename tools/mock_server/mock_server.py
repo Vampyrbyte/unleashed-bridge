@@ -32,6 +32,11 @@ import socket
 import struct
 import time
 import zlib
+import sys
+
+# unleashed: protocol.py lives one folder up (tools/); the mock_* modules sit beside this file.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import mock_space
 import mock_machines
@@ -2134,7 +2139,7 @@ class MockGame(mock_info.InfoMixin):
         p = self.player
         welcome = self.surface_fields({"t": "welcome", "v": PROTOCOL, "mod": "mock", "u": p["unit"],
                                        "x": fixed(p["x"]), "y": fixed(p["y"]), "mp": True, "sq": 50, "sid": "mock",
-                                       "mods": {"base": "2.1.24", "factorio-3d-bridge": "mock"}})
+                                       "mods": {"base": "2.1.24", "unleashed-bridge": "mock"}})
         if getattr(self, "mod_gfx", None):
             self.mod_gfx.welcome_fields(welcome)
         mock_link.welcome_fields(welcome)

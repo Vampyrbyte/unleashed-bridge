@@ -16,12 +16,12 @@ import sys
 
 from lupa import lua52
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import protocol  # noqa: E402
 
 sys.stdout.reconfigure(errors="backslashreplace")
-MOD = ROOT / "mod" / "factorio-3d-bridge"
+MOD = ROOT / "mod"
 FAKE = pathlib.Path(__file__).with_name("fake_factorio.lua")
 CLIENT_PORT = 34201
 MAX_DATAGRAM = 65507
@@ -227,10 +227,10 @@ check(len(numbers) == len(binary.raw) and numbers == list(range(numbers[0], numb
       f"datagrams numbered without gaps, text and binary alike: {numbers[:8]}")
 
 # Binary costs about the bytes JSON does (fixed width against delta-coded text): reported, not checked.
-# The client's fixture (client/tests/fixtures/wire_frames.json, read by tests/bridge_fuzz_test.gd): a binary
+# The client fixture (tests/fixtures/wire_frames.json, also read by client decoder tests): a binary
 # datagram made here by protocol.py and the messages its JSON gives, so wire_decode.gd is held to the same
 # reading. --write-fixture writes it again after a format change.
-FIXTURE = ROOT / "client" / "tests" / "fixtures" / "wire_frames.json"
+FIXTURE = ROOT / "tests" / "fixtures" / "wire_frames.json"
 fixture_msgs = [
     {"t": "sky", "k": 7, "d": 1, "n": 0},
     {"t": "mv", "k": 7, "part": 1, "parts": 2, "p": 2, "l": [[12, 3, -2560, 768], [13, 4, 1024, -77, 250], [99999, 5, 0, 0, 0]]},
@@ -269,7 +269,7 @@ fixture = {"hex": datagram.hex(), "messages": fixture_msgs, "dg": 41}
 if "--write-fixture" in sys.argv:
     FIXTURE.write_text(json.dumps(fixture, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 check(FIXTURE.exists() and json.loads(FIXTURE.read_text(encoding="utf-8")) == fixture,
-      f"{FIXTURE.name} is what protocol.py makes (python tools/mod_tests/test_binary.py --write-fixture)")
+      f"{FIXTURE.name} is what protocol.py makes (python tests/test_binary.py --write-fixture)")
 
 text_mv = sum(len(json.dumps(m, separators=(",", ":"))) for d in binary.raw if d not in bins for m in protocol.split_datagram(d) if m["t"] == "mv")
 bin_mv = sum(6 + len(body) for d in bins for k, _, body in frames(d) if k == protocol.KIND_MV)

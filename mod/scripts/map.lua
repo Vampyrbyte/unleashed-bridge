@@ -1670,7 +1670,7 @@ function M.tick()
     local ok, err = pcall(trains_step, c)
     if not ok then
       mtr_jobs[storage.f3d] = nil
-      log("[factorio-3d-bridge] map trains: " .. tostring(err))
+      log("[unleashed-bridge] map trains: " .. tostring(err))
     end
   end
   for _, step in ipairs({ roboports_step, answer_landing_pad }) do

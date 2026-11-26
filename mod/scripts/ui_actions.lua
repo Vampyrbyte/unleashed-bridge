@@ -329,7 +329,7 @@ function M.fast(cmd)
     end
     local ok, err = pcall(belt_transfer, c, e, main, item, n, quality, hs)
     if not ok then
-      log("[factorio-3d-bridge] belt fast transfer: " .. tostring(err))
+      log("[unleashed-bridge] belt fast transfer: " .. tostring(err))
     end
     belt_lanes_changed({ e })
     puppet.send_inventory_now()

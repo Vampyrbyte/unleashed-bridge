@@ -13,7 +13,7 @@ empty table, whether world.record copes with every entity type, and how long a c
 takes.
 
 Every message received is checked with tools/protocol.py. Commands starting with /c run Lua in
-the mod's own state (`/c __factorio-3d-bridge__ ...`), which disables achievements for the save.
+the mod's own state (`/c __unleashed-bridge__ ...`), which disables achievements for the save.
 
 A second server instance on other ports (run-server.ps1 -UdpPort/-RconPort):
     python3 tools/live_check.py --factorio-port 34210 --client-port 34211 --rcon-port 34298

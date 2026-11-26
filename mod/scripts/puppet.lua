@@ -963,7 +963,7 @@ function finish_mining(c, e)
   if done and info then
     local ok, err = pcall(say_mined, c, info, before)
     if not ok then
-      log("[factorio-3d-bridge] mnd: " .. tostring(err))
+      log("[unleashed-bridge] mnd: " .. tostring(err))
     end
   end
   return done, reason
@@ -986,7 +986,7 @@ function M.mine_for_build(c, list)
           if ok then
             transport.send_now(msg)
           else
-            log("[factorio-3d-bridge] mnd: " .. tostring(msg))
+            log("[unleashed-bridge] mnd: " .. tostring(msg))
           end
         end
       end
@@ -995,7 +995,7 @@ function M.mine_for_build(c, list)
   if n > 0 then
     local ok, err = pcall(mined_after, c)
     if not ok then
-      log("[factorio-3d-bridge] mnd: " .. tostring(err))
+      log("[unleashed-bridge] mnd: " .. tostring(err))
     end
   end
   return n

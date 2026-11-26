@@ -258,7 +258,7 @@ defines = strict("defines", {
 -- script, commands, settings, log
 
 script = strict("LuaBootstrap", {
-  active_mods = { ["factorio-3d-bridge"] = "0.1.0", base = "2.1.23" },
+  active_mods = { ["unleashed-bridge"] = "0.1.0", base = "2.1.23" },
   on_init = function(f) F.on_init = f end,
   on_load = function(f) F.on_load = f end,
   on_configuration_changed = function(f) F.on_config = f end,

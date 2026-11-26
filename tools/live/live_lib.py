@@ -15,7 +15,7 @@ if str(TOOLS) not in sys.path:
 import protocol  # noqa: E402
 import rcon  # noqa: E402
 
-MOD = "__factorio-3d-bridge__"
+MOD = "__unleashed-bridge__"
 FACTORIO_PORT, CLIENT_PORT = 34200, 34201
 SECOND_CLIENT_PORT = 0
 SERVER_LOG = None

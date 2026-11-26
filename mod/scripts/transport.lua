@@ -129,7 +129,7 @@ local function send_datagram(port, data, types, bin)
   end
   if not ok and not warned then
     warned = true
-    log("[factorio-3d-bridge] send_udp failed: " .. tostring(err))
+    log("[unleashed-bridge] send_udp failed: " .. tostring(err))
   end
   sent_n, sent_bytes = sent_n + 1, sent_bytes + #data
 end
@@ -291,7 +291,7 @@ function M.poll()
   end
   if not ok and not warned then
     warned = true
-    log("[factorio-3d-bridge] UDP is unavailable (" .. tostring(err) .. "). Launch Factorio with --enable-lua-udp <port>.")
+    log("[unleashed-bridge] UDP is unavailable (" .. tostring(err) .. "). Launch Factorio with --enable-lua-udp <port>.")
   end
 end
 

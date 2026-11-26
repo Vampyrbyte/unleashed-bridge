@@ -1,13 +1,15 @@
 {
-  "name": "factorio-3d-bridge",
-  "version": "0.3.0",
-  "title": "Zenith Bridge",
-  "author": "Zenith",
-  "description": "The bridge for Zenith: streams the game over localhost UDP to the Zenith client (a separate program that draws it in 3D) and plays a character for it. Needs Factorio started with --enable-lua-udp <port>; on its own it changes nothing in the game.",
+  "name": "unleashed-bridge",
+  "version": "0.1.0",
+  "title": "Unleashed Bridge",
+  "author": "Vampyrbyte",
+  "description": "The bridge for Factorio Unleashed: streams the game over localhost UDP to the Unleashed client, a separate program that draws it in 2D at your display's refresh rate. Based on the Zenith bridge (GPL-3.0). Needs Factorio started with --enable-lua-udp <port>; on its own it changes nothing in the game.",
   "factorio_version": "2.1",
   "dependencies": [
     "base >= 2.1.0",
     "? space-age",
-    "(?) space-exploration-postprocess"
-  ]
+    "(?) space-exploration-postprocess",
+    "! factorio-3d-bridge"
+  ],
+  "homepage": "https://github.com/Vampyrbyte/unleashed-bridge"
 }

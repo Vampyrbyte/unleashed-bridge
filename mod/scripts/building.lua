@@ -304,7 +304,7 @@ local function clear_between(c, e, upgrade)
   end
   local ok, list = pcall(run_between, c, e)
   if not ok then
-    log("[factorio-3d-bridge] under_clear: " .. tostring(list))
+    log("[unleashed-bridge] under_clear: " .. tostring(list))
     return
   end
   if list then

@@ -162,7 +162,7 @@ function M.handshake(keep_view)
   transport.send_reliable(gfx.welcome_fields(M.surface_fields(surface, {
     t = "welcome",
     v = M.PROTOCOL,
-    mod = script.active_mods["factorio-3d-bridge"],
+    mod = script.active_mods["unleashed-bridge"],
     u = c and c.unit_number or 0,
     x = world.fixed(p.x),
     y = world.fixed(p.y),
@@ -596,7 +596,7 @@ end
 -- the save holds, so every peer ends up the same.
 function M.on_configuration_changed(data)
   M.each_client(M.init_storage)
-  local change = data and data.mod_changes and data.mod_changes["factorio-3d-bridge"]
+  local change = data and data.mod_changes and data.mod_changes["unleashed-bridge"]
   if change and change.old_version and change.old_version ~= change.new_version then
     log("[Zenith] the bridge went from " .. tostring(change.old_version) .. " to " .. tostring(change.new_version)
       .. ": this save's clients and their unfinished work are dropped")
@@ -1026,7 +1026,7 @@ local function dispatch(handler, msg, port)
   local ok, err = pcall(handler, msg, port)
   s.act_si = nil
   if not ok then
-    log("[factorio-3d-bridge] error handling '" .. msg.t .. "': " .. tostring(err))
+    log("[unleashed-bridge] error handling '" .. msg.t .. "': " .. tostring(err))
     transport.send_now({ t = "msg", text = "Bridge error: " .. tostring(err) })
   end
 end

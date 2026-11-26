@@ -11,6 +11,7 @@ import socket
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1]))  # unleashed: protocol.py is in tools/
 import mock_server  # noqa: E402
 import mock_space  # noqa: E402
 import mock_machines  # noqa: E402
@@ -1981,7 +1982,7 @@ check(not protocol.ext_problems({"t": "ext", "k": 1, "ch": "zenith-link-test", "
       and protocol.ext_problems({"t": "ext", "k": 1, "ch": "zenith-link-test", "err": ""}, "mod")
       and protocol.ext_problems({"t": "ext", "k": 1, "ch": "zenith-link-test", "err": "x", "d": 1}, "mod")
       and protocol.ext_problems({"t": "ext", "ch": "zenith-link-test", "err": "x"}, "client")
-      and protocol.ext_problems({"t": "ext", "ch": "factorio-3d-bridge", "d": 1}, "client"),
+      and protocol.ext_problems({"t": "ext", "ch": "unleashed-bridge", "d": 1}, "client"),
       "link: protocol.py takes the bridge's err and refuses an empty one, one with d, a client's, and the bridge's own channel")
 step(61)
 take()

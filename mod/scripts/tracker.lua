@@ -641,7 +641,7 @@ function M.register()
   script.on_event(defines.events.on_post_entity_died, function(event)
     local ok, err = pcall(corpses.on_post_entity_died, event)
     if not ok then
-      log("[factorio-3d-bridge] corpses: " .. tostring(err))
+      log("[unleashed-bridge] corpses: " .. tostring(err))
     end
     for _, corpse in pairs(event.corpses or {}) do
       if corpse.valid and registry.remnant_of(corpse.name) then

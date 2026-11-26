@@ -12,7 +12,7 @@ import sys
 
 from lupa import lua52
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import protocol  # noqa: E402
 
@@ -20,7 +20,7 @@ import protocol  # noqa: E402
 # and one character it lacks stopped the run with UnicodeEncodeError.
 sys.stdout.reconfigure(errors="backslashreplace")
 
-MOD = ROOT / "mod" / "factorio-3d-bridge"
+MOD = ROOT / "mod"
 
 failures = []
 

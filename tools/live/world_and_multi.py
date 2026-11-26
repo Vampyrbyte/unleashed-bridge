@@ -117,7 +117,7 @@ if g then made[#made + 1] = g.unit_number end
 rcon.print(table.concat(made, " "))""".replace("\n", " "))
     units = [int(u) for u in out.split() if u.isdigit()]
     # The entity scan (turrets, ghosts) runs at most every 600 ticks: start one now.
-    live_lib.mod_lua('package.loaded["__factorio-3d-bridge__/scripts/alerts.lua"].reset()')
+    live_lib.mod_lua('package.loaded["__unleashed-bridge__/scripts/alerts.lua"].reset()')
     msgs = c.pump(4.0, every=hello)
     al = live_lib.of_type(msgs, "al")
     kinds = {rec[0]: rec for rec in al[-1]["l"]} if al else {}
@@ -345,7 +345,7 @@ def check_sprint(c, hello):
         {"t": "ext", "ch": LINK_CH, "d": {"a": {"b": {"c": {"d": [[[[[[[[1]]]]]]]]}}}}},
         {"t": "ext", "ch": LINK_CH, "d": 1, "extra": "field", "r": 5}, {"t": "ext", "ch": "/", "d": 1},
         {"t": "ext", "ch": "../" + LINK_CH, "d": 1}, {"t": "ext", "ch": "level", "d": 1}, {"t": "ext", "ch": "base", "d": 1},
-        {"t": "ext", "ch": "factorio-3d-bridge", "d": {"echo": "to the bridge"}},
+        {"t": "ext", "ch": "unleashed-bridge", "d": {"echo": "to the bridge"}},
     ]
     for m in garbage:
         c.send(m)
@@ -428,7 +428,7 @@ def check_sprint(c, hello):
     live_lib.report(not on_closed and still and raised_n == 1 and "step 'link'" not in status,
            "link: then the closed channel drops quietly (nothing raised or sent), the mod's other topic still answers",
            f"on the closed channel {on_closed}, other topic {bool(still)}, raised {raised_n}")
-    barrier_forget = live_lib.mod_lua("local b = package.loaded['__factorio-3d-bridge__/scripts/barrier.lua'] "
+    barrier_forget = live_lib.mod_lua("local b = package.loaded['__unleashed-bridge__/scripts/barrier.lua'] "
                              "if b and b.forget then b.forget('link') b.forget('packet') end rcon.print('ok')")
     live_lib.mod_lua("for sid, ch in pairs(storage.f3d_parked or {}) do if ch.valid then ch.destroy() end end storage.f3d_parked = {} rcon.print('ok')")
     c.pump(0.5, every=hello)
@@ -476,7 +476,7 @@ rcon.print(tostring(left))""".replace("\n", " "))
     live_lib.report(out == "0", "building over remnants removes them in the game (the client drops them on the add)", out)
     # A linked belt's end (linked_belt_type).
     out = live_lib.mod_lua(f"""
-local world = package.loaded['__factorio-3d-bridge__/scripts/world.lua']
+local world = package.loaded['__unleashed-bridge__/scripts/world.lua']
 local s = storage.f3d.puppet.surface
 local e = s.create_entity({{ name = 'linked-belt', position = {{ {ax}, {ay + 4} }}, force = 'player' }})
 if not e then rcon.print('none') return end
@@ -492,7 +492,7 @@ def check_mod_graphics(c, hello, welcome):
     parts on `gfx`. Run with the fixture mod tools/mod_tests/fixtures/zenith-gfx-test in the
     server's mods to check its own entries; without it only the base game's are checked."""
     mods = welcome.get("mods", {})
-    live_lib.report(isinstance(mods, dict) and mods.get("base") and mods.get("factorio-3d-bridge"),
+    live_lib.report(isinstance(mods, dict) and mods.get("base") and mods.get("unleashed-bridge"),
            "modgfx: the welcome lists the game's mods (script.active_mods)", str(mods)[:200])
     fp, n = welcome.get("gf"), welcome.get("gn")
     live_lib.report(isinstance(fp, str) and isinstance(n, int) and n > 0, "modgfx: the welcome names the graphics list", f"gf={fp} gn={n}")
@@ -645,7 +645,7 @@ def check_save(c, hello):
            f"{len(trl)}/{want_trains}: " + ", ".join(f"#{r[0]} {r[1]} {r[3]}" for r in trl[:4]))
     if want_trains:
         info = json.loads(live_lib.mod_lua(
-            "local tr = package.loaded['__factorio-3d-bridge__/scripts/trains.lua'] "
+            "local tr = package.loaded['__unleashed-bridge__/scripts/trains.lua'] "
             "local t = game.train_manager.get_trains({ force = storage.f3d.puppet.force })[1] "
             "local stop = game.train_manager.get_train_stops({ force = storage.f3d.puppet.force })[1] "
             "rcon.print(helpers.table_to_json({ tr = tr.train_info(t.front_stock), stop = stop and tr.stop_info(stop) or {} }))"))
@@ -665,7 +665,7 @@ def check_save(c, hello):
                                      "condition": {"first_signal": {"type": "item", "name": "coal"}, "comparator": "<", "constant": 5}}],
                      "targets": [{"station": stop_name, "wait_conditions": [{"type": "inactivity", "compare_type": "and", "ticks": 300}]}]}
         back = json.loads(live_lib.mod_lua(
-            "local tr = package.loaded['__factorio-3d-bridge__/scripts/trains.lua'] "
+            "local tr = package.loaded['__unleashed-bridge__/scripts/trains.lua'] "
             "local t = game.train_manager.get_trains({ force = storage.f3d.puppet.force })[1] local e = t.front_stock "
             "local sch = t.get_schedule() local records, interrupts, manual = sch.get_records(), sch.get_interrupts(), t.manual_mode "
             f"tr.set_interrupts(e, {{ interrupts = helpers.json_to_table({json.dumps(json.dumps([interrupt]))}) }}) "
@@ -682,7 +682,7 @@ def check_save(c, hello):
                f"interrupts {[i.get('name') for i in ints]}, current record {cur}")
     # Logistic chests in the save: what a machine screen shows is every active section's requests.
     chests = json.loads(live_lib.mod_lua(
-        "local lg = package.loaded['__factorio-3d-bridge__/scripts/logistics.lua'] local out = {} "
+        "local lg = package.loaded['__unleashed-bridge__/scripts/logistics.lua'] local out = {} "
         "for _, s in pairs(game.surfaces) do for _, e in pairs(s.find_entities_filtered({ type = 'logistic-container', limit = 400 })) do "
         "local ok, secs = pcall(e.get_logistic_sections) if ok and secs and #out < 40 then local n = 0 "
         "for _, sec in pairs(secs.sections) do if sec.active then for _, f in pairs(sec.filters) do if f.value and f.value.name then n = n + 1 end end end end "
@@ -946,7 +946,7 @@ def check_console(c, hello, cheat=False):
     live_lib.report(out == "players ok", "console: game.print answers too, and game.players is untouched", out)
     out = rcon.run(lua_command("/sc game.player.no_such_field = game.player.nothing_here.x")).strip()
     live_lib.report(out.startswith("Error: ") and "game.player" in out, "console: an error comes back as the answer", out)
-    out = rcon.run(lua_command("/c __factorio-3d-bridge__ game.player.print(storage.f3d.puppet == game.player.character and 'mod state')")).strip()
+    out = rcon.run(lua_command("/c __unleashed-bridge__ game.player.print(storage.f3d.puppet == game.player.character and 'mod state')")).strip()
     live_lib.report(out == "mod state", "console: /c __mod__ keeps the mod's state", out)
     who = rcon.run("/sc rcon.print(remote.call('zenith', 'player') and 'player' or 'none')").strip()
     print(f"     (the bridge plays {'a LuaPlayer' if who == 'player' else 'its own character, no LuaPlayer'})")
@@ -1103,7 +1103,7 @@ def check_barrier(c, hello):
 local t for _, tech in pairs(game.forces.player.technologies) do
   if not tech.researched and tech.enabled and tech.level == tech.prototype.max_level then t = tech break end end
 if not t then rcon.print('none') return end
-local m = package.loaded['__factorio-3d-bridge__/scripts/crafting.lua']
+local m = package.loaded['__unleashed-bridge__/scripts/crafting.lua']
 local orig = m.invalidate
 m.invalidate = function() error('barrier check: a handler failing') end
 local ok, err = pcall(function() t.researched = true end)
@@ -1119,7 +1119,7 @@ rcon.print(tostring(ok) .. ' ' .. tostring(done) .. ' ' .. t.name .. ' ' .. tost
     msgs = c.pump(1.0, every=hello)
     live_lib.report(live_lib.of_type(msgs, "sky") or live_lib.of_type(msgs, "me"), "barrier: the bridge keeps sending after the handler failed",
            f"{len(msgs)} messages")
-    live_lib.mod_lua("local b = package.loaded['__factorio-3d-bridge__/scripts/barrier.lua'] "
+    live_lib.mod_lua("local b = package.loaded['__unleashed-bridge__/scripts/barrier.lua'] "
             "b.forget('research') b.forget('on_research_finished') rcon.print('ok')")
     left = step_errors()
     live_lib.report(left.keys() == before.keys(), "barrier: the check's failures are forgotten, the rest kept", str(list(left))[:200])

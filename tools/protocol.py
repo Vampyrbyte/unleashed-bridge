@@ -1558,7 +1558,7 @@ EXT_MAX_BYTES = 4096
 EXT_MAX_CHANNEL = 128
 _EXT_MOD_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 # The bridge's own mod is no add-on's channel.
-EXT_BRIDGE_MOD = "factorio-3d-bridge"
+EXT_BRIDGE_MOD = "unleashed-bridge"
 # A companion mod's error sent back (`err`): at most this many bytes of its text.
 EXT_MAX_ERROR = 1000
 

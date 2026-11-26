@@ -90,7 +90,7 @@ local function move_inventory(a, b, to, ground)
       end
     end)
     if not ok then
-      log("[factorio-3d-bridge] couldn't move slot " .. i)
+      log("[unleashed-bridge] couldn't move slot " .. i)
     end
   end
   local ok, filters = pcall(function() return a.supports_filters() end)

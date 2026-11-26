@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scan all mod/factorio-3d-bridge/**/*.lua files for duplicate Factorio event registrations.
+"""Scan all mod/**/*.lua files for duplicate Factorio event registrations.
 
 Factorio's `script.on_event(event_id, handler)` silently overwrites any earlier handler
 for the same `defines.events.<name>`, so accidental duplicate registrations across modules
@@ -13,8 +13,8 @@ import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-MOD_DIR = ROOT / "mod" / "factorio-3d-bridge"
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+MOD_DIR = ROOT / "mod"
 
 _ON_EVENT_RE = re.compile(
     r"script\.on_event\s*\(\s*(\{[^}]*\}|defines\.events\.[A-Za-z0-9_]+)",

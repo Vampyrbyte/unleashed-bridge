@@ -194,7 +194,7 @@ def run_handshake_and_world(c):
     # belt_items.lua works a straight belt's item positions out from where its lines start, read
     # once per update; compare with get_line_item_position for single belts facing each way.
     out = live_lib.mod_lua(f"""
-    local s = storage.f3d.puppet.surface local bi = package.loaded["__factorio-3d-bridge__/scripts/belt_items.lua"]
+    local s = storage.f3d.puppet.surface local bi = package.loaded["__unleashed-bridge__/scripts/belt_items.lua"]
     local worst, n, east = 0, 0, ""
     for k, d in pairs({{ defines.direction.north, defines.direction.east, defines.direction.south, defines.direction.west }}) do
       local b = s.create_entity({{ name = "transport-belt", position = {{ {x0} + 3 * k + 0.5, {row} - 5.5 }}, direction = d, force = "player" }})
@@ -1179,7 +1179,7 @@ def run_rcon_and_tail(c, hello):
     print("     send_udp sizes:\n       " + "\n       ".join(got))
 
     out = live_lib.mod_lua(r"""
-    local world = package.loaded["__factorio-3d-bridge__/scripts/world.lua"]
+    local world = package.loaded["__unleashed-bridge__/scripts/world.lua"]
     local surface = game.get_surface(1)
     local failed, tried, types = {}, 0, {}
     local x = 2000
@@ -1201,8 +1201,8 @@ def run_rcon_and_tail(c, hello):
     live_lib.report(" 0 failed" in out, "world.record works for every entity type that can be created", out.replace("\n", " | ")[:400])
 
     out = live_lib.mod_lua(r"""
-    local world = package.loaded["__factorio-3d-bridge__/scripts/world.lua"]
-    local registry = package.loaded["__factorio-3d-bridge__/scripts/registry.lua"]
+    local world = package.loaded["__unleashed-bridge__/scripts/world.lua"]
+    local registry = package.loaded["__unleashed-bridge__/scripts/registry.lua"]
     local surface = game.get_surface(1)
     local profiler = helpers.create_profiler()
     local n = 0

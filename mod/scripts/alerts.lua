@@ -1222,30 +1222,30 @@ function M.tick()
     profile.stop("alerts.pass", tp)
     if not ok then
       pass = nil
-      log("[factorio-3d-bridge] alert pass: " .. tostring(err))
+      log("[unleashed-bridge] alert pass: " .. tostring(err))
     end
   end
   local ok, err = pcall(step_train_scan, t)
   if not ok then
     train_scan = nil
-    log("[factorio-3d-bridge] alert train scan: " .. tostring(err))
+    log("[unleashed-bridge] alert train scan: " .. tostring(err))
   end
   if t % SCAN_STEP == 0 then
     local i = (t / SCAN_STEP) % #SCANS + 1
     ok, err = pcall(SCANS[i])
     if not ok then
-      log("[factorio-3d-bridge] alert scan " .. i .. ": " .. tostring(err))
+      log("[unleashed-bridge] alert scan " .. i .. ": " .. tostring(err))
     end
   end
   ok, err = pcall(look_at_spots)
   if not ok then
     storage.f3d.al_spots = nil
-    log("[factorio-3d-bridge] alert spots: " .. tostring(err))
+    log("[unleashed-bridge] alert spots: " .. tostring(err))
   end
   ok, err = pcall(look_at_pipe_spots)
   if not ok then
     storage.f3d.al_pspots = nil
-    log("[factorio-3d-bridge] alert pipe spots: " .. tostring(err))
+    log("[unleashed-bridge] alert pipe spots: " .. tostring(err))
   end
   -- Its own phase: the bridge's periodic jobs all fell on the same tick once a second (budget.lua);
   -- sooner when the warned machines round the focus changed.

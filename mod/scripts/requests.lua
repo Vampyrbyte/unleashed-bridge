@@ -90,7 +90,7 @@ function M.tick()
     if kind then
       local ok, err = pcall(kind[1], entry[2])
       if not ok then
-        log("[factorio-3d-bridge] error answering '" .. entry[1] .. "': " .. tostring(err))
+        log("[unleashed-bridge] error answering '" .. entry[1] .. "': " .. tostring(err))
         transport.send_now({ t = "msg", text = "Bridge error: " .. tostring(err) })
       end
     end

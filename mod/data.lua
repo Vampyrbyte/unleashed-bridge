@@ -17,7 +17,7 @@ data:extend({
   {
     type = "sprite",
     name = "f3d-zenith-gear",
-    filename = "__factorio-3d-bridge__/graphics/zenith-gear.png",
+    filename = "__unleashed-bridge__/graphics/icon.png",
     size = 64,
     flags = { "gui-icon" },
   },

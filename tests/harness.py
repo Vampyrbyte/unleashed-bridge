@@ -10,14 +10,14 @@ import sys
 
 from lupa import lua52
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import protocol  # noqa: E402
 
 # A FAIL line can hold any character: on Windows, output to a file or pipe is in the system's code page,
 # and one character it lacks stopped the run with UnicodeEncodeError.
 sys.stdout.reconfigure(errors="backslashreplace")
-MOD = ROOT / "mod" / "factorio-3d-bridge"
+MOD = ROOT / "mod"
 FAKE = pathlib.Path(__file__).with_name("fake_factorio.lua")
 CLIENT_PORT = 34201
 # A batched datagram fills up to transport.lua's BATCH_BYTES, and the modules split their own

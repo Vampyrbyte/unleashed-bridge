@@ -14,6 +14,7 @@ import sys
 import traceback
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(1, str(pathlib.Path(__file__).resolve().parents[1]))  # unleashed: protocol.py is in tools/
 import mock_server  # noqa: E402
 import protocol  # noqa: E402
 
@@ -21,10 +22,10 @@ import protocol  # noqa: E402
 # and one character it lacks stopped the run with UnicodeEncodeError.
 sys.stdout.reconfigure(errors="backslashreplace")
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-SESSION = (ROOT / "mod" / "factorio-3d-bridge" / "scripts" / "session.lua").read_text()
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SESSION = (ROOT / "mod" / "scripts" / "session.lua").read_text()
 COMMANDS = sorted(set(re.findall(r"handlers\.([a-z_0-9]+) =", SESSION)) | set(re.findall(r"function handlers\.([a-z_0-9]+)", SESSION)))
-FIELDS = sorted(set(re.findall(r'msg\.get\("([a-z_0-9]+)"', (ROOT / "tools" / "mock_server.py").read_text())) | {"u", "p", "x", "y", "i", "n", "l", "c"})
+FIELDS = sorted(set(re.findall(r'msg\.get\("([a-z_0-9]+)"', (ROOT / "tools" / "mock_server" / "mock_server.py").read_text())) | {"u", "p", "x", "y", "i", "n", "l", "c"})
 ADDR = ("127.0.0.1", 34201)
 
 

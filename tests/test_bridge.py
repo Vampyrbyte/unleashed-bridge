@@ -15,34 +15,34 @@ HERE = pathlib.Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-import bridge_harness  # noqa: E402
+import harness  # noqa: E402
 
 
 def main() -> int:
-    ns = vars(bridge_harness)
-    slices = sorted((HERE / "bridge_world").glob("[0-9][0-9]_*.py"))
+    ns = vars(harness)
+    slices = sorted((HERE / "world").glob("[0-9][0-9]_*.py"))
     if not slices:
-        raise RuntimeError("no bridge_world slices found")
+        raise RuntimeError("no world slices found")
     for path in slices:
         src = path.read_text(encoding="utf-8")
         exec(compile(src, str(path), "exec"), ns)
 
-    if bridge_harness.BINARY:
-        bridge_harness.check(
+    if harness.BINARY:
+        harness.check(
             {
-                bridge_harness.protocol.KIND_MV,
-                bridge_harness.protocol.KIND_BS,
-                bridge_harness.protocol.KIND_BFAR,
-                bridge_harness.protocol.KIND_RB,
-            } <= bridge_harness.binary_kinds,
-            f"--binary: mv, bs, bfar and rb came as binary frames: kinds {sorted(bridge_harness.binary_kinds)}",
+                harness.protocol.KIND_MV,
+                harness.protocol.KIND_BS,
+                harness.protocol.KIND_BFAR,
+                harness.protocol.KIND_RB,
+            } <= harness.binary_kinds,
+            f"--binary: mv, bs, bfar and rb came as binary frames: kinds {sorted(harness.binary_kinds)}",
         )
 
-    if bridge_harness.failures:
-        print(f"\n{len(bridge_harness.failures)} check(s) failed")
+    if harness.failures:
+        print(f"\n{len(harness.failures)} check(s) failed")
         return 1
-    passes = bridge_harness.passes
-    print(f"{passes} bridge checks passed" + (" (binary frames)" if bridge_harness.BINARY else ""))
+    passes = harness.passes
+    print(f"{passes} bridge checks passed" + (" (binary frames)" if harness.BINARY else ""))
     return 0
 
 

@@ -41,7 +41,7 @@ M.MAX_ERROR_TEXT = 1000
 local LOG_FIRST = 5
 local LOG_EVERY = 100
 -- The bridge's own mod: no add-on's channel.
-local BRIDGE_MOD = "factorio-3d-bridge"
+local BRIDGE_MOD = "unleashed-bridge"
 
 -- Made in the main chunk, unconditionally, so every peer makes the same ids in the same order on
 -- each load (Factorio doesn't save them: other mods ask for them in on_init and on_load).

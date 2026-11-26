@@ -264,7 +264,7 @@ end
 local lb = logistic.get_or_create_control_behavior()
 lb.connect_to_logistic_network = true
 lb.logistic_condition = cond
-package.loaded['__factorio-3d-bridge__/scripts/belt_switch.lua'].configured(logistic)
+package.loaded['__unleashed-bridge__/scripts/belt_switch.lua'].configured(logistic)
 rcon.print('ok')""".replace("\n", " "))
     msgs = c.pump(6.0, every=hello)
     rows = [m["l"] for m in live_lib.of_type(msgs, "st")]

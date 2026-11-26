@@ -492,7 +492,7 @@ check(g.storage.f3d_extra[PORT_B].link is not None and g.storage.f3d_extra[PORT_
       "link determinism: a second client's counters in its own state in storage")
 send({"t": "bye"}, port=PORT_B)
 tick(700)  # the first client times out
-F.on_config(lua.table_from({"mod_changes": {"factorio-3d-bridge": {"old_version": "0.1.1", "new_version": "0.1.3"}}}, recursive=True))
+F.on_config(lua.table_from({"mod_changes": {"unleashed-bridge": {"old_version": "0.1.1", "new_version": "0.1.3"}}}, recursive=True))
 ran_in = list(DET.ran_in.values())
 sent = list(DET.sent.values())
 check(DET.outside == 0, f"link determinism: no storage write between events ({DET.outside} events found storage changed since the last)")
@@ -538,12 +538,12 @@ ext({"early": 1})
 check(len(list(ERR.msgs.values())) == 0 and g.F.printed is not None, "link: an `ext` before the client's handshake is done is dropped")
 tick(5)
 take()
-ext({"ok": 1}, ch="factorio-3d-bridge")
-ext({"ok": 1}, ch="factorio-3d-bridge/x")
+ext({"ok": 1}, ch="unleashed-bridge")
+ext({"ok": 1}, ch="unleashed-bridge/x")
 tick(1)
-check(len(list(ERR.msgs.values())) == 0 and LINK_MOD.channel_mod("factorio-3d-bridge") is None,
+check(len(list(ERR.msgs.values())) == 0 and LINK_MOD.channel_mod("unleashed-bridge") is None,
       "link: the bridge's own name isn't a channel")
-check(F.remote.zenith.send(CLIENT_PORT, "factorio-3d-bridge", 1) == (False, "bad channel"), "link: nor for a mod's send")
+check(F.remote.zenith.send(CLIENT_PORT, "unleashed-bridge", 1) == (False, "bad channel"), "link: nor for a mod's send")
 
 
 def err_lines():
@@ -636,7 +636,7 @@ tick(5)
 take_by_port()
 left_before = [to_py(e) for e in ERR.clients.values() if not e.joined]
 ERR.boom_client = CLIENT_PORT
-F.on_config(lua.table_from({"mod_changes": {"factorio-3d-bridge": {"old_version": "0.1.1", "new_version": "0.1.3"}}}, recursive=True))
+F.on_config(lua.table_from({"mod_changes": {"unleashed-bridge": {"old_version": "0.1.1", "new_version": "0.1.3"}}}, recursive=True))
 left_now = [to_py(e) for e in ERR.clients.values() if not e.joined]
 later = g.storage.f3d_link_later
 check(left_now == left_before and later is not None and len(list(later.values())) == 2,
