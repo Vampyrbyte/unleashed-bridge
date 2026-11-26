@@ -1,0 +1,3 @@
+lupa==2.*
+numpy
+git-filter-repo
