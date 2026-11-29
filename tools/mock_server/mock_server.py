@@ -5359,7 +5359,7 @@ class MockGame(mock_info.InfoMixin):
             state = 5 if self.tick // 300 % 2 else 0
             self.send_reliable({"t": "st", "l": [v for b in self.belts_off for v in (b.unit, state)]})
         if self.tick % 30 == 0:
-            changes, lc, ao = [], [], []
+            changes, lc, ao, usp = [], [], [], []
             for e in self.entities.values():
                 if e.unit and e.type in ANIMATED_TYPES:
                     on = 1 if e.type == "lamp" or self.always_working or (self.tick // 300 + e.unit) % 3 else 0
@@ -5369,6 +5369,9 @@ class MockGame(mock_info.InfoMixin):
                     if sent:
                         self.working[e.unit] = on
                         changes += [e.unit, on]
+                        # unleashed: u.sp, a crafting machine's speed in thousandths when it starts (the mock's is 1).
+                        if on == 1 and e.type in ("assembling-machine", "furnace", "rocket-silo"):
+                            usp += [e.unit, 1000]
                     if e.type == "lamp":
                         # K10, as movers.lua: a lit lamp's colour with each state sent for it, else when it changes.
                         cols = self.lamp_colors.get(e.unit) or [-1]
@@ -5389,6 +5392,8 @@ class MockGame(mock_info.InfoMixin):
                 if ao:
                     msg["ao"] = ao
                 self.send_reliable(msg)
+            if usp:
+                self.send_reliable({"t": "u.sp", "l": usp})
 
     def lamp_always_on(self, e):
         """K20: whether a lamp is set to Always on (its window's `ao`, set_lamp)."""

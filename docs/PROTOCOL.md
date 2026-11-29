@@ -436,6 +436,7 @@ Messages marked **R** are reliable.
 | `lnets` | | `l`: `[[id, surface index, surface name, [logistic available, all], [construction available, all], cells, storages, providers, requesters, x, y, name], ...]` on request |
 | `lnet` | | `id`, `found` (0/1), and when found `log`, `con` (`[available, all]`), `items` (`[[item, count, quality?], ...]`, most first, at most 200), on request |
 | `gui` | | The open machine screen, every 30 ticks and right after a command: `u`, `p` (proto id), `kind`, `inv`, `slots` (role -> slot list, as in `slots`), `status`, `fb`, `pw` (the electric buffer's fill in thousandths; the client draws nothing from it yet), and for crafters and furnaces `recipe` (absent when none) and `pr` (crafting progress in thousandths), with `ps` while it has a recipe (thousandths of a craft one second of game time makes at 60 UPS: its crafting speed with modules and beacons over the recipe's time; the client draws the bar on from it between messages, I26); crafters also get `rl` with the first message and every 10th; entities with module slots and requested modules `mrq` (each module slot's requested module, "" for none; `modreq`); a screen opened from the remote view out of reach `far` = 1 (items can't move; modules are asked for); combinators `cb`, entities on a circuit network `sig` (see "Circuit network"); rolling stock `tr`, train stops `stop` (see "Trains"). Or `u`, `closed: true` when the mod closed it |
+| `u.sp` | R | `l`: `[unit, speed, ...]`, a working crafting machine's (assembling machine, furnace, rocket silo) current crafting speed in thousandths (`LuaEntity.crafting_speed`: modules, beacons and quality included); see "Unleashed additions" |
 
 An **entity record** is `[unit or 0, proto id, x, y, direction, extra?]`. `extra` is an object:
 `{"s": "s"|"l"|"r"}` belt shape (straight, left or right curve), `{"u": "i"|"o"}` underground
@@ -1290,3 +1291,9 @@ your Factorio mod"). `ext` carries their messages; the bridge (`scripts/link.lua
   as a new client): the bridge says so once, in the log and as an `err` ("closed after repeated
   errors ..."), and drops the channel's messages from then on. The counts are in the client's state in
   `storage`, so every peer closes it alike. An `on_client` handler's error is logged only.
+
+## Unleashed additions
+
+Messages the Unleashed bridge adds to the Zenith protocol; their `t` has a `u.` prefix (our JSON types).
+
+`u.sp` (the bridge's `u2d_speeds.lua`) is sent with a crafting machine's first state of working, when its speed changes (read every 300 ticks), and every 1,800 ticks while it is unchanged, for the machines in the `st` square. A machine that stops is forgotten, so its speed goes again when it starts. JSON only, never binary.
