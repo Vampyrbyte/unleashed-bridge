@@ -6,7 +6,7 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue"}
+            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
@@ -61,7 +61,7 @@ def doc_problems(path=None):
             break
         if line.startswith("| `") and not line.startswith("| `t` |"):
             cols = [c.strip() for c in line.split("|")]
-            for t in re.findall(r"`([a-z_0-9]+)`", cols[1]):
+            for t in re.findall(r"`([a-z_0-9.]+)`", cols[1]):
                 rows.setdefault(t, cols[2])
     out = []
     for t in sorted(RELIABLE | IMMEDIATE):
@@ -1689,6 +1689,11 @@ def problems(msg):
     elif t == "cue":
         if not (_int(msg.get("c")) and msg["c"] >= -1):
             out.append(f"cue: c is the cue tick, or -1 when cleared: {msg.get('c')!r}")
+    elif t == "u.sp":
+        # Unleashed: crafting machines' speeds in thousandths, [unit, speed, ...]; never empty.
+        l = msg.get("l")
+        if not (isinstance(l, list) and l and len(l) % 2 == 0 and all(_int(v) and v >= 0 for v in l)):
+            out.append(f"u.sp: l must be [unit, speed, ...], never empty: {l!r}")
     elif t == "ext":
         out += ext_problems(msg, "mod")
     elif t == "surface":

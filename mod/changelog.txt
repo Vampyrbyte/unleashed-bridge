@@ -4,3 +4,4 @@ Date: ????
   Info:
     - First release of Unleashed Bridge, the bridge mod for Factorio Unleashed.
     - Based on the Zenith bridge 0.3.0 (GPL-3.0), renamed and rebranded. It can't be enabled together with the Zenith bridge (factorio-3d-bridge).
+    - Added `u.sp`: crafting machines' current crafting speed, so the client animates them at the game's speed.

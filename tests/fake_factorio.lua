@@ -2367,7 +2367,7 @@ local function make_entity(surface, params)
     held_stack = "harness", held_stack_position = "harness", position = "harness", crafting_progress = "harness",
     speed = "harness", shooting_target = "harness", orientation = "harness",
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
-    crafting_queue_progress = "harness", status = "harness", energy = "harness",
+    crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,

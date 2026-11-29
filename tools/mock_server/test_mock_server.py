@@ -2280,7 +2280,7 @@ HELLO.pop("bin", None)
 # Every RELIABLE | IMMEDIATE protocol type must be represented across tools/mock*.py:
 import re as _re
 _mock_src = "\n".join(p.read_text(encoding="utf-8") for p in sorted(pathlib.Path(__file__).resolve().parent.glob("mock*.py")))
-_mock_types = set(_re.findall(r'["\']t["\']\s*:\s*["\']([a-z0-9_]+)["\']', _mock_src))
+_mock_types = set(_re.findall(r'["\']t["\']\s*:\s*["\']([a-z0-9_.]+)["\']', _mock_src))
 _mock_types |= set(_re.findall(r'send_(?:list|parts|now|reliable)\(\s*["\']([a-z0-9_]+)["\']', _mock_src))
 _missing_mock = sorted((protocol.RELIABLE | protocol.IMMEDIATE) - _mock_types)
 check(not _missing_mock, f"100% RELIABLE | IMMEDIATE mock coverage (missing: {_missing_mock})")
