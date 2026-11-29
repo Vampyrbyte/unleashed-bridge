@@ -2,7 +2,8 @@
 # --- crafting speed -----------------------------------------------------------------------------------
 def speed_msgs(n):
     """Runs n ticks and returns the (unit, speed in thousandths) pairs of the `u.sp` messages sent meanwhile.
-    A hello first, as lamp_colors does: the test client never acks, and the states stop without one."""
+    A hello first, as lamp_colors does: it keeps the test client alive (the
+    bridge drops a client silent for 600 ticks, session.lua TIMEOUT; a real client says hello every second)."""
     send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
     tick(n)
     pairs = []

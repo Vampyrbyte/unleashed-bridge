@@ -5369,7 +5369,7 @@ class MockGame(mock_info.InfoMixin):
                     if sent:
                         self.working[e.unit] = on
                         changes += [e.unit, on]
-                        # Unleashed u.sp: a crafting machine's speed in thousandths when it starts (the mock's is 1).
+                        # unleashed: u.sp, a crafting machine's speed in thousandths when it starts (the mock's is 1).
                         if on == 1 and e.type in ("assembling-machine", "furnace", "rocket-silo"):
                             usp += [e.unit, 1000]
                     if e.type == "lamp":
