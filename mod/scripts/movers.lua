@@ -858,6 +858,16 @@ local function send_states(surface, s, strip)
         end
       end
     end
+    for unit in pairs(s.u2d_status or {}) do -- unleashed: u.ss
+      if seen[unit] == nil then
+        u2d_status.forget(s, unit) -- unleashed: u.ss
+      end
+    end
+    for unit in pairs(s.u2d_modules or {}) do -- unleashed: u.md
+      if seen[unit] == nil then
+        u2d_modules.forget(s, unit) -- unleashed: u.md
+      end
+    end
     rate.read("st", read)
   end
   send_state_changes(changes, lc, ao)
@@ -992,6 +1002,8 @@ local function state_region(surface, s, region)
       if spl_tick then
         spl_tick[unit] = nil
       end
+      u2d_status.forget(s, unit) -- unleashed: u.ss
+      u2d_modules.forget(s, unit) -- unleashed: u.md
     end
   end
   s.st_in[region] = mine

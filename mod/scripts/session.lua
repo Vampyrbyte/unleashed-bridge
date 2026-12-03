@@ -142,6 +142,7 @@ function M.handshake(keep_view)
   alt_mode.contents_cmd({ on = 0 }) -- a client in Alt-mode says so again after the welcome
   s.working, s.st_at, s.st_in, s.split_sig, s.lamp_col, s.lamp_ao = {}, nil, nil, nil, nil, nil
   s.u2d_speed = nil -- unleashed: u.sp, sent again with the states
+  s.u2d_status, s.u2d_modules = nil, nil -- unleashed: u.ss, u.md, sent again with the states
   s.belt_refresh = {}
   s.pipe_refresh = {}
   s.evq = nil
@@ -291,6 +292,7 @@ function M.change_surface(c)
   puppet.reset()
   s.working, s.st_at, s.st_in, s.split_sig, s.lamp_col, s.lamp_ao = {}, nil, nil, nil, nil, nil
   s.u2d_speed = nil -- unleashed: u.sp, sent again with the states
+  s.u2d_status, s.u2d_modules = nil, nil -- unleashed: u.ss, u.md, sent again with the states
   s.belt_refresh = {}
   s.pipe_refresh = {}
   s.evq = nil

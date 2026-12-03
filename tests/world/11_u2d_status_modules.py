@@ -41,13 +41,27 @@ check(all(u != asm.unit_number for u, _ in ss), f"u.ss: an unchanged status is n
 asm.status = g.defines.entity_status.no_ingredients
 ss = pairs_of(sent_lists(120, "u.ss"))
 check((asm.unit_number, 5) in ss, f"u.ss: no ingredients sends code 5: {ss}")
+asm.status = g.defines.entity_status.working  # (code 5 to code 5 sends nothing: the change is to 0 first)
+sent_lists(120, "u.ss")
+asm.status = g.defines.entity_status.item_ingredient_shortage
+ss = pairs_of(sent_lists(120, "u.ss"))
+check((asm.unit_number, 5) in ss, f"u.ss: item ingredient shortage (2.x) sends code 5: {ss}")
 asm.status = g.defines.entity_status.missing_science_packs
 ss = pairs_of(sent_lists(120, "u.ss"))
 check((asm.unit_number, 1) in ss, f"u.ss: a status not listed is idle, code 1: {ss}")
 asm.status = g.defines.entity_status.disabled_by_control_behavior
 ss = pairs_of(sent_lists(120, "u.ss"))
 check((asm.unit_number, 8) in ss, f"u.ss: disabled by control behaviour sends code 8: {ss}")
+# A resync clears what was sent: the statuses come again, without waiting for a change.
+send({"t": "resync", "full": 1})
+ss = pairs_of(sent_lists(120, "u.ss"))
+check((asm.unit_number, 8) in ss, f"u.ss: a resync sends the statuses again within 120 ticks: {ss}")
+# A destroyed machine's entry is forgotten (movers.lua's sweep, u2d_status.forget).
+asm_unit = asm.unit_number
+check(g.storage.f3d.u2d_status[asm_unit] is not None, "u.ss: the machine's entry is kept while it stands")
 asm.destroy()
+sent_lists(120, "u.ss")
+check(g.storage.f3d.u2d_status[asm_unit] is None, "u.ss: a destroyed machine's entry is forgotten")
 take()
 
 # --- module slots -------------------------------------------------------------------------------------
@@ -63,5 +77,11 @@ md = modules_of(sent_lists(320, "u.md"))  # (read every 300 ticks, u2d_modules.l
 check(md.get(bcn.unit_number) == [speed_id, 0], f"u.md: a removed module sends its empty slot as 0: {md}")
 md = modules_of(sent_lists(400, "u.md"))
 check(bcn.unit_number not in md, f"u.md: unchanged modules are not sent again in 400 ticks: {md}")
+send({"t": "resync", "full": 1})
+md = modules_of(sent_lists(320, "u.md"))
+check(md.get(bcn.unit_number) == [speed_id, 0], f"u.md: a resync sends the modules again within 320 ticks: {md}")
+bcn_unit = bcn.unit_number
 bcn.destroy()
+sent_lists(320, "u.md")
+check(g.storage.f3d.u2d_modules[bcn_unit] is None, "u.md: a destroyed beacon's entry is forgotten")
 take()
