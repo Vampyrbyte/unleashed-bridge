@@ -898,6 +898,7 @@ class MockGame(mock_info.InfoMixin):
         self.lod_revs = {}
         self.working = {}
         self.md_sent = {}  # unleashed: u.md, unit -> the module slot ids last sent
+        self.wd_sent = None  # unleashed: u.wd, the wind last sent (speed, orientation)
         # K10: lamps showing a colour (unit -> colours it goes through, a step every 300 ticks), and what the
         # client was last told of each (st's lc). K13: buildings started damaged, unit -> health.
         self.lamp_colors, self.lamp_sent = {}, {}
@@ -1276,6 +1277,7 @@ class MockGame(mock_info.InfoMixin):
             self.entities, self.by_chunk, self.generated, self.tile_overrides, self.working = {}, {}, set(), {}, {}
             self.lod_revs = {}
             self.md_sent = {}
+            self.wd_sent = None
             self.belt, self.inserters, self.fluids, self.heat, self.ground = [], [], {}, {}, []
             self.belt_field = []
             self.belt_lanes, self.frozen = ("iron-plate", "copper-plate"), set()
@@ -5362,6 +5364,7 @@ class MockGame(mock_info.InfoMixin):
             self.send_reliable({"t": "st", "l": [v for b in self.belts_off for v in (b.unit, state)]})
         if self.tick % 30 == 0:
             changes, lc, ao, usp, uss, umd = [], [], [], [], [], []
+            wd = (20, 250)  # unleashed: u.wd, the mock's wind (a light one from the east), sent when it changes
             for e in self.entities.values():
                 if e.unit and e.type in ANIMATED_TYPES:
                     on = 1 if e.type == "lamp" or self.always_working or (self.tick // 300 + e.unit) % 3 else 0
@@ -5411,6 +5414,9 @@ class MockGame(mock_info.InfoMixin):
                 self.send_reliable({"t": "u.ss", "l": uss})
             if umd:
                 self.send_reliable({"t": "u.md", "l": umd})
+            if self.wd_sent != wd:
+                self.send_reliable({"t": "u.wd", "s": wd[0], "o": wd[1]})
+                self.wd_sent = wd
 
     def lamp_always_on(self, e):
         """K20: whether a lamp is set to Always on (its window's `ao`, set_lamp)."""

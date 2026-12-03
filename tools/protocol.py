@@ -6,7 +6,7 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp", "u.ss", "u.md"}
+            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
@@ -1710,6 +1710,10 @@ def problems(msg):
             i += 2 + (l[i + 1] if ok else 0)
         if not (ok and i == len(l)):
             out.append(f"u.md: l must be [unit, n, item id x n, ...], never empty: {l!r}")
+    elif t == "u.wd":
+        # Unleashed: the wind, speed in 1/100000 tile a tick and orientation in thousandths of a turn (u2d_wind.lua).
+        if not (_int(msg.get("s")) and msg["s"] >= 0 and _int(msg.get("o")) and 0 <= msg["o"] < 1000):
+            out.append(f"u.wd: s is the speed (0 or more), o the orientation (0-999): {msg!r}")
     elif t == "ext":
         out += ext_problems(msg, "mod")
     elif t == "surface":

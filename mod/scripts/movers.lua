@@ -13,6 +13,7 @@ local robots = require("scripts.robots")
 local u2d_speeds = require("scripts.u2d_speeds") -- unleashed: u.sp
 local u2d_status = require("scripts.u2d_status") -- unleashed: u.ss
 local u2d_modules = require("scripts.u2d_modules") -- unleashed: u.md
+local u2d_wind = require("scripts.u2d_wind") -- unleashed: u.wd
 
 local M = {}
 
@@ -874,6 +875,9 @@ local function send_states(surface, s, strip)
   u2d_speeds.send(sp) -- unleashed: u.sp
   u2d_status.send(ss) -- unleashed: u.ss
   u2d_modules.send(md) -- unleashed: u.md
+  if (strip or 1) == 1 then
+    u2d_wind.note_round(s) -- unleashed: u.wd, once a round
+  end
 end
 
 -- states_near (perf.lua): the machines within STATE_NEAR tiles of the focus every round (30 ticks) as
@@ -1011,6 +1015,9 @@ local function state_region(surface, s, region)
   u2d_speeds.send(sp) -- unleashed: u.sp
   u2d_status.send(ss) -- unleashed: u.ss
   u2d_modules.send(md) -- unleashed: u.md
+  if region == 0 then
+    u2d_wind.note_round(s) -- unleashed: u.wd, once a round (the near square)
+  end
   return read
 end
 

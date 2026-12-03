@@ -506,6 +506,10 @@ local entity_protos = {
     unit_numbered = false,
     mineable_properties = { minable = true, mining_time = 0.3, products = { { type = "item", name = "wood", amount = 4 } } },
   }),
+  ["rock-big"] = entity_proto("rock-big", "simple-entity", 2, 2, {
+    unit_numbered = false,
+    mineable_properties = { minable = true, mining_time = 2, products = { { type = "item", name = "stone", amount = 20 } } },
+  }),
   ["iron-ore"] = entity_proto("iron-ore", "resource", 1, 1, {
     unit_numbered = false,
     mineable_properties = { minable = true, mining_time = 1, products = { { type = "item", name = "iron-ore", amount = 1 } } },
@@ -2229,6 +2233,12 @@ local function make_entity(surface, params)
   if proto.type == "rail-chain-signal" then
     data.chain_signal_state = 3 -- defines.chain_signal_state.none_open
   end
+  if proto.type == "tree" or proto.type == "simple-entity" then
+    data.graphics_variation = params.graphics_variation or 1
+  end
+  if proto.type == "tree" then
+    data.tree_color_index = params.tree_color_index or 1
+  end
   data.to_be_deconstructed = function() return F.decon_marks[data.self] == true end
   data.to_be_upgraded = function() return F.upgrade_marks[data.self] ~= nil end
   data.get_upgrade_target = function() return F.upgrade_marks[data.self] end
@@ -3768,6 +3778,8 @@ local function make_surface(index, name, default_tile)
   }
   -- Surface properties (F.surface_props on the harness side); Nauvis's by default.
   surface.props = { gravity = 10, pressure = 1000, ["magnetic-field"] = 90, ["solar-power"] = 100, ["day-night-cycle"] = 25000 }
+  -- The wind: a light one blowing east (tests set other values).
+  surface.wind_speed, surface.wind_orientation = 0.0002, 0.25
   surface.get_property = function(prop)
     assert(prototypes.surface_property[prop], "get_property: unknown surface property " .. tostring(prop))
     return surface.props[prop] or 0
