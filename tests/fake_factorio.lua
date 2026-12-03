@@ -181,7 +181,11 @@ defines = strict("defines", {
   distraction = strict("defines.distraction", { none = 0, by_enemy = 1, by_anything = 2, by_damage = 3 }),
   entity_status = strict("defines.entity_status", { working = 1, no_power = 2, no_ingredients = 3, low_power = 4, no_research_in_progress = 5, missing_science_packs = 6, not_plugged_in_electric_network = 7,
     no_fuel = 8, full_output = 9, no_ammo = 10, charging = 11, discharging = 12, fully_charged = 13,
-    disabled_by_control_behavior = 14, no_minable_resources = 15, turned_off_during_daytime = 16, pipeline_overextended = 17 }),
+    disabled_by_control_behavior = 14, no_minable_resources = 15, turned_off_during_daytime = 16, pipeline_overextended = 17,
+    -- The status names u2d_status.lua maps (2.x), so its lookup finds them: each one's own number.
+    disabled = 18, disabled_by_script = 19, marked_for_deconstruction = 20, no_input_fluid = 21,
+    item_ingredient_shortage = 22, fluid_ingredient_shortage = 23, low_input_fluid = 24,
+    missing_required_fluid = 25, full_burnt_result_output = 26, not_enough_space_in_output = 27 }),
   signal_state = strict("defines.signal_state", { open = 0, closed = 1, reserved = 2, reserved_by_circuit_network = 3 }),
   chain_signal_state = strict("defines.chain_signal_state", { none = 0, all_open = 1, partially_open = 2, none_open = 3 }),
   rail_layer = strict("defines.rail_layer", { ground = 0, elevated = 1 }),

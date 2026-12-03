@@ -6,7 +6,7 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp"}
+            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp", "u.ss", "u.md"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
@@ -1694,6 +1694,22 @@ def problems(msg):
         l = msg.get("l")
         if not (isinstance(l, list) and l and len(l) % 2 == 0 and all(_int(v) and v >= 0 for v in l)):
             out.append(f"u.sp: l must be [unit, speed, ...], never empty: {l!r}")
+    elif t == "u.ss":
+        # Unleashed: machines' status codes, [unit, code, ...]; codes 0 to 8 (u2d_status.lua); never empty.
+        l = msg.get("l")
+        if not (isinstance(l, list) and l and len(l) % 2 == 0 and all(_int(v) and v >= 0 for v in l)
+                and all(v <= 8 for v in l[1::2])):
+            out.append(f"u.ss: l must be [unit, code, ...] with codes 0-8, never empty: {l!r}")
+    elif t == "u.md":
+        # Unleashed: machines' module slots, [unit, n, item id x n, ...] (u2d_modules.lua); never empty.
+        l = msg.get("l")
+        ok = isinstance(l, list) and bool(l) and all(_int(v) and v >= 0 for v in l)
+        i = 0
+        while ok and i < len(l):
+            ok = i + 1 < len(l) and i + 2 + l[i + 1] <= len(l)
+            i += 2 + (l[i + 1] if ok else 0)
+        if not (ok and i == len(l)):
+            out.append(f"u.md: l must be [unit, n, item id x n, ...], never empty: {l!r}")
     elif t == "ext":
         out += ext_problems(msg, "mod")
     elif t == "surface":

@@ -897,6 +897,7 @@ class MockGame(mock_info.InfoMixin):
         self.tile_overrides = {}
         self.lod_revs = {}
         self.working = {}
+        self.md_sent = {}  # unleashed: u.md, unit -> the module slot ids last sent
         # K10: lamps showing a colour (unit -> colours it goes through, a step every 300 ticks), and what the
         # client was last told of each (st's lc). K13: buildings started damaged, unit -> health.
         self.lamp_colors, self.lamp_sent = {}, {}
@@ -1274,6 +1275,7 @@ class MockGame(mock_info.InfoMixin):
         else:
             self.entities, self.by_chunk, self.generated, self.tile_overrides, self.working = {}, {}, set(), {}, {}
             self.lod_revs = {}
+            self.md_sent = {}
             self.belt, self.inserters, self.fluids, self.heat, self.ground = [], [], {}, {}, []
             self.belt_field = []
             self.belt_lanes, self.frozen = ("iron-plate", "copper-plate"), set()
@@ -5359,7 +5361,7 @@ class MockGame(mock_info.InfoMixin):
             state = 5 if self.tick // 300 % 2 else 0
             self.send_reliable({"t": "st", "l": [v for b in self.belts_off for v in (b.unit, state)]})
         if self.tick % 30 == 0:
-            changes, lc, ao, usp = [], [], [], []
+            changes, lc, ao, usp, uss, umd = [], [], [], [], [], []
             for e in self.entities.values():
                 if e.unit and e.type in ANIMATED_TYPES:
                     on = 1 if e.type == "lamp" or self.always_working or (self.tick // 300 + e.unit) % 3 else 0
@@ -5369,9 +5371,20 @@ class MockGame(mock_info.InfoMixin):
                     if sent:
                         self.working[e.unit] = on
                         changes += [e.unit, on]
+                        # unleashed: u.ss, the status code (0 working, else 1 idle) when it changes.
+                        uss += [e.unit, 0 if on == 1 else 1]
                         # unleashed: u.sp, a crafting machine's speed in thousandths when it starts (the mock's is 1).
                         if on == 1 and e.type in ("assembling-machine", "furnace", "rocket-silo"):
                             usp += [e.unit, 1000]
+                    # unleashed: u.md, a machine's module slots (item ids, 0 for an empty one; at least 2 slots) when
+                    # they change.
+                    mods = self.machines.get(e.unit, {}).get("inv", {}).get("modules")
+                    if mods is not None:
+                        ids = [IID.get(k, 0) for k, v in sorted(mods.items()) for _ in range(v)]
+                        ids += [0] * (2 - len(ids))
+                        if self.md_sent.get(e.unit) != ids:
+                            umd += [e.unit, len(ids)] + ids
+                            self.md_sent[e.unit] = ids
                     if e.type == "lamp":
                         # K10, as movers.lua: a lit lamp's colour with each state sent for it, else when it changes.
                         cols = self.lamp_colors.get(e.unit) or [-1]
@@ -5394,6 +5407,10 @@ class MockGame(mock_info.InfoMixin):
                 self.send_reliable(msg)
             if usp:
                 self.send_reliable({"t": "u.sp", "l": usp})
+            if uss:
+                self.send_reliable({"t": "u.ss", "l": uss})
+            if umd:
+                self.send_reliable({"t": "u.md", "l": umd})
 
     def lamp_always_on(self, e):
         """K20: whether a lamp is set to Always on (its window's `ao`, set_lamp)."""
