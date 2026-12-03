@@ -11,6 +11,8 @@ local profile = require("scripts.profile")
 local perf = require("scripts.perf")
 local robots = require("scripts.robots")
 local u2d_speeds = require("scripts.u2d_speeds") -- unleashed: u.sp
+local u2d_status = require("scripts.u2d_status") -- unleashed: u.ss
+local u2d_modules = require("scripts.u2d_modules") -- unleashed: u.md
 
 local M = {}
 
@@ -792,6 +794,7 @@ local function send_states(surface, s, strip)
   local working = defines.entity_status.working
   local changes, lc, ao = {}, {}, {}
   local sp = {} -- unleashed: u.sp
+  local ss, md = {}, {} -- unleashed: u.ss, u.md
   local seen = s.st_seen or {}
   local sig_was = s.split_sig or {}
   local sig = s.st_sig or {}
@@ -819,6 +822,8 @@ local function send_states(surface, s, strip)
         on = (e.status == working) and 1 or 0
       end
       u2d_speeds.note(s, e, unit, on, sp) -- unleashed: u.sp
+      u2d_status.note(s, e, unit, on, ss) -- unleashed: u.ss
+      u2d_modules.note(s, e, unit, on, md) -- unleashed: u.md
       -- (A machine on a strip's edge is found by both strips: once is enough.)
       if seen[unit] == nil or seen[unit] ~= on then
         local force_refresh = slice_on and (unit % WORKING_SLICES_NEAR == phase)
@@ -857,6 +862,8 @@ local function send_states(surface, s, strip)
   end
   send_state_changes(changes, lc, ao)
   u2d_speeds.send(sp) -- unleashed: u.sp
+  u2d_status.send(ss) -- unleashed: u.ss
+  u2d_modules.send(md) -- unleashed: u.md
 end
 
 -- states_near (perf.lua): the machines within STATE_NEAR tiles of the focus every round (30 ticks) as
@@ -926,6 +933,7 @@ local function state_region(surface, s, region)
   local mine = {}
   local changes, lc, ao = {}, {}, {}
   local sp = {} -- unleashed: u.sp
+  local ss, md = {}, {} -- unleashed: u.ss, u.md
   local read = 0
   local boxes = region_areas(s, region)
   local found_lists = {}
@@ -958,6 +966,8 @@ local function state_region(surface, s, region)
           on = (e.status == working) and 1 or 0
         end
         u2d_speeds.note(s, e, unit, on, sp) -- unleashed: u.sp
+        u2d_status.note(s, e, unit, on, ss) -- unleashed: u.ss
+        u2d_modules.note(s, e, unit, on, md) -- unleashed: u.md
         local was = sent[unit]
         local force_refresh = slice_on and (unit % rmod == rphase)
         if was ~= on or force_refresh then
@@ -987,6 +997,8 @@ local function state_region(surface, s, region)
   s.st_in[region] = mine
   send_state_changes(changes, lc, ao, region == 0)
   u2d_speeds.send(sp) -- unleashed: u.sp
+  u2d_status.send(ss) -- unleashed: u.ss
+  u2d_modules.send(md) -- unleashed: u.md
   return read
 end
 
