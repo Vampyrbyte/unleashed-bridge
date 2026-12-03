@@ -10,7 +10,7 @@ recs_on = [to_py(record_of(e)) for e in rec_ents]
 set_perf(records_by_prototype=False)
 recs_off = [to_py(record_of(e)) for e in rec_ents]
 set_perf()
-check(recs_on == recs_off and recs_on[0][5] == {"d": 1} and recs_on[1][5] == {"a": 7} and recs_on[2][5] == {"co": "west-to-east"},
+check(recs_on == recs_off and recs_on[0][5] == {"d": 1, "tv": 1, "tc": 1} and recs_on[1][5] == {"a": 7} and recs_on[2][5] == {"co": "west-to-east"},
       f"records_by_prototype: the same records, a marked tree's mark, ore's amount, a cliff's piece: {recs_on} vs {recs_off}")
 for e in rec_ents:
     e.destroy()

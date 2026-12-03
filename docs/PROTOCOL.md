@@ -439,6 +439,7 @@ Messages marked **R** are reliable.
 | `u.sp` | R | `l`: `[unit, speed, ...]`, a working crafting machine's (assembling machine, furnace, rocket silo) current crafting speed in thousandths (`LuaEntity.crafting_speed`: modules, beacons and quality included); see "Unleashed additions" |
 | `u.ss` | R | `l`: `[unit, code, ...]`, each machine's status code, by `defines.entity_status` name (2.x; see "Unleashed additions" for the table) |
 | `u.md` | R | `l`: `[unit, n, item id x n, ...]`, each machine's or beacon's module slots in order, `n` the slot count, the item id from `iprotos` (0 for an empty slot); see "Unleashed additions" |
+| `u.wd` | R | `s`, `o`: the wind of the client's surface, `s` its speed in 1/100000 tile a tick, `o` the way it blows towards in thousandths of a turn (0 north, clockwise); see "Unleashed additions" |
 
 An **entity record** is `[unit or 0, proto id, x, y, direction, extra?]`. `extra` is an object:
 `{"s": "s"|"l"|"r"}` belt shape (straight, left or right curve), `{"u": "i"|"o"}` underground
@@ -451,6 +452,7 @@ deconstruction; `"up"`: marked for upgrade, the target's prototype id. `"pc"`: o
 infinity pipes and pipes-to-ground, the sides they connect on as a bitmask (1 north, 2 east,
 4 south, 8 west; ordinary connections to something, not a pipe-to-ground's underground side).
 `"col"`: on locomotives, wagons, train stops and characters' corpses, the colour the player gave it, `[r, g, b]` 0-255 (a train stop nobody painted has its prototype's). A repaint sends `upd`.
+`"tv"`, `"tc"` (unleashed): on a tree, `tv` its picture variation and `tc` its colour index; on a rock (a simple entity), `tv` its picture variation. Both are 1-based, as the game counts them (`graphics_variation`, `tree_color_index`); a belt or anything else has neither. Old clients ignore them.
 `"n"`: a train stop's name. `"co"`: a cliff's `cliff_orientation` (`"west-to-east"`, `"north-to-west"`,
 `"none-to-south"`, ...): the edges of its 4x4-tile cell it runs between, the high ground on its left;
 the client picks and turns the matching cliff piece. Old clients ignore it.
@@ -1315,5 +1317,7 @@ Messages the Unleashed bridge adds to the Zenith protocol; their `t` has a `u.` 
 | 8 | `disabled`, `disabled_by_control_behavior`, `disabled_by_script`, `marked_for_deconstruction` |
 
 A machine the round no longer finds (or destroyed) is forgotten, so its status goes again when it comes back. A resync sends them again. JSON only, never binary.
+
+`u.wd` (the bridge's `u2d_wind.lua`) is the wind of the client's surface (`LuaSurface.wind_speed` and `wind_orientation`), noted once a state round. It is sent reliably when it isn't sent yet, when its speed has moved by more than 2% of the last sent or its orientation by more than 5 thousandths of a turn (the difference counted the short way round), and every 1,800 ticks while unchanged. A resync sends it again. JSON only, never binary.
 
 `u.md` (the bridge's `u2d_modules.lua`) is sent for each assembling machine, furnace, rocket silo, lab, mining drill or beacon found in the state rounds: its module slots, read every 300 ticks, and sent when they differ from the last sent, or every 1,800 ticks while unchanged. A machine with no module inventory sends nothing. A machine the round no longer finds is forgotten, and a resync sends them again. JSON only, never binary.

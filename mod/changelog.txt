@@ -7,3 +7,5 @@ Date: ????
     - Added `u.sp`: crafting machines' current crafting speed, so the client animates them at the game's speed.
     - Added `u.ss`: machines' status codes, so the client lights their status lights.
     - Added `u.md`: machines' and beacons' module slots, so the client draws the modules.
+    - Added `tv` and `tc` to tree and rock records: their picture variation and a tree's colour, so the client draws the same ones.
+    - Added `u.wd`: the wind, so the client sways trees as the game does.

@@ -7,6 +7,7 @@ local alt_mode = require("scripts.alt_mode")
 local belt_switch = require("scripts.belt_switch")
 local entity_ui = require("scripts.entity_ui")
 local perf = require("scripts.perf")
+local u2d_variants = require("scripts.u2d_variants") -- unleashed: tree and rock variants
 
 local M = {}
 
@@ -302,6 +303,7 @@ local function natural_record(entity, info)
   local t = info[1]
   local rec = { entity.unit_number or 0, info[2], fixed(p.x), fixed(p.y), entity.direction or 0 }
   local x = extra_of_type(entity, t)
+  x = u2d_variants.add(entity, t, x) -- unleashed: tree and rock variants
   local ok, marked = pcall(entity.to_be_deconstructed)
   if ok and marked then
     x = x or {}
@@ -334,6 +336,7 @@ record_of = function(entity, t, id)
     stock_ghost(entity, rec)
   end
   local x = extra(entity, t)
+  x = u2d_variants.add(entity, t, x) -- unleashed: tree and rock variants
   -- Quality, marks and wires (2.x API) in one protected call: a record is made for every entity
   -- in a chunk snapshot, so this is the bridge's busiest path. If it fails, each is tried alone
   -- so one missing API doesn't lose the others.
