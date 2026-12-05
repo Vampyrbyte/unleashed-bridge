@@ -152,7 +152,7 @@ local event_names = {
   "on_space_platform_built_entity", "script_raised_built", "script_raised_revive",
   "on_entity_cloned", "on_player_mined_entity", "on_robot_mined_entity",
   "on_space_platform_mined_entity", "on_entity_died", "on_post_entity_died", "script_raised_destroy",
-  "on_resource_depleted", "on_player_rotated_entity", "on_player_flipped_entity", "on_entity_settings_pasted", "on_entity_color_changed", "on_gui_closed", "on_gui_click", "on_player_dropped_item_into_entity", "on_player_created",
+  "on_resource_depleted", "on_player_rotated_entity", "on_player_flipped_entity", "on_entity_settings_pasted", "on_entity_color_changed", "on_gui_closed", "on_gui_click", "on_player_dropped_item_into_entity", "on_picked_up_item", "on_player_created",
   "on_player_built_tile", "on_robot_built_tile", "on_space_platform_built_tile",
   "on_player_mined_tile", "on_robot_mined_tile", "on_space_platform_mined_tile",
   "script_raised_set_tiles", "on_chunk_generated", "on_chunk_charted", "on_chunk_deleted", "on_entity_damaged", "on_research_finished",

@@ -182,6 +182,43 @@ function M.on_dropped_into(event)
   end
 end
 
+-- (`/f3d-perf put_lanes`, Factorio's own F in the game window, hybrid) A player picked an item up: no event says
+-- from where, and a belt's lanes nothing else touches are only checked against the client's simulation every
+-- pc_every updates (quiet ones up to a minute apart), so the client kept drawing what was taken. The belts within
+-- the player's pick-up reach are woken and their lanes read in the next belt update, once a tick however many
+-- items the pick took. (Module-local: it only decides what is read and sent, as belt_sim.lua's caches.)
+local picked_up_tick, picked_up_players = nil, {}
+
+function M.on_picked_up_item(event)
+  if not perf.on("put_lanes") then
+    return
+  end
+  if picked_up_tick ~= game.tick then
+    picked_up_tick, picked_up_players = game.tick, {}
+  end
+  if picked_up_players[event.player_index] then
+    return
+  end
+  picked_up_players[event.player_index] = true
+  local player = game.get_player(event.player_index)
+  local c = player and player.valid and player.character
+  if not (c and c.valid) then
+    return
+  end
+  local types = registry.belt_types()
+  if #types == 0 then
+    return
+  end
+  -- (A tile wider, as puppet.lua's pick_candidates: an area search goes by collision boxes.)
+  local r = c.item_pickup_distance + 1
+  local pos = c.position
+  local belts = c.surface.find_entities_filtered({ area = { { pos.x - r, pos.y - r }, { pos.x + r, pos.y + r } }, type = types })
+  for _, e in ipairs(belts) do
+    belt_sim.wake_unit(e.unit_number)
+  end
+  belt_lanes_changed(belts)
+end
+
 ---------------------------------------------------------------------------------------------
 -- Fast transfer (Ctrl+click)
 

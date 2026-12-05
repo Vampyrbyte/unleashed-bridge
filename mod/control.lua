@@ -247,6 +247,8 @@ end
 script.on_event(defines.events.on_gui_click, function(event) barrier.call("on_gui_click", on_gui_click, event) end)
 -- Factorio's own Z onto a belt (hybrid, ui_actions.lua drop_put): the belt woken and read.
 script.on_event(defines.events.on_player_dropped_item_into_entity, function(event) barrier.call("dropped_into", ui_actions.on_dropped_into, event) end)
+-- Factorio's own F in the game window (hybrid): the belts in the player's reach read again (ui_actions.lua).
+script.on_event(defines.events.on_picked_up_item, function(event) barrier.call("picked_up", ui_actions.on_picked_up_item, event) end)
 -- The Zenith button for each player, on top of what these events already do (puppet.lua).
 local function also(id, fn)
   local before = script.get_event_handler(id)
