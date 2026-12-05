@@ -1079,8 +1079,9 @@ local function step_watch(b, belt, v, rec, p, far)
       end
     end
   end
-  -- (Only belts whose every lane can be quiet: not leading out, not fed from outside, no circuit.)
-  if not (b.oset[v] or (O.feed_edges and b.iset[v]) or rec[5]) then
+  -- (Only belts whose every lane can be quiet: not leading out, not fed from outside, no circuit, not a loader: its
+  -- container fills and empties without an event.)
+  if not (b.oset[v] or (O.feed_edges and b.iset[v]) or rec[5] or H.LOADERS[rec[14] or belt.type]) then
     if M.quiet_ticks > 0 then
       due = math.huge
       local qa = M.quiet_after
@@ -1163,6 +1164,10 @@ local function step_watch(b, belt, v, rec, p, far)
       end
     end
     rec[6] = off
+  end
+  -- (A loader's lanes: whether it moves items now, and what an output loader puts next (`la`).)
+  if H.LOADERS[t] and H.loaders_active() then
+    units = units + H.loader_lanes(rec, belt, v, lines, p)
   end
   if not O.inputs_first then
     return units + extra
@@ -1691,9 +1696,10 @@ function M.tick()
     profile.stop("bs.built", tb)
     round.units = round.units + built
     round.loaded = round.loaded + built
-    if O.near_spool and not due and built > 0 and p and (#p.lm > 0 or #p.sl > 0 or #p.dl > 0 or #p.of > 0) then
-      local live = { id = p.id, lm = p.lm, sl = p.sl, qu = p.qu, pc = {}, dl = p.dl, of = p.of, ew = {}, sh = {}, sx = {} }
-      p.lm, p.sl, p.qu, p.dl, p.of = {}, {}, {}, {}, {}
+    if O.near_spool and not due and built > 0 and p and (#p.lm > 0 or #p.sl > 0 or #p.dl > 0 or #p.of > 0 or #p.la > 0) then
+      local live = { id = p.id, lm = p.lm, sl = p.sl, qu = p.qu, pc = {}, dl = p.dl, of = p.of, ew = {}, sh = {}, sx = {},
+        la = p.la }
+      p.lm, p.sl, p.qu, p.dl, p.of, p.la = {}, {}, {}, {}, {}, {}
       local fr_now = H.loaded_edge(b)
       local sc_now = b.scan
       local edge_now = sc_now and math.min(sc_now.r, b.edge or sc_now.r) or 0

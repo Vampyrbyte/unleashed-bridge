@@ -846,9 +846,12 @@ end
 -- assembler's are its own; the chest and the lab share small-remnants.
 entity_protos["linked-belt"] = entity_proto("linked-belt", "linked-belt", 1, 1, { rotatable = true })
 entity_protos["lane-splitter"] = entity_proto("lane-splitter", "lane-splitter", 1, 1, { rotatable = true })
+-- A loader (belt_sim.lua's loaders: lm kind 7, `la`), and an infinity chest (never full).
+entity_protos["loader"] = entity_proto("loader", "loader", 1, 1, { rotatable = true, max_belt_stack_size = 2 })
+entity_protos["infinity-chest"] = entity_proto("infinity-chest", "infinity-container", 1, 1)
 -- Belts' speeds in tiles a tick, as 2.1.23's prototypes.
 for name, v in pairs({ ["transport-belt"] = 0.03125, ["fast-transport-belt"] = 0.0625, ["underground-belt"] = 0.03125,
-  splitter = 0.03125, ["linked-belt"] = 0.03125, ["lane-splitter"] = 0.03125 }) do
+  splitter = 0.03125, ["linked-belt"] = 0.03125, ["lane-splitter"] = 0.03125, loader = 0.03125 }) do
   entity_protos[name].belt_speed = v
 end
 entity_protos["assembling-machine-1-remnants"] = entity_proto("assembling-machine-1-remnants", "corpse", 3, 3,
@@ -1071,6 +1074,7 @@ end
 -- current_research is nil when nothing is being researched; anything else unknown is an error.
 forces.player = setmetatable({
   name = "player",
+  belt_stack_size_bonus = 0,
   rail_planner_allow_elevated_rails = false,
   technologies = techs,
   research_progress = 0,
@@ -1513,6 +1517,7 @@ end
 local INVENTORY_ROLES = {
   default = { { "chest", "fuel" }, "input", "output" },
   container = { "chest" },
+  ["infinity-container"] = { "chest" },
   ["logistic-container"] = { "chest", "trash" },
   ["space-platform-hub"] = { "chest", "trash" },
   ["cargo-landing-pad"] = { "chest", "trash" },
@@ -2609,7 +2614,8 @@ local function make_entity(surface, params)
       return F.belt_behaviors[e]
     end
   end
-  if t == "transport-belt" or t == "underground-belt" or t == "splitter" or t == "linked-belt" or t == "lane-splitter" then
+  if t == "transport-belt" or t == "underground-belt" or t == "splitter" or t == "linked-belt" or t == "lane-splitter"
+      or t == "loader" then
     -- (A splitter has 2 lines here unless spawned with lines = 8: the game's, inputs 1-4, outputs 5-8.)
     local count = (t == "splitter" and params.lines == 8) and 8 or (t == "underground-belt" or t == "lane-splitter") and 4 or 2
     belt_lines[e] = {}
@@ -2640,6 +2646,24 @@ local function make_entity(surface, params)
     -- harness (F.pair_undergrounds), nil when unpaired.
     optional.underground_belt_neighbour = true
     writable.underground_belt_neighbour = "harness"
+  elseif t == "loader" then
+    -- A loader: input (belt to container) or output, its container (nil until the harness sets
+    -- e.loader_container), five filter slots, and the stack size it puts on the belt (0: the prototype's).
+    data.loader_type = params.loader_type or "input"
+    optional.loader_container = true
+    writable.loader_container, writable.loader_type = "harness", "harness"
+    writable.loader_filter_mode, writable.loader_belt_stack_size_override = true, true
+    data.loader_filter_mode, data.loader_belt_stack_size_override = "whitelist", 0
+    data.filter_slot_count = 5
+    local filters = {}
+    data.get_filter = function(i)
+      assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
+      return filters[i] and { name = filters[i], quality = "normal", comparator = "=" } or nil
+    end
+    data.set_filter = function(i, f)
+      assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
+      filters[i] = f
+    end
   elseif t == "linked-belt" then
     data.linked_belt_type = params.linked_belt_type or "input"
   elseif t == "resource" then
@@ -3163,7 +3187,7 @@ local function make_entity(surface, params)
   -- Inventories by role. get_inventory knows two indexes: 1 (chest) and 2 (crafter, furnace or
   -- lab input), the way defines.inventory numbers them in 2.0.
   local invs = {}
-  if t == "container" or t == "logistic-container" then
+  if t == "container" or t == "logistic-container" or t == "infinity-container" then
     invs.chest = make_inventory()
     if proto.logistic_mode == "requester" then
       invs.trash = make_inventory(10)
@@ -3342,7 +3366,7 @@ local function make_entity(surface, params)
   data.get_module_inventory = function() return invs.modules end
 
   local recipe = nil
-  if t == "container" or t == "assembling-machine" or t == "furnace" or t == "lab" or t == "ammo-turret" then
+  if t == "container" or t == "infinity-container" or t == "assembling-machine" or t == "furnace" or t == "lab" or t == "ammo-turret" then
     -- Where the game would put an inserted item: fuel in the fuel slot, ingredients (any item,
     -- here) in the input once a recipe is set.
     data.insert = function(stack)

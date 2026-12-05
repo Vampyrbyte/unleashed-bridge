@@ -72,8 +72,9 @@ end
 -- The version is what the client's hello and this bridge both read (session.lua): 1 has `mv`, 2 adds
 -- `bs` and `bfar` (kinds 17, 18), 3 `chunk`, `ents`, `st` and `ih` (19-22; the first three reliable: kept in
 -- the outbox as their bytes, send_reliable_frame), 4 `rb` (23), 5 `bs`'s crossing hints (`sx`, a block after qu's
--- text, only in a part that has some). A datagram's second byte is the version the client was answered.
-M.WIRE_VERSION = 5
+-- text, only in a part that has some), 6 `bs`'s loader lane states (`la`, a block after sx, which is then there, empty
+-- if need be, in a part that has some). A datagram's second byte is the version the client was answered.
+M.WIRE_VERSION = 6
 M.KIND_JSON, M.KIND_DG, M.KIND_MV, M.KIND_BS, M.KIND_BFAR = 0, 1, 16, 17, 18
 M.KIND_CHUNK, M.KIND_ENTS, M.KIND_ST, M.KIND_IH, M.KIND_RB = 19, 20, 21, 22, 23
 M.FLAG_RELIABLE = 1

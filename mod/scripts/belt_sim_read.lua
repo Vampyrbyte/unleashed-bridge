@@ -57,6 +57,145 @@ local function splitter_extra(belt)
   return ok and v or 0
 end
 
+-- A loader's `lm` extra (kind 7): 1 an input loader (belt to container), 2 an output loader (container to belt), 0
+-- neither.
+local function loader_extra(belt)
+  local ok, v = pcall(function()
+    local t = belt.loader_type
+    return t == "input" and 1 or (t == "output" and 2 or 0)
+  end)
+  return ok and v or 0
+end
+
+-- An item or filter's name (the API gives a prototype for some of them), or the value itself.
+local function name_of(v)
+  return type(v) == "table" and v.name or v
+end
+
+-- Whether a loader's filters let an item through. A whitelist passes what it lists, a blacklist what it doesn't; no
+-- filter set (or no mode) passes everything. A filter with a quality, compared with "=", matches that quality only.
+local function loader_passes(belt, name, quality)
+  local mode = belt.loader_filter_mode
+  if mode ~= "whitelist" and mode ~= "blacklist" then
+    return true
+  end
+  local any, hit = false, false
+  for i = 1, belt.filter_slot_count do
+    local f = belt.get_filter(i)
+    if f then
+      any = true
+      local fq = name_of(f.quality)
+      if name_of(f.name) == name and (not fq or (f.comparator or "=") ~= "=" or fq == quality) then
+        hit = true
+        break
+      end
+    end
+  end
+  return not any or hit == (mode == "whitelist")
+end
+
+-- What a loader puts on the belt next: the first item its container holds that its filters let out (its id, 0 for
+-- none), and the stack size it puts (the loader's own setting, else the prototype's largest the force's bonus allows).
+local function loader_puts(belt, c)
+  local inv = c.get_inventory(defines.inventory.chest) or c.get_output_inventory()
+  if not inv then
+    return 0, 0
+  end
+  for _, it in ipairs(inv.get_contents()) do
+    if loader_passes(belt, it.name, name_of(it.quality) or "normal") then
+      local n = belt.loader_belt_stack_size_override
+      if not (n and n > 0) then
+        n = math.max(1, math.min(belt.prototype.max_belt_stack_size or 1, 1 + (belt.force.belt_stack_size_bonus or 0)))
+      end
+      return registry.item_id(it.name), n
+    end
+  end
+  return 0, 0
+end
+
+-- Whether an input loader takes from lane `line` now: its container takes the item at the lane's front (the filters
+-- letting it in), or any item when the lane is empty and the container isn't full (an infinity chest never is).
+local function loader_takes(belt, c, line)
+  local first = line.get_detailed_contents()[1]
+  if first then
+    local name, q = first.stack.name, first.stack.quality.name
+    return loader_passes(belt, name, q) and c.can_insert({ name = name, quality = q }) and true or false
+  end
+  if c.type == "infinity-container" then
+    return true
+  end
+  local inv = c.get_inventory(defines.inventory.chest)
+  if not inv then
+    return true
+  end
+  local ok, full = pcall(function() return inv.is_full() end)
+  return not (ok and full)
+end
+
+-- A loader lane's state, `active` (1 or 0), `item`, `stack`: the interface `la` sends (docs/PROTOCOL.md). Every
+-- game read is guarded: a loader that can't be read is inactive.
+local function loader_state(belt, line)
+  local ok, active, item, stack = pcall(function()
+    local c = belt.loader_container
+    if not (c and c.valid) then
+      return 0, 0, 0
+    end
+    local t = belt.loader_type
+    if t == "input" then
+      return loader_takes(belt, c, line) and 1 or 0, 0, 0
+    elseif t == "output" then
+      local id, n = loader_puts(belt, c)
+      return id ~= 0 and 1 or 0, id, n
+    end
+    return 0, 0, 0
+  end)
+  if ok then
+    return active, item, stack
+  end
+  return 0, 0, 0
+end
+
+-- Whether the client reads `la` (a binary one does from wire version 6; a JSON one ignores what it doesn't know).
+-- storage.f3d.client: the same on every peer.
+local function loaders_active()
+  return not transport.binary(1) or transport.binary(6)
+end
+
+-- Reads loader lane i of the belt record `rec` and adds `[key, active, item, stack]` to `p.la` when it differs from
+-- what was last sent, or always with `force` (the lane's `lm` goes in the same update). The last triple is kept in the
+-- record (rec.la, by line), told or not as `rec[6]` is. Returns the units.
+local function loader_lane(rec, belt, unit, i, line, p, force)
+  local last = rec.la
+  if not last then
+    last = {}
+    rec.la = last
+  end
+  local active, item, stack = loader_state(belt, line)
+  local l = last[i]
+  if not l then
+    l = {}
+    last[i] = l
+  elseif not force and l[1] == active and l[2] == item and l[3] == stack then
+    return H.CHECK_UNITS
+  end
+  l[1], l[2], l[3] = active, item, stack
+  if p then
+    local la = p.la
+    local m = #la
+    la[m + 1], la[m + 2], la[m + 3], la[m + 4] = S(unit * LANE_KEYS + i), S(active), S(item), S(stack)
+  end
+  return H.CHECK_UNITS
+end
+
+-- Every lane of a loaded loader (an update's visit: step_watch).
+local function loader_lanes(rec, belt, unit, lines, p)
+  local units = 0
+  for i = 1, #lines do
+    units = units + loader_lane(rec, belt, unit, i, lines[i], p, false)
+  end
+  return units
+end
+
 -- The key items on lane i go on into when the game says so for certain: an underground entrance's
 -- visible lines 1-2 into its own hidden lines 3-4 (key + 2), its hidden lines into its exit's lines
 -- 1-2, the same side (2.1.24, Zenith Test: an entrance's line 1 ends where its line 3 starts, and
@@ -188,8 +327,8 @@ local function write_meta(out, belt, unit, i, line, step, edge)
   for j = 1, 10 do
     out[n + j] = m[j]
   end
-  -- (A splitter's priorities and filter are read each time: set from its GUI, no event.)
-  out[n + 11] = S((kind == 5 or kind == 6) and splitter_extra(belt) or 0)
+  -- (A splitter's priorities and filter are read each time: set from its GUI, no event. A loader's type too.)
+  out[n + 11] = S((kind == 5 or kind == 6) and splitter_extra(belt) or (kind == 7 and loader_extra(belt)) or 0)
   local nk = m[12]
   if edge and m[13] then
     -- (Leading out of what is sent: minus the lane it goes on into when the game says, else -1.)
@@ -334,7 +473,7 @@ end
 
 local function new_payload(id)
   -- (sent: lane key -> the tick its sl went; msent, lane_next: the tick its lm went.)
-  return { id = id, lm = {}, sl = {}, qu = {}, pc = {}, dl = {}, of = {}, ew = {}, sh = {}, sx = {}, sent = {}, msent = {} }
+  return { id = id, lm = {}, sl = {}, qu = {}, pc = {}, dl = {}, of = {}, ew = {}, sh = {}, sx = {}, la = {}, sent = {}, msent = {} }
 end
 
 -- Why lanes are read in full (step 1 of belts-quiet-reads): a group of reads sets read_cause round them, or
@@ -447,6 +586,10 @@ local function read_lane(b, belt, unit, i, lines, meta, p, n, p1, pn, total, why
     if p and (p.sent[key] ~= now or (O.lane_next and (p.msent[key] ~= now or changed))) then
       p.msent[key] = now
       write_meta(p.lm, belt, unit, i, line, lines.v, edge)
+      -- (A loader's lane state goes with its meta, as the client first hears of the lane or of the meta again.)
+      if br and H.LOADERS[br[14] or belt.type] and loaders_active() then
+        units = units + loader_lane(br, belt, unit, i, line, p, true)
+      end
     end
   end
   -- (A lane is sent once a tick: read again on a later tick of the same update, it goes again, the
@@ -1041,6 +1184,8 @@ function mod.init(m, h)
   H.lane_out = lane_out
   H.lane_outs = lane_outs
   H.leads_in = leads_in
+  H.loader_lanes = loader_lanes
+  H.loaders_active = loaders_active
   H.leads_out = leads_out
   H.line_len = line_len
   H.lines_of = lines_of

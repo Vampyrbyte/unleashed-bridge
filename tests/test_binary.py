@@ -243,7 +243,8 @@ fixture_msgs = [
             929, 5, 256, 8, 1, 2, 3, 4, 5, 6, 13, -2400000001],
      "sl": [2400000001, 6, 2, 501, 3, 64, 1, 502, 3, 128, 4, 929, 6, 0], "ew": [929, 6, 501, 64], "sh": [930, 6],
      "pc": [929, 6, 1, 64, 64], "pu": [929, 501, 501], "dl": [931, 2400000008], "of": [116, 1],
-     "qu": [501, "rare", 502, "epic"], "sx": [116, 0, 7, 501, 0, 502, 0, 116, 0, 7, 2 ** 33 + 1, 0, 502, 0]},
+     "qu": [501, "rare", 502, "epic"], "sx": [116, 0, 7, 501, 0, 502, 0, 116, 0, 7, 2 ** 33 + 1, 0, 502, 0],
+     "la": [2400000001, 1, 7, 2, 929, 0, 0, 0]},
     {"t": "bs", "k": 7, "part": 2, "parts": 2, "p": 6, "w": 0, "fx": -5120, "fy": 2688, "fr": 160, "dl": [16]},
     {"t": "bfar", "k": 7, "cx": -3, "cy": 2, "l": [-768, 512, 4, 12, 0, -512, 512, 4, 12, 13], "c": [4, 0, 2, 1], "h": [2, 1, 1, 1]},
     {"t": "bfar", "k": 7, "cx": 5, "cy": 5, "l": [], "c": []},
@@ -466,6 +467,55 @@ except ValueError:
 check(v4_refuses, "a version 4 datagram whose bs part ends in an sx block is refused")
 check(all(protocol.decode_frames(protocol.encode_datagram([protocol.encode_message(m, 4)], 4))[0] == {k: v for k, v in m.items() if k != "sx"}
           for m in v5_bs), "v5 parts written for version 4 read back without sx")
+
+# Wire version 6: bs's loader lane states (la) as a block after sx (which is there, empty, when the part has no hints);
+# a version 5 client's parts never carry it.
+def loader_game(version):
+    game = Game()
+    src = game.spawn("infinity-chest", 3.5, 8.5, force="player")
+    src.get_inventory(game.g.defines.inventory.chest).insert(game.lua.table_from({"name": "iron-plate", "count": 50}))
+    out = game.spawn("loader", 4.5, 8.5, force="player", direction=4, loader_type="output")
+    out.loader_container = src
+    belt = game.spawn("transport-belt", 5.5, 8.5, force="player", direction=4)
+    game.F.link_belts(out, belt)
+    game.F.on_init()
+    game.send({**HELLO, "bin": version})
+    game.send({"t": "focus", "x": 4 * 256, "y": 8 * 256, "r": 48})
+    for i in range(60):
+        game.tick()
+    msgs = []
+    for d in game.raw:
+        if d[:1] != bytes((protocol.WIRE_MAGIC,)):
+            continue
+        check(d[1] == version, f"a version {version} client's datagrams say version {version}: {d[1]}")
+        for kind, _, body in frames_of(d):
+            if kind == protocol.KIND_BS:
+                msgs.append(protocol.decode_frames(bytes((protocol.WIRE_MAGIC, d[1])) + protocol.encode_frame(kind, body))[0])
+    return msgs, int(out.unit_number)
+
+
+v6_bs, v6_unit = loader_game(6)
+v6_la = [m["la"][i:i + 4] for m in v6_bs if "la" in m for i in range(0, len(m["la"]), 4)]
+check(v6_bs and not [p for m in v6_bs for p in protocol.problems(m)], f"v6: bs parts with loader states are valid: {[protocol.problems(m) for m in v6_bs][:2]}")
+check(sorted(r[0] for r in v6_la) == [v6_unit * 8 + 1, v6_unit * 8 + 2] and all(r[1] == 1 and r[2] > 0 and r[3] == 1 for r in v6_la),
+      f"v6: an output loader's two lanes in binary, once: key, active, item, stack: {v6_la}")
+check(all("sx" not in m for m in v6_bs if "la" in m), "v6: a part with la and no hints decodes without sx (its block is empty)")
+check(any("la" not in m for m in v6_bs), "v6: parts without loader states end as before")
+v5_bs2, _ = loader_game(5)
+check(v5_bs2 and not any("la" in m for m in v5_bs2), f"v5: no part carries the la block ({len(v5_bs2)} parts)")
+for m in v6_bs:
+    if "la" in m:
+        check(protocol.decode_frames(protocol.encode_datagram([protocol.encode_message({**m, "sx": [7, 0, 1, 2, 3, 4, 5]}, 6)], 6))[0]["la"] == m["la"],
+              "v6: la read back after an sx block with records")
+        try:
+            protocol.decode_frames(protocol.encode_datagram([protocol.encode_message(m, 6)], 5))
+            v5_refuses = False
+        except ValueError:
+            v5_refuses = True
+        check(v5_refuses, "a version 5 datagram whose bs part ends in an la block is refused")
+        check(protocol.decode_frames(protocol.encode_datagram([protocol.encode_message(m, 5)], 5))[0] == {k: v for k, v in m.items() if k != "la"},
+              "v6 parts written for version 5 read back without la")
+        break
 
 # Wire version 3: chunk snapshots (chunk, ents: kinds 19, 20), st (21), reliable, and ih (22). Each is made twice
 # in one game: send_snapshot for the binary job, then again with the client's bin cleared (the text fallback the

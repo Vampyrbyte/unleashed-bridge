@@ -59,7 +59,7 @@ end
 -- The text of one part: its fields' ranges written as JSON lists. The lists hold the numbers' text
 -- already (S, where they are written), so each range is one table.concat in C, no loop over the
 -- numbers here (the perfbridge2 round: that loop was most of bse.text, 6-10 ms an update at -62,-26).
-local PART_FIELDS = { "lm", "sl", "ew", "sh", "pc", "pu", "dl", "of", "sx" }
+local PART_FIELDS = { "lm", "sl", "ew", "sh", "pc", "pu", "dl", "of", "sx", "la" }
 local part_pieces = {}
 
 function M.part_text(head, k, part)
@@ -97,7 +97,9 @@ end
 -- (signed as the key: lm's next -1 is 0, -1), so a part stays 32-bit whatever the unit numbers reach.
 -- `width` 4 or 8; throws when a number doesn't fit (spool_step tries 8, then the text). For a client of wire
 -- version 5 or later a part with crossing hints ends with one more block, sx (7 numbers a record, no lane keys);
--- without hints it ends at qu's text as before, which is all an older client reads.
+-- without hints it ends at qu's text as before, which is all an older client reads. From version 6 a part with
+-- loader lane states has one more block after sx, la (5 numbers a record: the lane key split, active, item, stack),
+-- and then the sx block is there too, empty when the part has no hints.
 local BIN_FIELDS = { "lm", "sl", "ew", "sh", "pc", "pu", "dl", "of" }
 -- Numbers a record (0: sl, by its count) and whether it starts with a lane key.
 local BIN_STRIDE = { lm = 12, sl = 0, ew = 4, sh = 2, pc = 5, pu = 3, dl = 1, of = 2 }
@@ -190,15 +192,35 @@ function M.part_bin(scalars, k, number, part, width)
   end
   local text = table.concat(names, ",")
   out[#out + 1] = pack("<I4", #text) .. text
-  -- sx (wire version 5): its records' numbers as they are.
+  -- sx (wire version 5): its records' numbers as they are. From version 6 it is there, empty if need be, when the
+  -- part has la records.
   ranges = part.sx
-  if ranges and #ranges > 0 and transport.binary(5) then
+  local las = part.la
+  local with_la = las and #las > 0 and transport.binary(6)
+  if (ranges and #ranges > 0 and transport.binary(5)) or with_la then
     n = 0
-    for r = 1, #ranges, 3 do
+    for r = 1, ranges and #ranges or 0, 3 do
       local list = ranges[r]
       for y = ranges[r + 1], ranges[r + 2] do
         n = n + 1
         tmp[n] = list[y]
+      end
+    end
+    out[#out + 1] = pack("<BI4", width, n)
+    transport.pack_runs(out, tmp, 1, n, width)
+    for j = n, 1, -1 do
+      tmp[j] = nil
+    end
+  end
+  -- la (wire version 6): lane key split into unit and line, then active, item, stack.
+  if with_la then
+    n = 0
+    for r = 1, #las, 3 do
+      local list = las[r]
+      for y = las[r + 1], las[r + 2], 4 do
+        tmp[n + 1], tmp[n + 2] = lane_pair(list[y])
+        tmp[n + 3], tmp[n + 4], tmp[n + 5] = list[y + 1], list[y + 2], list[y + 3]
+        n = n + 5
       end
     end
     out[#out + 1] = pack("<BI4", width, n)
@@ -233,7 +255,7 @@ function M.build_parts(b, p, period, fr, work, loading, most, near_spool, walk_n
   local parts = {}
   local cur, size = nil, 0
   local function new_part()
-    cur = { lm = {}, sl = {}, qu = {}, pc = {}, pu = {}, dl = {}, of = {}, ew = {}, sh = {}, sx = {} }
+    cur = { lm = {}, sl = {}, qu = {}, pc = {}, pu = {}, dl = {}, of = {}, ew = {}, sh = {}, sx = {}, la = {} }
     parts[#parts + 1] = cur
     size = 0
   end
@@ -249,6 +271,7 @@ function M.build_parts(b, p, period, fr, work, loading, most, near_spool, walk_n
     size = size + (to - from + 1)
   end
   local dl, of, lm, sl, qu, ew, sh, pc, sx = p.dl, p.of, p.lm, p.sl, p.qu, p.ew, p.sh, p.pc, p.sx or {}
+  local la = p.la or {}
   -- (pc 7 wide here: the last two its packed lane's front and back ids, 0 when not packed, sent in
   -- `pu` in the same part.)
   local pu = {}
@@ -263,7 +286,7 @@ function M.build_parts(b, p, period, fr, work, loading, most, near_spool, walk_n
       size = size + 3
     end
   end
-  local est = #dl + #of + #lm + #sl + #qu + #ew + #sh + #sx + #pc + ceil(#pc / 7) * 3
+  local est = #dl + #of + #lm + #sl + #qu + #ew + #sh + #sx + #la + #pc + ceil(#pc / 7) * 3
   local use_near = near_spool and sc and est > most
   local near_u, near_k
   if use_near then
@@ -318,6 +341,12 @@ function M.build_parts(b, p, period, fr, work, loading, most, near_spool, walk_n
     end
     for y = 1, #sh_list, 64 do
       add("sh", sh_list, y, math.min(#sh_list, y + 63))
+    end
+    -- (la: loader lane states, 4 numbers a record, by their lane's place.)
+    for y = 1, #la, 4 do
+      if not filter or near_k(la[y]) == want then
+        add("la", la, y, y + 3)
+      end
     end
     -- (sx: crossing hints, 7 numbers a record, a few records a range.)
     for y = 1, #sx_list, 56 do

@@ -80,9 +80,11 @@ def doc_problems(path=None):
 # starts with k u32 (and r u32 with flag bit 0), then the kind's scalar fields, then its blocks: width u8 (4 or
 # 8), count u32, `count` signed numbers of `width` bytes.
 WIRE_MAGIC = 0xF3
-WIRE_VERSION = 5  # 1: mv; 2: bs and bfar too; 3: chunk, ents, st and ih too; 4: rb too; 5: bs's crossing hints (sx, a block
-# after qu's text in a part that has some) (a datagram's second byte: the version its client was answered)
+WIRE_VERSION = 6  # 1: mv; 2: bs and bfar too; 3: chunk, ents, st and ih too; 4: rb too; 5: bs's crossing hints (sx, a block
+# after qu's text in a part that has some); 6: bs's loader lane states (la, a block after sx, which is then there,
+# empty if need be) (a datagram's second byte: the version its client was answered)
 SX_STRIDE = 7  # a bs crossing hint: unit, side, tick, out0, out1, in0, in1
+LA_STRIDE = 4  # a bs loader lane state: lane key, active, item id, stack (in the binary block the key is two numbers)
 KIND_JSON, KIND_DG, KIND_MV, KIND_BS, KIND_BFAR = 0, 1, 16, 17, 18
 KIND_CHUNK, KIND_ENTS, KIND_ST, KIND_IH, KIND_RB = 19, 20, 21, 22, 23
 ENT_STRIDE = 5  # an `ents` record's numbers: unit, prototype id, x, y, direction (its extras in the JSON tail)
@@ -165,14 +167,23 @@ def _bs_join(field, flat):
     return out
 
 
+def _bs_split_la(flat):
+    """A bs `la` list with its lane keys split (the binary layout: 5 numbers a record)."""
+    out = []
+    for i in range(0, len(flat) - LA_STRIDE + 1, LA_STRIDE):
+        out += lane_pair(flat[i]) + flat[i + 1:i + LA_STRIDE]
+    return out
+
+
 def _bs_body(msg, width=None, version=WIRE_VERSION):
     import struct
     blocks = [_bs_split(f, msg.get(f) or []) for f in BS_FIELDS]
     qu = msg.get("qu") or []
     uids, names = qu[0::2], qu[1::2]
     sx = list(msg.get("sx") or []) if version >= 5 else []
+    la = _bs_split_la(msg.get("la") or []) if version >= 6 else []
     if width is None:
-        width = 4 if all(-2 ** 31 <= v < 2 ** 31 for b in blocks + [uids, sx] for v in b) else 8
+        width = 4 if all(-2 ** 31 <= v < 2 ** 31 for b in blocks + [uids, sx, la] for v in b) else 8
     code = "i" if width == 4 else "q"
     body = struct.pack("<IIIIIiiII", msg["k"], msg["part"], msg["parts"], msg.get("p", 0), msg.get("w", 0),
                        msg.get("fx", 0), msg.get("fy", 0), msg.get("fr", 0), msg.get("ld", 0))
@@ -180,8 +191,10 @@ def _bs_body(msg, width=None, version=WIRE_VERSION):
         body += struct.pack(f"<BI{len(b)}{code}", width, len(b), *b)
     text = ",".join(names).encode()
     body += struct.pack("<I", len(text)) + text
-    if sx:
+    if sx or la:
         body += struct.pack(f"<BI{len(sx)}{code}", width, len(sx), *sx)
+    if la:
+        body += struct.pack(f"<BI{len(la)}{code}", width, len(la), *la)
     return body
 
 
@@ -368,7 +381,8 @@ def decode_frames(data):
 
 def _decode_bs(data, at, end, flags, version=WIRE_VERSION):
     """A kind 17 body as the dict its JSON gives (lists absent when empty, as the bridge leaves them). From wire
-    version 5 a part may end with its crossing hints' block (sx) after qu's text; before 5 the text ends it."""
+    version 5 a part may end with its crossing hints' block (sx) after qu's text; from version 6 also with its loader
+    lane states' (la) after that, the sx block there as it is, empty if need be; before 5 the text ends it."""
     import struct
     p = at
     if p + 4 > end:
@@ -400,10 +414,16 @@ def _decode_bs(data, at, end, flags, version=WIRE_VERSION):
         raise ValueError("bs qu names of the wrong length")
     if text_end != end:
         sx, q = _read_block(data, text_end, end)
-        if q != end or len(sx) % SX_STRIDE:
+        if len(sx) % SX_STRIDE or (q != end and version < 6):
             raise ValueError("bs sx: not records of 7 ending the frame")
         if sx:
             msg["sx"] = sx
+        if q != end:
+            la, q = _read_block(data, q, end)
+            if q != end or not la or len(la) % (LA_STRIDE + 1):
+                raise ValueError("bs la: not records of 5 ending the frame")
+            msg["la"] = [v for i in range(0, len(la), LA_STRIDE + 1)
+                         for v in [lane_key(la[i], la[i + 1])] + la[i + 2:i + LA_STRIDE + 1]]
     names = data[p:text_end].decode("utf-8").split(",") if n else []
     if len(names) != len(uids):
         raise ValueError("bs qu: ids and names differ in number")
@@ -573,7 +593,7 @@ def bs_problems(msg):
         return out
     if not (1 <= msg["part"] <= msg["parts"]) or msg["p"] < 1 or msg["w"] < 0 or msg["fr"] < 0:
         out.append(f"bs: part 1..parts, p >= 1, w >= 0, fr >= 0: {msg['part']} {msg['parts']} {msg['p']} {msg['w']} {msg['fr']}")
-    for k in ("lm", "sl", "qu", "pc", "pu", "ew", "dl", "of", "sx"):
+    for k in ("lm", "sl", "qu", "pc", "pu", "ew", "dl", "of", "sx", "la"):
         if k in msg and not _list(msg[k]):
             out.append(f"bs: {k} must be a list")
     if out:
@@ -643,6 +663,11 @@ def bs_problems(msg):
                         or not all(u > 0 and side in (0, 1) and t >= 0 for u, side, t in zip(sx[0::7], sx[1::7], sx[2::7]))):
         out.append(f"bs: sx must be [splitter unit > 0, side 0 or 1, tick, out0, out1, in0, in1 (unique ids, 0: none), ...], "
                    f"not empty: {sx!r}"[:200])
+    la = _items(msg.get("la", []))
+    if "la" in msg and (not la or len(la) % LA_STRIDE or not all(_int(v) and v >= 0 for v in la)
+                        or not all(k > 0 and a in (0, 1) for k, a in zip(la[0::4], la[1::4]))):
+        out.append(f"bs: la must be [lane key > 0, active 0 or 1, item id, stack (0, 0 when it puts nothing), ...], "
+                   f"not empty: {la!r}"[:200])
     return out
 
 
