@@ -864,6 +864,7 @@ handlers.lpad = map.landing_pad
 handlers.lod_sub = lod.handle
 handlers.bfar = belt_items.set_far
 handlers.bre = belt_items.resend
+handlers.bsx = belt_items.ask_hints
 handlers.rate = rate.set
 handlers.budget = budget.set
 handlers.photo = photo.set

@@ -345,7 +345,7 @@ local function state()
     -- (nref: loaded belts whose lanes' next may have changed (a belt they feed left), their lanes looked at again
     -- before the tick ends: next_refresh.)
     b = { belts = {}, lanes = {}, count = 0, work = 0, wset = {}, cset = {}, oset = {}, iset = {}, bre = {}, reload = {},
-      actors = {}, alist = {}, aseen = {}, wake = {}, nref = {} }
+      actors = {}, alist = {}, aseen = {}, wake = {}, nref = {}, sxa = {} }
     s.bs = b
   end
   return b
@@ -1055,18 +1055,24 @@ local function step_watch(b, belt, v, rec, p, far)
     settled = settled or ev == 2
   end
   if hint then
-    -- (A side whose outputs changed, unless packed with one kind: its hints.)
+    -- (A side whose outputs changed, unless packed with one kind: its hints. A side the client asked for (bsx):
+    -- its hints, packed or not; the ask stays while none are left for it.)
     local sides = lines.input == 2 and 1 or 2
     for side = 0, sides - 1 do
       local _, _, o0, o1 = H.side_lines(lines, side)
+      local asked = b.sxa and b.sxa[v * 2 + side]
       local moved = H.sig_changed(b.lanes[v * LANE_KEYS + o0], o0) or H.sig_changed(b.lanes[v * LANE_KEYS + o1], o1)
-      if moved and not H.split_packed(b, v, lines, side) then
+      if asked or (moved and not H.split_packed(b, v, lines, side)) then
         -- (Under hint_units, their own share: hints never take the round over its bound, cut the square
         -- (bs.cut) or bring belt_lanes and bfar back. None left: the side goes without, as sim.)
         if H.hint_left(b) then
           local u = H.emit_hints(v, side, lines, p)
           H.hint_spend(b, u)
           units = units + u
+          if asked then
+            b.sxa[v * 2 + side] = nil
+            M.counts.sx_asked = (M.counts.sx_asked or 0) + 1
+          end
         else
           M.counts.sx_skipped = (M.counts.sx_skipped or 0) + 1
         end
@@ -1826,6 +1832,29 @@ function M.resend(cmd)
         b.bre[key] = true
         queue[#queue + 1] = key
       end
+    end
+  end
+end
+
+-- Splitter side pairs a `bsx` reads at most.
+local ASK_MAX = 64
+
+-- `bsx` {s = [unit, side, unit, side, ...]}: splitter sides a crossing-hints client doesn't know the alternation of
+-- yet. Each side gets its `sx` hint in the next update, even when packed with one kind of item (which otherwise gets
+-- none), and is checked then even if it is quiet; the client asks again while it still doesn't know.
+function M.ask_hints(cmd)
+  local b = storage.f3d.bs
+  -- (b.wake: a save from an older shape, which the next update makes again.)
+  if not (b and b.wake and type(cmd.s) == "table") then
+    return
+  end
+  b.sxa = b.sxa or {}
+  -- (At most ASK_MAX pairs are read.)
+  for j = 1, math.min(#cmd.s - 1, 2 * ASK_MAX), 2 do
+    local unit, side = cmd.s[j], cmd.s[j + 1]
+    if type(unit) == "number" and unit > 0 and unit == floor(unit) and (side == 0 or side == 1) and b.belts[unit] then
+      b.sxa[unit * 2 + side] = true
+      b.wake[unit] = true
     end
   end
 end

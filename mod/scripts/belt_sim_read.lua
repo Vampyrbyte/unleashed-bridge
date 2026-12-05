@@ -871,6 +871,9 @@ local function drop_belt(b, unit, p)
   if b.wake then
     b.wake[unit] = nil
   end
+  if b.sxa then
+    b.sxa[unit * 2], b.sxa[unit * 2 + 1] = nil, nil
+  end
   if b.at then
     local k = H.tile_key(rec[2], rec[3])
     if b.at[k] == unit then
