@@ -847,7 +847,7 @@ end
 entity_protos["linked-belt"] = entity_proto("linked-belt", "linked-belt", 1, 1, { rotatable = true })
 entity_protos["lane-splitter"] = entity_proto("lane-splitter", "lane-splitter", 1, 1, { rotatable = true })
 -- A loader (belt_sim.lua's loaders: lm kind 7, `la`), and an infinity chest (never full).
-entity_protos["loader"] = entity_proto("loader", "loader", 1, 1, { rotatable = true, max_belt_stack_size = 2 })
+entity_protos["loader"] = entity_proto("loader", "loader", 1, 1, { rotatable = true, loader_max_belt_stack_size = 3 })
 entity_protos["infinity-chest"] = entity_proto("infinity-chest", "infinity-container", 1, 1)
 -- Belts' speeds in tiles a tick, as 2.1.23's prototypes.
 for name, v in pairs({ ["transport-belt"] = 0.03125, ["fast-transport-belt"] = 0.0625, ["underground-belt"] = 0.03125,

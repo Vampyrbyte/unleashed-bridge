@@ -48,6 +48,22 @@ alive(12)
 stack_la = bs_la(take())
 check(sorted(r[0] for r in stack_la) == [lo_u * 8 + 1, lo_u * 8 + 2] and all(r[1:] == [1, ld_item("iron-plate"), 2] for r in stack_la),
       f"la: a new stack size is sent for the output loader's lanes only: {stack_la}")
+# Without a setting of its own: the prototype's largest (3 here) the force's bonus allows, 1 + bonus.
+ld_out.loader_belt_stack_size_override = 0
+alive(12)
+none_la = bs_la(take())
+check(len(none_la) == 2 and all(r[1:] == [1, ld_item("iron-plate"), 1] for r in none_la),
+      f"la: no override and no bonus: stack 1, still active: {none_la}")
+g.game.forces.player.belt_stack_size_bonus = 1
+alive(12)
+bonus_la = bs_la(take())
+check(sorted(r[0] for r in bonus_la) == [lo_u * 8 + 1, lo_u * 8 + 2] and all(r[1:] == [1, ld_item("iron-plate"), 2] for r in bonus_la),
+      f"la: no override, bonus 1, prototype 3: stack min(3, 1 + 1) = 2: {bonus_la}")
+g.game.forces.player.belt_stack_size_bonus = 5
+alive(12)
+cap_la = bs_la(take())
+check(all(r[1:] == [1, ld_item("iron-plate"), 3] for r in cap_la) and len(cap_la) == 2,
+      f"la: a bonus past the prototype's largest stack is held to it: {cap_la}")
 # An empty source chest: the output loader's lanes go inactive.
 ld_src.get_inventory(g.defines.inventory.chest).remove(lua.table_from({"name": "iron-plate", "count": 100}))
 alive(12)

@@ -103,11 +103,15 @@ local function loader_puts(belt, c)
   end
   for _, it in ipairs(inv.get_contents()) do
     if loader_passes(belt, it.name, name_of(it.quality) or "normal") then
-      local n = belt.loader_belt_stack_size_override
-      if not (n and n > 0) then
-        n = math.max(1, math.min(belt.prototype.max_belt_stack_size or 1, 1 + (belt.force.belt_stack_size_bonus or 0)))
-      end
-      return registry.item_id(it.name), n
+      -- (Its own read: a stack size that can't be read leaves the loader active, putting 1.)
+      local sok, n = pcall(function()
+        local o = belt.loader_belt_stack_size_override
+        if o and o > 0 then
+          return o
+        end
+        return math.max(1, math.min(belt.prototype.loader_max_belt_stack_size or 1, 1 + (belt.force.belt_stack_size_bonus or 0)))
+      end)
+      return registry.item_id(it.name), sok and n or 1
     end
   end
   return 0, 0
