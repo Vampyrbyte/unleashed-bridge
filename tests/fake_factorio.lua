@@ -2413,6 +2413,8 @@ local function make_entity(surface, params)
     data.energy = params.energy ~= nil and params.energy or (proto.type == "construction-robot" and 3000000 or 1500000)
     data.orientation = params.orientation or 0
     writable.robot_order_queue = "harness"
+  elseif proto.type == "unit" or proto.type == "character" then
+    data.orientation = params.orientation or 0
   elseif proto.type == "mining-drill" then
     optional.drop_position = true
     data.mining_progress, data.bonus_mining_progress = 0, 0
