@@ -31,7 +31,7 @@ local MOVER_TYPES = {
 
 -- Movers whose facing the client can't infer from motion alone.
 M.ORIENTED = {
-  ["car"] = true, ["spider-vehicle"] = true, ["locomotive"] = true, ["cargo-wagon"] = true,
+  ["unit"] = true, ["car"] = true, ["spider-vehicle"] = true, ["locomotive"] = true, ["cargo-wagon"] = true,
   ["fluid-wagon"] = true, ["artillery-wagon"] = true,
 }
 
