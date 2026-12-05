@@ -345,7 +345,7 @@ local function state()
     -- (nref: loaded belts whose lanes' next may have changed (a belt they feed left), their lanes looked at again
     -- before the tick ends: next_refresh.)
     b = { belts = {}, lanes = {}, count = 0, work = 0, wset = {}, cset = {}, oset = {}, iset = {}, bre = {}, reload = {},
-      actors = {}, alist = {}, aseen = {}, wake = {}, nref = {} }
+      actors = {}, alist = {}, aseen = {}, wake = {}, nref = {}, sxa = {} }
     s.bs = b
   end
   return b
@@ -1055,26 +1055,33 @@ local function step_watch(b, belt, v, rec, p, far)
     settled = settled or ev == 2
   end
   if hint then
-    -- (A side whose outputs changed, unless packed with one kind: its hints.)
+    -- (A side whose outputs changed, unless packed with one kind: its hints. A side the client asked for (bsx):
+    -- its hints, packed or not; the ask stays while none are left for it.)
     local sides = lines.input == 2 and 1 or 2
     for side = 0, sides - 1 do
       local _, _, o0, o1 = H.side_lines(lines, side)
+      local asked = b.sxa and b.sxa[v * 2 + side]
       local moved = H.sig_changed(b.lanes[v * LANE_KEYS + o0], o0) or H.sig_changed(b.lanes[v * LANE_KEYS + o1], o1)
-      if moved and not H.split_packed(b, v, lines, side) then
+      if asked or (moved and not H.split_packed(b, v, lines, side)) then
         -- (Under hint_units, their own share: hints never take the round over its bound, cut the square
         -- (bs.cut) or bring belt_lanes and bfar back. None left: the side goes without, as sim.)
         if H.hint_left(b) then
           local u = H.emit_hints(v, side, lines, p)
           H.hint_spend(b, u)
           units = units + u
+          if asked then
+            b.sxa[v * 2 + side] = nil
+            M.counts.sx_asked = (M.counts.sx_asked or 0) + 1
+          end
         else
           M.counts.sx_skipped = (M.counts.sx_skipped or 0) + 1
         end
       end
     end
   end
-  -- (Only belts whose every lane can be quiet: not leading out, not fed from outside, no circuit.)
-  if not (b.oset[v] or (O.feed_edges and b.iset[v]) or rec[5]) then
+  -- (Only belts whose every lane can be quiet: not leading out, not fed from outside, no circuit, not a loader: its
+  -- container fills and empties without an event.)
+  if not (b.oset[v] or (O.feed_edges and b.iset[v]) or rec[5] or H.LOADERS[rec[14] or belt.type]) then
     if M.quiet_ticks > 0 then
       due = math.huge
       local qa = M.quiet_after
@@ -1108,6 +1115,11 @@ local function step_watch(b, belt, v, rec, p, far)
   -- simulation already carries them as the game does.)
   local t = rec[14] or belt.type
   b.wake[v] = nil
+  -- (bsx: an ask kept for want of hint units wakes the splitter again, so the next update serves it
+  -- however quiet the splitter is.)
+  if b.sxa and (b.sxa[v * 2] or b.sxa[v * 2 + 1]) then
+    b.wake[v] = true
+  end
   -- (drill_tails: a drill dropping here put out since its check before: the tails back to then.)
   local since = last
   local dsince = b.dwake and b.dwake[v]
@@ -1152,6 +1164,10 @@ local function step_watch(b, belt, v, rec, p, far)
       end
     end
     rec[6] = off
+  end
+  -- (A loader's lanes: whether it moves items now, and what an output loader puts next (`la`).)
+  if H.LOADERS[t] and H.loaders_active() then
+    units = units + H.loader_lanes(rec, belt, v, lines, p)
   end
   if not O.inputs_first then
     return units + extra
@@ -1680,9 +1696,10 @@ function M.tick()
     profile.stop("bs.built", tb)
     round.units = round.units + built
     round.loaded = round.loaded + built
-    if O.near_spool and not due and built > 0 and p and (#p.lm > 0 or #p.sl > 0 or #p.dl > 0 or #p.of > 0) then
-      local live = { id = p.id, lm = p.lm, sl = p.sl, qu = p.qu, pc = {}, dl = p.dl, of = p.of, ew = {}, sh = {}, sx = {} }
-      p.lm, p.sl, p.qu, p.dl, p.of = {}, {}, {}, {}, {}
+    if O.near_spool and not due and built > 0 and p and (#p.lm > 0 or #p.sl > 0 or #p.dl > 0 or #p.of > 0 or #p.la > 0) then
+      local live = { id = p.id, lm = p.lm, sl = p.sl, qu = p.qu, pc = {}, dl = p.dl, of = p.of, ew = {}, sh = {}, sx = {},
+        la = p.la }
+      p.lm, p.sl, p.qu, p.dl, p.of, p.la = {}, {}, {}, {}, {}, {}
       local fr_now = H.loaded_edge(b)
       local sc_now = b.scan
       local edge_now = sc_now and math.min(sc_now.r, b.edge or sc_now.r) or 0
@@ -1826,6 +1843,35 @@ function M.resend(cmd)
         b.bre[key] = true
         queue[#queue + 1] = key
       end
+    end
+  end
+end
+
+-- Splitter side pairs a `bsx` reads at most.
+local ASK_MAX = 64
+
+-- `bsx` {s = [unit, side, unit, side, ...]}: splitter sides a crossing-hints client doesn't know the alternation of
+-- yet. Each side gets its `sx` hint in the next update, even when packed with one kind of item (which otherwise gets
+-- none), and is checked then even if it is quiet; the client asks again while it still doesn't know.
+function M.ask_hints(cmd)
+  local b = storage.f3d.bs
+  -- (b.wake: a save from an older shape, which the next update makes again.)
+  if not (b and b.wake and type(cmd.s) == "table") then
+    return
+  end
+  -- (Only while hints go to this client: an ask nothing would answer isn't kept.)
+  if not H.hints_active() then
+    return
+  end
+  b.sxa = b.sxa or {}
+  -- (At most ASK_MAX pairs are read. A side the splitter has: 0 or 1, a lane splitter's 0 only.)
+  for j = 1, math.min(#cmd.s - 1, 2 * ASK_MAX), 2 do
+    local unit, side = cmd.s[j], cmd.s[j + 1]
+    local rec = type(unit) == "number" and unit > 0 and unit == floor(unit) and b.belts[unit]
+    local t = rec and rec[14]
+    if (t == "splitter" and (side == 0 or side == 1)) or (t == "lane-splitter" and side == 0) then
+      b.sxa[unit * 2 + side] = true
+      b.wake[unit] = true
     end
   end
 end

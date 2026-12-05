@@ -1301,6 +1301,11 @@ function M.resend(cmd)
   belt_sim.resend(cmd)
 end
 
+-- `bsx` {s = [unit, side, ...]}: splitter sides a crossing-hints client asks the hints of (belt_sim.lua).
+function M.ask_hints(cmd)
+  belt_sim.ask_hints(cmd)
+end
+
 function M.set_far(cmd)
   local s = storage.f3d
   s.far_r = math.max(0, math.min(1024, math.floor(tonumber(cmd.r) or 0)))

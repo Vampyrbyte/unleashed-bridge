@@ -330,6 +330,34 @@ alive(1)
 check(len(list(g.F_resent.values())) == 0, "put_lanes off: nothing asked, as before")
 set_perf()
 
+# Factorio's own F in the game window (hybrid): on_picked_up_item says no place, so the belts within the player's
+# pick-up reach have their lanes asked for again; a belt out of reach doesn't, nor a second item on the same tick.
+# (All on one tick: the checks below count on the ticks as they were.)
+pu_raise = lua.eval("F.raise")  # (`raise` is a Python keyword)
+pu_at = to_py(j9_pup.position)
+pu_near = spawn("transport-belt", pu_at["x"] + 1, pu_at["y"], force="player", direction=4)
+pu_far = spawn("transport-belt", pu_at["x"] + 6, pu_at["y"], force="player", direction=4)
+
+
+def pu_pick(player_index):
+    lua.execute("F_resent = {}")
+    pu_raise("on_picked_up_item", lua.table_from({"player_index": player_index,
+                                                    "item_stack": lua.table_from({"name": "iron-plate", "count": 1})}))
+    return [int(v) for v in g.F_resent.values()]
+
+
+pu_lanes = pu_pick(1)
+pu8 = int(pu_near.unit_number) * 8
+check(pu8 + 1 in pu_lanes and pu8 + 2 in pu_lanes and not any(k // 8 == int(pu_far.unit_number) for k in pu_lanes),
+      f"F in the game window: the belts in reach are read again, not one out of reach: {pu_lanes} (near {pu_near.unit_number})")
+check(pu_pick(1) == [], "F in the game window: once a tick, however many items it took")
+set_perf(put_lanes=False)
+check(pu_pick(2) == [], "F in the game window, put_lanes off: nothing asked, as before")
+set_perf()
+pu_near.destroy()
+pu_far.destroy()
+lua.execute("F_resent = {}")
+
 # drop_put: Z onto a belt tells the item at once as a put with no inserter (`ie` kind 6, unit 0: lane, place, id) for a
 # client whose hello says `ho`, and wakes the belt's drift checks (quiet_pc); off: the lanes' read alone, as before.
 def z_put_records(msgs):

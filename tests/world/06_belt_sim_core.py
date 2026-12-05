@@ -694,6 +694,52 @@ check((bs_mod.counts.sx or 0) == s4 and (bs_mod.counts.hint_ids or 0) == i4_ and
       and not [r for r in nb["sx"] if r[0] == u8],
       f"bs crossings hints: a cut square (b.cut) sends no hints: sx {s4} -> {bs_mod.counts.sx}, skipped {k4} -> {bs_mod.counts.sx_skipped}")
 F.commands["f3d-bs"](lua.table_from({"name": "f3d-bs", "parameter": "crossings default"}))
+# bsx: the client asks for a splitter side's hints. Side 0 of sp8 is packed with one stacked kind and flowing, so it gets
+# none unasked; once asked, its next update carries its hint (packed or not), and the ask is gone after it. Pairs that
+# aren't a loaded splitter's side (side 2, an unknown unit, a negative or a fraction) are ignored.
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "bs": 1})  # (keep the session alive)
+tick(60)
+take()
+for k in range(6):  # (side 0 flows: its packed items move a little, one way and back)
+    for line in (5, 7):
+        for j in range(2):
+            F.move_on_belt(sp8, line, 8200 + line * 4 + j, (0.0625 if k % 2 == 0 else 0.125) + 0.25 * j)
+    tick(10)
+flow = bs_of(take())
+check(not [r for r in flow["sx"] if r[0] == u8 and r[1] == 0],
+      f"bs bsx: a packed side that flows sends no hints unasked: {flow['sx']}")
+asked0, sxa_asked0 = bs_mod.counts.sx or 0, bs_mod.counts.sx_asked or 0
+send({"t": "bsx", "s": [u8, 2, 999999, 0, -3, 1, u8 + 0.5, 0, u8, 0]})
+asked_keys = {int(k) for k in to_py(g.storage.f3d.bs.sxa)}
+check(asked_keys == {u8 * 2}, f"bs bsx: only the valid pair is kept (side 2 and unknown, negative or fractional units ignored): {asked_keys}")
+tick(60)
+got = bs_of(take())
+check([r for r in got["sx"] if r[0] == u8 and r[1] == 0] and (bs_mod.counts.sx_asked or 0) == sxa_asked0 + 1
+      and (bs_mod.counts.sx or 0) > asked0,
+      f"bs bsx: the asked side's next update carries its hint (packed): {[r for r in got['sx'] if r[0] == u8]}")
+check(not {int(k) for k in to_py(g.storage.f3d.bs.sxa)},
+      f"bs bsx: the ask is gone after its hint: {to_py(g.storage.f3d.bs.sxa)}")
+tick(60)
+later = bs_of(take())
+check(not [r for r in later["sx"] if r[0] == u8 and r[1] == 0],
+      f"bs bsx: a later update without a new ask sends none for that side: {later['sx']}")
+# A loaded belt that isn't a splitter has no sides: its ask is ignored. An ask with no hint units left stays and keeps
+# the splitter awake, so the update after the units come back serves it.
+plain = next(int(u) for u, r in g.storage.f3d.bs.belts.items() if r[14] == "transport-belt")
+send({"t": "bsx", "s": [plain, 0]})
+check(not {int(k) for k in to_py(g.storage.f3d.bs.sxa)}, f"bs bsx: a plain belt's ask is ignored: {to_py(g.storage.f3d.bs.sxa)}")
+hu_was = bs_mod.hint_units
+bs_mod.hint_units = 0
+send({"t": "bsx", "s": [u8, 0]})
+tick(60)
+take()
+check({int(k) for k in to_py(g.storage.f3d.bs.sxa)} == {u8 * 2} and g.storage.f3d.bs.wake[u8],
+      f"bs bsx: with no hint units the ask stays and the splitter stays awake: {to_py(g.storage.f3d.bs.sxa)}")
+bs_mod.hint_units = hu_was
+tick(60)
+kept = bs_of(take())
+check([r for r in kept["sx"] if r[0] == u8 and r[1] == 0] and not {int(k) for k in to_py(g.storage.f3d.bs.sxa)},
+      f"bs bsx: the kept ask is served once hint units are back: {[r for r in kept['sx'] if r[0] == u8]}")
 
 
 # own_rate: the updates follow their own rate job (`bs`, tier 3, at most 12 ticks), so Hold 60 UPS's
