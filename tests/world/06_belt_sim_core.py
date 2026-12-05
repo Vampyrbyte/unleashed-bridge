@@ -723,6 +723,23 @@ tick(60)
 later = bs_of(take())
 check(not [r for r in later["sx"] if r[0] == u8 and r[1] == 0],
       f"bs bsx: a later update without a new ask sends none for that side: {later['sx']}")
+# A loaded belt that isn't a splitter has no sides: its ask is ignored. An ask with no hint units left stays and keeps
+# the splitter awake, so the update after the units come back serves it.
+plain = next(int(u) for u, r in g.storage.f3d.bs.belts.items() if r[14] == "transport-belt")
+send({"t": "bsx", "s": [plain, 0]})
+check(not {int(k) for k in to_py(g.storage.f3d.bs.sxa)}, f"bs bsx: a plain belt's ask is ignored: {to_py(g.storage.f3d.bs.sxa)}")
+hu_was = bs_mod.hint_units
+bs_mod.hint_units = 0
+send({"t": "bsx", "s": [u8, 0]})
+tick(60)
+take()
+check({int(k) for k in to_py(g.storage.f3d.bs.sxa)} == {u8 * 2} and g.storage.f3d.bs.wake[u8],
+      f"bs bsx: with no hint units the ask stays and the splitter stays awake: {to_py(g.storage.f3d.bs.sxa)}")
+bs_mod.hint_units = hu_was
+tick(60)
+kept = bs_of(take())
+check([r for r in kept["sx"] if r[0] == u8 and r[1] == 0] and not {int(k) for k in to_py(g.storage.f3d.bs.sxa)},
+      f"bs bsx: the kept ask is served once hint units are back: {[r for r in kept['sx'] if r[0] == u8]}")
 
 
 # own_rate: the updates follow their own rate job (`bs`, tier 3, at most 12 ticks), so Hold 60 UPS's

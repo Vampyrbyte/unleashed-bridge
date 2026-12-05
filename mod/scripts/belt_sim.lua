@@ -1114,6 +1114,11 @@ local function step_watch(b, belt, v, rec, p, far)
   -- simulation already carries them as the game does.)
   local t = rec[14] or belt.type
   b.wake[v] = nil
+  -- (bsx: an ask kept for want of hint units wakes the splitter again, so the next update serves it
+  -- however quiet the splitter is.)
+  if b.sxa and (b.sxa[v * 2] or b.sxa[v * 2 + 1]) then
+    b.wake[v] = true
+  end
   -- (drill_tails: a drill dropping here put out since its check before: the tails back to then.)
   local since = last
   local dsince = b.dwake and b.dwake[v]
@@ -1848,11 +1853,17 @@ function M.ask_hints(cmd)
   if not (b and b.wake and type(cmd.s) == "table") then
     return
   end
+  -- (Only while hints go to this client: an ask nothing would answer isn't kept.)
+  if not H.hints_active() then
+    return
+  end
   b.sxa = b.sxa or {}
-  -- (At most ASK_MAX pairs are read.)
+  -- (At most ASK_MAX pairs are read. A side the splitter has: 0 or 1, a lane splitter's 0 only.)
   for j = 1, math.min(#cmd.s - 1, 2 * ASK_MAX), 2 do
     local unit, side = cmd.s[j], cmd.s[j + 1]
-    if type(unit) == "number" and unit > 0 and unit == floor(unit) and (side == 0 or side == 1) and b.belts[unit] then
+    local rec = type(unit) == "number" and unit > 0 and unit == floor(unit) and b.belts[unit]
+    local t = rec and rec[14]
+    if (t == "splitter" and (side == 0 or side == 1)) or (t == "lane-splitter" and side == 0) then
       b.sxa[unit * 2 + side] = true
       b.wake[unit] = true
     end
