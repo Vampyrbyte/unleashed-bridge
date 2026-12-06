@@ -65,8 +65,14 @@ local TRACE_RADIUS = 12
 -- [6, unit, tick, lane key (belt unit * 8 + line index), line position (1/256), the item's unique_id,
 -- item id, stack, belt unit]; the client's belt simulation puts it on as the hand lets go.
 local PICKED, DROPPED, STATUS, SYNC, GONE, PLACED = 1, 2, 3, 4, 5, 6
+-- (SET_OFF, for a client whose hello says `so`) A hand leaves its pickup or drop: [7, unit, tick, the held
+-- count, the item, 1 (to the drop) or 2 (to the pickup), hand x, hand y, 0]. The client holds a hand still
+-- while it fills or empties one item at a time, and swings it only on a set-off.
+local SET_OFF = 7
 -- (PLACED) An item put is looked for this far (tiles) from the hand.
 local PLACE_NEAR = 0.6
+-- (collect) A hand that has moved this far (tiles, either axis) from where it picked has left its pickup.
+local MOVED = 8 / 256
 
 -- Status codes the client gets (a `defines.entity_status` name -> code; others are OTHER).
 local CODE_WORKING, CODE_SOURCE, CODE_SPACE, CODE_MORE, CODE_LOW, CODE_NO_POWER, CODE_FROZEN, CODE_DISABLED, CODE_WAIT, CODE_OTHER =
@@ -450,14 +456,36 @@ local function hand_fixed(e)
   return world.fixed(p.x), world.fixed(p.y), p.x, p.y
 end
 
-local function emit(st, kind, now, a, b, c, hx, hy, belt)
-  events[#events + 1] = { now, { kind, st.u, now, a, b, c, hx or 0, hy or 0, belt or 0 } }
+-- `now` is when the record is made (it is sent over the next ticks from then); `tick` (default now) is
+-- the tick the record says it happened at, which may be earlier (a set-off at a collect's last pick).
+local function emit(st, kind, now, a, b, c, hx, hy, belt, tick)
+  tick = tick or now
+  events[#events + 1] = { now, { kind, st.u, tick, a, b, c, hx or 0, hy or 0, belt or 0 } }
   M.counts.events = M.counts.events + 1
   local tr = storage.f3d.ih_trace
   if tr then
     tr.ev = tr.ev or {}
-    tr.ev[#tr.ev + 1] = { kind, st.u, now, a, b, c, hx or 0, hy or 0, belt or 0 }
+    tr.ev[#tr.ev + 1] = { kind, st.u, tick, a, b, c, hx or 0, hy or 0, belt or 0 }
   end
+end
+
+-- Whether the set-off events go to this client (its hello says `so`).
+local function set_offs_wanted()
+  local client = storage.f3d.client
+  return client ~= nil and client.so == true
+end
+
+-- (SET_OFF) A hand leaves its pickup or drop at `tick`, where it was at (hx, hy) (map position, else where
+-- it is now). Only for a client whose hello says `so`.
+local function tell_set_off(st, now, tick, hx, hy)
+  if not set_offs_wanted() then
+    return
+  end
+  if not hx then
+    local p = st.e.held_stack_position
+    hx, hy = p.x, p.y
+  end
+  emit(st, SET_OFF, now, st.cnt, st.item, st.cnt > 0 and 1 or 2, world.fixed(hx), world.fixed(hy), 0, tick)
 end
 
 -- (PLACED) The items hand `st` put on its drop belt between its last check and this one (`n` of them,
@@ -506,6 +534,7 @@ end
 -- empty), from where it is now; its position read once mid-way while the sweep's side is wanted.
 local function set_off(st, now, hx, hy)
   local to_drop = st.cnt > 0
+  tell_set_off(st, now, now, hx, hy)
   local ticks
   if hx then
     ticks = to_drop and leg_ticks(st, hx, hy, st.da, st.dr) or leg_ticks(st, hx, hy, st.pa, st.pr)
@@ -574,20 +603,39 @@ local function check_sync_or_slow(st, now, e, cnt, item, code, sync, probe, hx, 
   return hx, hy, px, py
 end
 
+-- A collect ends: the hand set off from its pickup at tick `from` (its last pick, or the last check that
+-- found it still there), and is checked when it should reach its drop.
+local function collect_leave(st, now, from)
+  tell_set_off(st, now, from, st.hx or st.x, st.hy or st.y)
+  st.collect_checked = nil
+  st.mode = "to_drop"
+  st.pred = from + leg_ticks(st, st.hx or st.x, st.hy or st.y, st.da, st.dr)
+  st.legs = st.legs + 1
+  schedule(st, math.max(now + 1, st.pred))
+end
+
 local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px, py)
   local mode = st.mode
   if mode == "collect" then
+    if set_offs_wanted() then
+      if not px then
+        hx, hy, px, py = hand_fixed(e)
+      end
+      if math.abs(px - (st.hx or st.x)) > MOVED or math.abs(py - (st.hy or st.y)) > MOVED then
+        -- (The hand moved: it left its pickup after the last check that found it still there. Only for a
+        -- client that gets set-offs: the others' collects end as they always did.)
+        collect_leave(st, now, st.collect_checked or st.collect_from)
+        return
+      end
+      st.collect_checked = now
+    end
     if code == CODE_MORE then
       -- (A stack inserter waiting for a full hand: items come any tick.)
       st.collect_from = now
       schedule(st, now + O.chase)
     elseif now - st.collect_from >= math.max(2, math.floor(st.t_pd / 2)) then
       -- (Left with what it had: it set off at its last pick.)
-      local from = st.collect_from
-      st.mode = "to_drop"
-      st.pred = from + leg_ticks(st, st.hx or st.x, st.hy or st.y, st.da, st.dr)
-      st.legs = st.legs + 1
-      schedule(st, math.max(now + 1, st.pred))
+      collect_leave(st, now, st.collect_from)
     else
       schedule(st, now + O.chase)
     end
@@ -724,6 +772,7 @@ local function check(st, now)
   st.slow_x, st.slow_y = nil, nil
   if cnt ~= was or code ~= was_code then
     st.since = nil  -- (something happened: the wait at a belt starts over)
+    st.collect_checked = nil  -- (and a collect's last check that found the hand still starts over)
   end
   if was < 0 then
     -- (Its hand's phase isn't known yet: holding, it is on its way to the drop or waiting there;
