@@ -636,6 +636,11 @@ local function item_on_ground(surface, cmd)
   return best
 end
 
+-- The entity types whose hand mining swings the character's tool (`me` `tl`), as Factorio's does for ore,
+-- trees and rocks; a building, belt or chest is picked up with no swing. Add or take out types as play
+-- tests find them.
+local TOOL_MINED = { resource = true, tree = true, ["simple-entity"] = true }
+
 -- J26: a sweep. While the client holds the mining button it says where its cursor is from the
 -- character as it draws it (`ox`, `oy`, 1/256 tiles): the camera follows the character, so a still
 -- mouse is a fixed offset, and the point walks with the character, as Factorio's selection does.
@@ -1160,6 +1165,9 @@ local function send_state(c, s)
     msg.m = math.floor(s.mining.progress / s.mining.time * 100)
     msg.mx = world.fixed(mp.x)
     msg.my = world.fixed(mp.y)
+    if TOOL_MINED[s.mining.entity.type] then
+      msg.tl = 1
+    end
   end
   for _, add in ipairs(M.state_extras) do
     add(c, s, msg)

@@ -1053,6 +1053,8 @@ tick(30)  # inventory is reported every 30 ticks
 msgs = take()
 dels = of_type(msgs, "del")
 check(any(d["p"] == eid["tree-01"] and d["x"] == tree[2] for d in dels), "mined tree is deleted on the client")
+mining_mes = [m for m in of_type(msgs, "me") if "m" in m]
+check(mining_mes and all(m.get("tl") == 1 for m in mining_mes), f"me: mining a tree swings the tool (tl): {mining_mes[:2]}")
 inv = of_type(msgs, "inv")
 check(inv and ["wood", 5] in inv[-1]["l"], "wood lands in the inventory")
 
@@ -1101,6 +1103,8 @@ tick(30)
 msgs = take()
 check(not wagon.valid and rail.valid, "#10: mining by unit number takes the wagon on the rail, the rail stays")
 check(not any(m["text"] == "Can't mine that" for m in of_type(msgs, "msg")), "#10: no 'Can't mine that' for the wagon")
+wagon_mes = [m for m in of_type(msgs, "me") if "m" in m]
+check(wagon_mes and not any("tl" in m for m in wagon_mes), f"me: mining a wagon doesn't swing the tool (no tl): {wagon_mes[:2]}")
 inv = of_type(msgs, "inv")
 check(inv and any(row[0] == "cargo-wagon" for row in inv[-1]["l"]), f"#10: the wagon lands in the inventory: {inv[-1]['l'] if inv else None}")
 rail.destroy()
