@@ -1913,8 +1913,8 @@ def problems(msg):
             out.append(f"{t}: p (ticks between updates) must be a positive integer: {msg['p']!r}")
         elif t == "ie" and not (_int(msg.get("n")) and msg["n"] >= 1):
             out.append(f"ie: n (the ticks the events cover) must be a positive integer: {msg.get('n')!r}")
-        elif t == "ie" and msg.get("z", 0) != 1 and any(not (1 <= v <= 6) for v in _items(l)[::9]):
-            out.append(f"ie: each record's kind must be 1-6: {_items(l)[:9]!r}")
+        elif t == "ie" and msg.get("z", 0) != 1 and any(not (1 <= v <= 7) for v in _items(l)[::9]):
+            out.append(f"ie: each record's kind must be 1-7: {_items(l)[:9]!r}")
         elif t == "bi" and any(k in msg for k in ("fx", "fy", "fr")) and not (
                 all(_int(msg.get(k)) for k in ("fx", "fy", "fr")) and msg["fr"] >= 0):
             out.append(f"bi: fx, fy (1/256 tile) and fr (tiles, >= 0) come together, as integers: {msg.get('fx')!r} {msg.get('fy')!r} {msg.get('fr')!r}")

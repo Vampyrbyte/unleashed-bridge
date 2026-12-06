@@ -2392,6 +2392,7 @@ local function make_entity(surface, params)
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
     ignore_unprioritised_targets = true,
     mirroring = true, use_filters = true, inserter_filter_mode = true, inserter_stack_size_override = true,
+    inserter_target_pickup_count = true,
     request_from_buffers = true,
     splitter_input_priority = true, splitter_output_priority = true, splitter_filter = true, power_switch_state = true,
     rocket_silo_status = "harness", send_to_orbit_automatically = true, providing_to_other_platforms = true,

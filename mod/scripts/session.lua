@@ -653,7 +653,7 @@ function handlers.hello(msg, port)
     end
     s.client = { sid = sid, port = port, last_seen = game.tick, z = msg.z == 1, dc = msg.dc == 1, b = msg.b == 1,
       bl = msg.bl == 1, bs = msg.bs == 1, bg = msg.bl == 1 and msg.bg == 1, br = msg.bl == 1 and msg.br == 1,
-      ie = msg.ie == 1 or msg.ie == 2, ih_too = msg.ie == 2, ho = msg.ho == 1, rb = msg.rb == 1, v = tonumber(msg.v) or 0, mg = msg.mg ~= 0,
+      ie = msg.ie == 1 or msg.ie == 2, ih_too = msg.ie == 2, ho = msg.ho == 1, so = msg.so == 1, rb = msg.rb == 1, v = tonumber(msg.v) or 0, mg = msg.mg ~= 0,
       dq = msg.dq == 1, lv = msg.lv == 1, dd = decorative_distance(msg.dd), pn = player_name(msg.pn),
       bin = binary_version(msg.bin), lod = msg.lod == 1 or msg.lod == true }
     if not rate.held() then
@@ -681,6 +681,8 @@ function handlers.hello(msg, port)
   -- And with `ho` 1 (inserters.lua placed records) the items a hand put on a belt, by id, for the
   -- client's belt simulation to put on as the hand lets go.
   s.client.ho = msg.ho == 1
+  -- And with `so` 1 the set-off events (inserters.lua kind 7): a hand is swung only when it sets off.
+  s.client.so = msg.so == 1
   -- Worker robot flight simulation (robots.lua `rb`).
   s.client.rb = msg.rb == 1
   -- Belt groups (belt_items.lua) build on kept lanes: a client says both.

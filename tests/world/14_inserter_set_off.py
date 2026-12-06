@@ -1,0 +1,155 @@
+# Bridge test slice 14_inserter_set_off.py: set-off events (`ie` kind 7, inserters.lua) for a client whose hello says `so`.
+# Each hand is held at its pickup (the fake's inserters have no targets); the test changes what it holds on the ticks it wants.
+fresh_world()
+iid = lua.eval('function(n) return package.loaded["scripts.registry"].item_id(n) end')("iron-plate")
+# (No `z`: delta-coded `ie` lists would need decoding first.)
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1, "so": 1})
+send({"t": "focus", "x": fixed(30.5), "y": fixed(30.5), "r": 32})
+# (A waiting hand is checked every tick, so each change is seen on its tick; the default would be a few ticks later.)
+F.commands["f3d-ih"](lua.table_from({"name": "f3d-ih", "parameter": "idle 1"}))
+HOME = (30.0, 30.2)  # where each hand is held (its pickup)
+MOVED_TO = (30.5, 30.2)  # half a tile on: a move (more than 64/256)
+CREEP_1 = (30.125, 30.2)  # an eighth of a tile on: no move
+CREEP_2 = (30.25, 30.2)
+DROP_POS = (34.5, 31.7)  # where E's hand is when it empties onto its belt
+
+
+def hand_inserter(x, drop_belt=None):
+    """An inserter at (x, 30.5) with a bulk hand (cap 4), its hand at HOME and empty; drops on drop_belt if given."""
+    e = spawn("inserter", x, 30.5, force="player", direction=4)
+    e.inserter_target_pickup_count = 4
+    if drop_belt is not None:
+        e.drop_target = drop_belt
+    F.set_hand(e, HOME[0], HOME[1], None)
+    # (The fake's spawn raises no build event: the build is raised here, as a script's would be, so the chunk is searched again.)
+    F["raise"]("script_raised_built", lua.table_from({"entity": e}))
+    return e
+
+
+def hold(e, n, pos=HOME):
+    """The hand at pos holding n iron plates (none for 0)."""
+    F.set_hand(e, pos[0], pos[1], "iron-plate" if n else None)
+    if n:
+        e.held_stack.count = n
+
+
+def sets(msgs, unit, kind):
+    """The distinct records of a kind for a unit in the `ie` messages (each goes in several), by tick."""
+    out = set()
+    for m in of_type(msgs, "ie"):
+        l = m["l"]
+        for i in range(0, len(l), 9):
+            if l[i + 1] == unit and l[i] == kind:
+                out.add(tuple(l[i:i + 9]))
+    return [list(r) for r in sorted(out, key=lambda r: r[2])]
+
+
+def run_plan(plan, ticks):
+    """Runs `ticks` ticks; plan maps a tick (counted from the start: the first tick after it is 1) to a function
+    applied before that tick. Returns the game tick the run started at."""
+    start = int(lua.eval("game.tick"))
+    for _ in range(ticks):
+        rel = int(lua.eval("game.tick")) - start + 1
+        if rel in plan:
+            plan[rel]()
+        tick(1)
+    return start
+
+
+# A bulk-style inserter (cap 4) at 30.5: its count goes 1, 2, 3, 4 on ticks 10, 12, 14, 16 (a pick on each, one
+# set-off to the drop at 16). B at 31.5: 1 then 2 on ticks 10 and 12, then its hand moves on tick 20: one set-off
+# at 18 (its last check that found the hand still) from the tick-12 position. C at 32.5: 1 and 2 on ticks 10 and
+# 12, then nothing: its collect times out, one set-off at 12 (its last pick) from there. E at 34.5 drops onto a
+# belt: it fills 1-4 as A does, then (its hand at the drop from tick 60, when it gets there) empties 3, 2, 1, 0 on
+# ticks 60-72 (4 apart: a drop is seen by the next check, 2 ticks on): one set-off to the pickup (c 2) at the last drop.
+belt_e = spawn("transport-belt", 34.5, 31.5, force="player", direction=4)
+A = hand_inserter(30.5)
+B = hand_inserter(31.5)
+C = hand_inserter(32.5)
+E = hand_inserter(34.5, drop_belt=belt_e)
+G = hand_inserter(36.5)
+tick(120)  # (each first seen, and its first swing done: waiting at its pickup)
+take()
+u_a, u_b, u_c, u_e = A.unit_number, B.unit_number, C.unit_number, E.unit_number
+plan = {
+    10: lambda: (hold(A, 1), hold(B, 1), hold(C, 1), hold(E, 1)),
+    12: lambda: (hold(A, 2), hold(B, 2), hold(C, 2), hold(E, 2)),
+    14: lambda: (hold(A, 3), hold(E, 3)),
+    16: lambda: (hold(A, 4), hold(E, 4)),
+    20: lambda: hold(B, 2, MOVED_TO),
+    60: lambda: hold(E, 3, DROP_POS),
+    64: lambda: hold(E, 2, DROP_POS),
+    68: lambda: hold(E, 1, DROP_POS),
+    72: lambda: hold(E, 0, DROP_POS),
+}
+start = run_plan(plan, 80)
+msgs = take()
+a_picks = sets(msgs, u_a, 1)
+a_offs = sets(msgs, u_a, 7)
+check([r[2] - start for r in a_picks] == [10, 12, 14, 16] and [r[3] for r in a_picks] == [1, 2, 3, 4],
+      f"set-off: a bulk hand sends a pick each tick it takes one: {[(r[2] - start, r[3]) for r in a_picks]}")
+check(len(a_offs) == 1 and a_offs[0][2] - start == 16 and a_offs[0][5] == 1 and a_offs[0][3] == 4 and a_offs[0][4] == iid,
+      f"set-off: one set-off to the drop at its last pick, with the count and item: {a_offs}")
+check(a_offs and a_offs[0][6:8] == [fixed(HOME[0]), fixed(HOME[1])] and a_offs[0][8] == 0,
+      f"set-off: where the hand was at the set-off: {a_offs[:1]}")
+b_offs = sets(msgs, u_b, 7)
+check(len(b_offs) == 1 and b_offs[0][2] - start == 18 and b_offs[0][5] == 1 and b_offs[0][3] == 2 and b_offs[0][4] == iid,
+      f"set-off: a hand that moves on at tick 20 sets off at its last check that found it still (tick 18): {b_offs}")
+check(b_offs and b_offs[0][6:8] == [fixed(HOME[0]), fixed(HOME[1])],
+      f"set-off: the set-off's position is where the hand was at its last pick (tick 12): {b_offs[:1]}")
+c_offs = sets(msgs, u_c, 7)
+check(len(c_offs) == 1 and c_offs[0][2] - start == 12 and c_offs[0][5] == 1 and c_offs[0][3] == 2,
+      f"set-off: a collect that times out sets off at its last pick (tick 12): {c_offs}")
+check(len(sets(msgs, u_c, 1)) == 2, f"set-off: the picks are sent as before: {sets(msgs, u_c, 1)}")
+e_drops = sets(msgs, u_e, 2)
+e_offs = sets(msgs, u_e, 7)
+check([r[3] for r in e_drops] == [3, 2, 1, 0] and e_drops[-1][2] - start >= 72 and e_drops[0][2] - start >= 60,
+      f"set-off: a hand emptying onto a belt sends a drop each time (remaining 3, 2, 1, 0): {[(r[2] - start, r[3]) for r in e_drops]}")
+check([(r[2] - start, r[5]) for r in e_offs] == [(16, 1), (e_drops[-1][2] - start, 2)],
+      f"set-off: exactly one set-off to the pickup (c 2) at the last drop, and the one to the drop at the fill: {e_offs}")
+
+# A hand first seen holding part of a stack (2 of a cap 4) goes on into a collect: no set-off while it goes on, and
+# one when the collect ends (its timeout, at the tick of its first sight, the last pick it made).
+S = hand_inserter(35.5)
+u_s = S.unit_number
+hold(S, 2)
+got = []
+for _ in range(60):
+    tick(1)
+    got += take()
+    if sets(got, u_s, 4):
+        break
+s_sight = sets(got, u_s, 4)[0][2]
+check(not sets(got, u_s, 7), f"set-off: a hand first seen holding part of a stack sends no set-off at first sight: {sets(got, u_s, 7)}")
+tick(10)
+got = take()
+check(not sets(got, u_s, 7), "set-off: none while its collect goes on (10 ticks after first sight)")
+tick(40)
+got = take()
+s_offs = sets(got, u_s, 7)
+check(len(s_offs) == 1 and s_offs[0][2] == s_sight and s_offs[0][3] == 2 and s_offs[0][5] == 1,
+      f"set-off: when its collect ends, one set-off at its first sight (tick {s_sight}): {s_offs}")
+
+# A hand creeping an eighth of a tile between its picks (and after the last) sets off by neither the move (more than
+# 64/256 from where it picked) nor, within 20 ticks, its timeout.
+u_g = G.unit_number
+start = run_plan({10: lambda: hold(G, 1), 11: lambda: hold(G, 1, CREEP_1), 12: lambda: hold(G, 2, CREEP_1),
+                  15: lambda: hold(G, 2, CREEP_2)}, 20)
+got = take()
+check(not sets(got, u_g, 7), f"set-off: a hand creeping an eighth of a tile between picks sets off by neither: {sets(got, u_g, 7)}")
+check([r[2] - start for r in sets(got, u_g, 1)] == [10, 12], f"set-off: its picks are sent as they happen: {sets(got, u_g, 1)}")
+
+# Without `so` in the hello (the same client: the hello updates its flags), no set-off at all, the picks still come.
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1})
+tick(2)
+take()
+D = hand_inserter(33.5)
+tick(120)
+take()
+u_d = D.unit_number
+start = run_plan({10: lambda: hold(D, 1), 12: lambda: hold(D, 2), 14: lambda: hold(D, 3), 16: lambda: hold(D, 4)}, 40)
+msgs = take()
+check(not any(m["l"][i] == 7 for m in of_type(msgs, "ie") for i in range(0, len(m["l"]), 9)),
+      "set-off: no kind 7 at all for a hello without `so`")
+check([r[2] - start for r in sets(msgs, u_d, 1)] == [10, 12, 14, 16],
+      f"set-off: without `so` the picks still come, each as it happens: {sets(msgs, u_d, 1)}")
