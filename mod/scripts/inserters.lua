@@ -72,7 +72,8 @@ local SET_OFF = 7
 -- (PLACED) An item put is looked for this far (tiles) from the hand.
 local PLACE_NEAR = 0.6
 -- (collect) A hand that has moved this far (tiles, either axis) from where it picked has left its pickup.
-local MOVED = 8 / 256
+-- A hand taking from a belt creeps after the items between picks, so a few eighths of a tile is no move.
+local MOVED = 64 / 256
 
 -- Status codes the client gets (a `defines.entity_status` name -> code; others are OTHER).
 local CODE_WORKING, CODE_SOURCE, CODE_SPACE, CODE_MORE, CODE_LOW, CODE_NO_POWER, CODE_FROZEN, CODE_DISABLED, CODE_WAIT, CODE_OTHER =
@@ -532,9 +533,12 @@ end
 
 -- The hand set off for an end: checked when it should arrive (the drop end, holding; the pickup,
 -- empty), from where it is now; its position read once mid-way while the sweep's side is wanted.
-local function set_off(st, now, hx, hy)
+-- `quiet`: no set-off event (the hand goes on into a collect, whose end tells it instead).
+local function set_off(st, now, hx, hy, quiet)
   local to_drop = st.cnt > 0
-  tell_set_off(st, now, now, hx, hy)
+  if not quiet then
+    tell_set_off(st, now, now, hx, hy)
+  end
   local ticks
   if hx then
     ticks = to_drop and leg_ticks(st, hx, hy, st.da, st.dr) or leg_ticks(st, hx, hy, st.pa, st.pr)
@@ -778,8 +782,9 @@ local function check(st, now)
     -- (Its hand's phase isn't known yet: holding, it is on its way to the drop or waiting there;
     -- empty, the other way. Checked as if it just set off: when it arrives nothing has changed
     -- and it waits, or something changed before.)
-    set_off(st, now, px, py)
-    if cnt > 0 and st.cap > 1 then
+    local collect_first = cnt > 0 and st.cap > 1
+    set_off(st, now, px, py, collect_first)
+    if collect_first then
       st.mode = "collect"
       st.pred = nil
       st.collect_from = now
