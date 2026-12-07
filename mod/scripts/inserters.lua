@@ -74,9 +74,10 @@ local PLACE_NEAR = 0.6
 -- (collect) A hand that has moved this far (tiles, either axis) from where it picked has left its pickup.
 -- A hand taking from a belt creeps after the items between picks, so a few eighths of a tile is no move.
 local MOVED = 64 / 256
--- (collect) A hand taking from a belt follows the items within its pickup tile; it has left once it is outside
--- that tile by more than this (tiles). Used when the pickup position is known.
-local PICKUP_MARGIN = 32 / 256
+-- (collect) A hand taking from a belt picks at its pickup position and chases items along the belt, across the
+-- pickup->drop line; it has left once it is more than this far (tiles) from its pickup position towards its
+-- drop. Used when the pickup position is known and the client gets set-offs.
+local TOWARDS_DROP = 64 / 256
 
 -- Status codes the client gets (a `defines.entity_status` name -> code; others are OTHER).
 local CODE_WORKING, CODE_SOURCE, CODE_SPACE, CODE_MORE, CODE_LOW, CODE_NO_POWER, CODE_FROZEN, CODE_DISABLED, CODE_WAIT, CODE_OTHER =
@@ -624,16 +625,21 @@ end
 local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px, py)
   local mode = st.mode
   if mode == "collect" then
-    if set_offs_wanted() then
+    local so = set_offs_wanted()
+    if so then
       if not px then
         hx, hy, px, py = hand_fixed(e)
       end
       local left
       if st.ppx then
-        -- (Outside its pickup tile by more than the margin.)
-        local tx, ty = math.floor(st.ppx), math.floor(st.ppy)
-        left = px < tx - PICKUP_MARGIN or px > tx + 1 + PICKUP_MARGIN
-          or py < ty - PICKUP_MARGIN or py > ty + 1 + PICKUP_MARGIN
+        -- (How far it has moved from its pickup towards its drop, in tiles: left past TOWARDS_DROP.)
+        local ux, uy = st.dpx - st.ppx, st.dpy - st.ppy
+        local len = math.sqrt(ux * ux + uy * uy)
+        local along = 0
+        if len > 0 then
+          along = ((px - st.ppx) * ux + (py - st.ppy) * uy) / len
+        end
+        left = along > TOWARDS_DROP
       else
         left = math.abs(px - (st.hx or st.x)) > MOVED or math.abs(py - (st.hy or st.y)) > MOVED
       end
@@ -648,6 +654,9 @@ local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px,
     if code == CODE_MORE then
       -- (A stack inserter waiting for a full hand: items come any tick.)
       st.collect_from = now
+      schedule(st, now + O.chase)
+    elseif so and st.ppx then
+      -- (No timeout: the collect ends when the hand moves towards its drop, checked every O.chase ticks.)
       schedule(st, now + O.chase)
     elseif now - st.collect_from >= math.max(2, math.floor(st.t_pd / 2)) then
       -- (Left with what it had: it set off at its last pick.)
