@@ -2291,6 +2291,8 @@ local function make_entity(surface, params)
     data.ghost_name = params.inner_name
     data.ghost_prototype = entity_protos[params.inner_name]
     data.ghost_type = entity_protos[params.inner_name].type
+    -- A ghost turns as its inner prototype does (LuaEntity.rotatable).
+    data.rotatable = data.ghost_prototype.rotatable == true
     if data.ghost_type == "underground-belt" then
       data.belt_to_ground_type = params.type or "input"
     end
