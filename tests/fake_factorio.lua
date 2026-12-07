@@ -491,6 +491,9 @@ local entity_protos = {
   ["small-electric-pole"] = entity_proto("small-electric-pole", "electric-pole", 1, 1, {
     get_max_wire_distance = function() return 7.5 end, get_supply_area_distance = function() return 2.5 end,
   }),
+  ["big-electric-pole"] = entity_proto("big-electric-pole", "electric-pole", 2, 2, {
+    get_max_wire_distance = function() return 30 end, get_supply_area_distance = function() return 2 end,
+  }),
   ["gun-turret"] = entity_proto("gun-turret", "ammo-turret", 2, 2, { attack_parameters = { range = 18 } }),
   roboport = entity_proto("roboport", "roboport", 4, 4, { logistic_radius = 25, construction_radius = 55 }),
   ["rail-signal"] = entity_proto("rail-signal", "rail-signal", 1, 1, { rotatable = true }),
@@ -717,6 +720,7 @@ for _, n in pairs({ "blueprint", "deconstruction-planner", "upgrade-planner", "b
 end
 item_protos["wooden-chest"] = { name = "wooden-chest", place_result = entity_protos["wooden-chest"] }
 item_protos["small-electric-pole"] = { name = "small-electric-pole", place_result = entity_protos["small-electric-pole"] }
+item_protos["big-electric-pole"] = { name = "big-electric-pole", place_result = entity_protos["big-electric-pole"] }
 -- Modules (LuaItemPrototype.type, category, module_effects as 2.x's plain numbers).
 item_protos["speed-module"] = { name = "speed-module", type = "module", category = "speed", place_result = nil,
   module_effects = { speed = 0.2, consumption = 0.5, quality = -0.1 } }
