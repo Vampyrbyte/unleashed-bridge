@@ -151,16 +151,21 @@ PICK_TILE = (30.5, 30.5)
 IN = (30.3, 30.4)
 CHASE = (30.75, 30.4)
 OUT = (31.3, 30.4)
+# K picks near the tile's east edge and moves 0.2 east on tick 20, out of the tile by 0.15 (more than the margin) but
+# less than MOVED from where it picked: only the tile rule ends its collect then (one set-off at 18, from IN_K).
+IN_K = (30.95, 30.4)
+OUT_K = (31.15, 30.4)
 H = hand_inserter(27.5, y=30.5, home=IN, pickup=PICK_TILE)
 J = hand_inserter(27.5, y=32.5, home=IN, pickup=PICK_TILE)
-u_h, u_j = H.unit_number, J.unit_number
+K = hand_inserter(27.5, y=34.5, home=IN_K, pickup=PICK_TILE)
+u_h, u_j, u_k = H.unit_number, J.unit_number, K.unit_number
 tick(120)
 take()
 start = run_plan({
-    10: lambda: (hold(H, 1, IN), hold(J, 1, IN)),
-    12: lambda: (hold(H, 1, CHASE), hold(J, 2, IN)),
+    10: lambda: (hold(H, 1, IN), hold(J, 1, IN), hold(K, 1, IN_K)),
+    12: lambda: (hold(H, 1, CHASE), hold(J, 2, IN), hold(K, 2, IN_K)),
     14: lambda: hold(H, 2, CHASE),
-    20: lambda: hold(J, 2, OUT),
+    20: lambda: (hold(J, 2, OUT), hold(K, 2, OUT_K)),
 }, 80)
 msgs = take()
 h_offs = sets(msgs, u_h, 7)
@@ -171,6 +176,11 @@ check(len(j_offs) == 1 and j_offs[0][2] - start == 18 and j_offs[0][3] == 2 and 
       f"set-off: a hand that leaves its pickup tile at tick 20 sets off at its last check inside (tick 18): {j_offs}")
 check(j_offs and j_offs[0][6:8] == [fixed(IN[0]), fixed(IN[1])],
       f"set-off: the set-off's position is where the hand was at its last pick (IN): {j_offs[:1]}")
+k_offs = sets(msgs, u_k, 7)
+check(len(k_offs) == 1 and k_offs[0][2] - start == 18 and k_offs[0][3] == 2 and k_offs[0][5] == 1,
+      f"set-off: a hand 0.15 outside its tile (under MOVED from its pick) sets off at tick 18, its last check inside: {k_offs}")
+check(k_offs and k_offs[0][6:8] == [fixed(IN_K[0]), fixed(IN_K[1])],
+      f"set-off: K's set-off is at its last pick (IN_K): {k_offs[:1]}")
 
 # Without `so` in the hello (the same client: the hello updates its flags), no set-off at all, the picks still come.
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1})
