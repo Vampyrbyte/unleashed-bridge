@@ -716,6 +716,7 @@ for _, n in pairs({ "blueprint", "deconstruction-planner", "upgrade-planner", "b
   item_protos[n] = { name = n, place_result = nil }
 end
 item_protos["wooden-chest"] = { name = "wooden-chest", place_result = entity_protos["wooden-chest"] }
+item_protos["small-electric-pole"] = { name = "small-electric-pole", place_result = entity_protos["small-electric-pole"] }
 -- Modules (LuaItemPrototype.type, category, module_effects as 2.x's plain numbers).
 item_protos["speed-module"] = { name = "speed-module", type = "module", category = "speed", place_result = nil,
   module_effects = { speed = 0.2, consumption = 0.5, quality = -0.1 } }
@@ -3325,11 +3326,24 @@ local function make_entity(surface, params)
     local wire_type = (id == ids.circuit_red or id == ids.combinator_output_red) and defines.wire_type.red
       or (id == ids.circuit_green or id == ids.combinator_output_green) and defines.wire_type.green
       or defines.wire_type.copper
-    if wire_type == defines.wire_type.copper and t ~= "electric-pole" and t ~= "power-switch" then
+    -- Test-only: an electric pole ghost has copper wires to the real poles in reach, made the first time
+    -- its connector is asked for (the pole probe reads them; 2.x ghosts of poles get the game's own choice).
+    local pole_ghost = t == "entity-ghost" and data.ghost_type == "electric-pole"
+    if wire_type == defines.wire_type.copper and t ~= "electric-pole" and t ~= "power-switch" and not pole_ghost then
       return nil
     end
     local c = connector(wire_type)
     rawset(c, "owner", e)
+    if pole_ghost and not data.ghost_wired then
+      data.ghost_wired = true
+      for _, other in ipairs(surface.entities) do
+        local a, b = data.position, other.position
+        if other.type == "electric-pole" and other.force == data.force
+            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) then
+          F.connect(e, other, wire_type)
+        end
+      end
+    end
     return c
   end
   F.connectors[e] = function(wire_type)
@@ -3463,6 +3477,12 @@ local function make_entity(surface, params)
     end
     if F.registered[e] then
       F.destroyed_queue[#F.destroyed_queue + 1] = F.registered[e]
+    end
+    -- A pole ghost's wires go with it (test-only, see get_wire_connector).
+    if data.ghost_wired then
+      for _, c in pairs(connectors) do
+        c.disconnect_all()
+      end
     end
     for i, other in ipairs(data.surface.entities) do
       if other == e then

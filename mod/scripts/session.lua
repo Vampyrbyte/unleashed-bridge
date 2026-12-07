@@ -61,6 +61,7 @@ local gc_pace = require("scripts.gc_pace")
 local barrier = require("scripts.barrier")
 local alt_mode = require("scripts.alt_mode")
 local link = require("scripts.link")
+local pole_probe = require("scripts.pole_probe")
 
 local M = {}
 
@@ -956,6 +957,7 @@ handlers.tile = tiles.place
 handlers.tile_mine = tiles.mine
 handlers.throw = capsules.throw
 handlers.rails = rail_planner.build
+handlers.pole_wires = pole_probe.wires
 space.add_handlers(handlers, screens)
 -- set_section with u = 0 is the character's own sections; any other u is the open entity's.
 local entity_section = handlers.set_section
