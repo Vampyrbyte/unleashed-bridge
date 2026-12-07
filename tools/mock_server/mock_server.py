@@ -2559,6 +2559,9 @@ class MockGame(mock_info.InfoMixin):
             # mod_gui.lua presses a button of a mod with a remote interface (ck); the mock's turns the page.
             if int(msg.get("ix", 0)) == 918:
                 self.mgui_page = getattr(self, "mgui_page", 1) + 1
+        elif t == "pole_wires":
+            # No pole wires in the mock: the answer is a spot with no poles in reach (w empty), at the cursor.
+            self.send_now({"t": "pwr", "i": int(msg.get("i", 0)), "x": int(msg.get("x", 0)), "y": int(msg.get("y", 0)), "w": []})
         elif t == "unghost":
             x, y = msg.get("x", 0) / 256, msg.get("y", 0) / 256
             hit = next((e for e in list(self.entities.values()) if e.type == "entity-ghost"
