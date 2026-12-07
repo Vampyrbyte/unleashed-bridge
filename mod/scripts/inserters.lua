@@ -74,6 +74,9 @@ local PLACE_NEAR = 0.6
 -- (collect) A hand that has moved this far (tiles, either axis) from where it picked has left its pickup.
 -- A hand taking from a belt creeps after the items between picks, so a few eighths of a tile is no move.
 local MOVED = 64 / 256
+-- (collect) A hand taking from a belt follows the items within its pickup tile; it has left once it is outside
+-- that tile by more than this (tiles). Used when the pickup position is known.
+local PICKUP_MARGIN = 32 / 256
 
 -- Status codes the client gets (a `defines.entity_status` name -> code; others are OTHER).
 local CODE_WORKING, CODE_SOURCE, CODE_SPACE, CODE_MORE, CODE_LOW, CODE_NO_POWER, CODE_FROZEN, CODE_DISABLED, CODE_WAIT, CODE_OTHER =
@@ -625,8 +628,17 @@ local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px,
       if not px then
         hx, hy, px, py = hand_fixed(e)
       end
-      if math.abs(px - (st.hx or st.x)) > MOVED or math.abs(py - (st.hy or st.y)) > MOVED then
-        -- (The hand moved: it left its pickup after the last check that found it still there. Only for a
+      local left
+      if st.ppx then
+        -- (Outside its pickup tile by more than the margin.)
+        local tx, ty = math.floor(st.ppx), math.floor(st.ppy)
+        left = px < tx - PICKUP_MARGIN or px > tx + 1 + PICKUP_MARGIN
+          or py < ty - PICKUP_MARGIN or py > ty + 1 + PICKUP_MARGIN
+      else
+        left = math.abs(px - (st.hx or st.x)) > MOVED or math.abs(py - (st.hy or st.y)) > MOVED
+      end
+      if left then
+        -- (The hand left its pickup after the last check that found it still there. Only for a
         -- client that gets set-offs: the others' collects end as they always did.)
         collect_leave(st, now, st.collect_checked or st.collect_from)
         return

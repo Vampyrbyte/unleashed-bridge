@@ -14,13 +14,17 @@ CREEP_2 = (30.25, 30.2)
 DROP_POS = (34.5, 31.7)  # where E's hand is when it empties onto its belt
 
 
-def hand_inserter(x, drop_belt=None):
-    """An inserter at (x, 30.5) with a bulk hand (cap 4), its hand at HOME and empty; drops on drop_belt if given."""
-    e = spawn("inserter", x, 30.5, force="player", direction=4)
+def hand_inserter(x, drop_belt=None, y=30.5, home=HOME, pickup=None):
+    """An inserter at (x, y) with a bulk hand (cap 4), its hand at home and empty; drops on drop_belt if given.
+    With pickup (a point), its pickup position is that point and its drop is 3 tiles west (no belt there)."""
+    e = spawn("inserter", x, y, force="player", direction=4)
     e.inserter_target_pickup_count = 4
     if drop_belt is not None:
         e.drop_target = drop_belt
-    F.set_hand(e, HOME[0], HOME[1], None)
+    if pickup is not None:
+        e.pickup_position = lua.table_from({"x": pickup[0], "y": pickup[1]})
+        e.drop_position = lua.table_from({"x": x - 3, "y": y})
+    F.set_hand(e, home[0], home[1], None)
     # (The fake's spawn raises no build event: the build is raised here, as a script's would be, so the chunk is searched again.)
     F["raise"]("script_raised_built", lua.table_from({"entity": e}))
     return e
@@ -138,6 +142,45 @@ start = run_plan({10: lambda: hold(G, 1), 11: lambda: hold(G, 1, CREEP_1), 12: l
 got = take()
 check(not sets(got, u_g, 7), f"set-off: a hand creeping an eighth of a tile between picks sets off by neither: {sets(got, u_g, 7)}")
 check([r[2] - start for r in sets(got, u_g, 1)] == [10, 12], f"set-off: its picks are sent as they happen: {sets(got, u_g, 1)}")
+
+# A hand with a known pickup position (its tile x 30..31, y 30..31) is not taken as having left while it stays in that
+# tile. H's hand moves 0.45 along the tile on tick 12 (still holding 1) and holds 2 at CHASE on tick 14: no set-off
+# until its collect times out, then one to the drop with 2. J's hand holds 2 at IN, then moves out of the tile on tick
+# 20: one set-off to the drop at 18 (its last check inside), from IN.
+PICK_TILE = (30.5, 30.5)
+IN = (30.3, 30.4)
+CHASE = (30.75, 30.4)
+OUT = (31.3, 30.4)
+# K picks near the tile's east edge and moves 0.2 east on tick 20, out of the tile by 0.15 (more than the margin) but
+# less than MOVED from where it picked: only the tile rule ends its collect then (one set-off at 18, from IN_K).
+IN_K = (30.95, 30.4)
+OUT_K = (31.15, 30.4)
+H = hand_inserter(27.5, y=30.5, home=IN, pickup=PICK_TILE)
+J = hand_inserter(27.5, y=32.5, home=IN, pickup=PICK_TILE)
+K = hand_inserter(27.5, y=34.5, home=IN_K, pickup=PICK_TILE)
+u_h, u_j, u_k = H.unit_number, J.unit_number, K.unit_number
+tick(120)
+take()
+start = run_plan({
+    10: lambda: (hold(H, 1, IN), hold(J, 1, IN), hold(K, 1, IN_K)),
+    12: lambda: (hold(H, 1, CHASE), hold(J, 2, IN), hold(K, 2, IN_K)),
+    14: lambda: hold(H, 2, CHASE),
+    20: lambda: (hold(J, 2, OUT), hold(K, 2, OUT_K)),
+}, 80)
+msgs = take()
+h_offs = sets(msgs, u_h, 7)
+check(len(h_offs) == 1 and h_offs[0][2] - start >= 14 and h_offs[0][3] == 2 and h_offs[0][5] == 1 and h_offs[0][4] == iid,
+      f"set-off: a hand that moves within its pickup tile sets off only when its collect ends (after tick 14), one to the drop: {h_offs}")
+j_offs = sets(msgs, u_j, 7)
+check(len(j_offs) == 1 and j_offs[0][2] - start == 18 and j_offs[0][3] == 2 and j_offs[0][5] == 1,
+      f"set-off: a hand that leaves its pickup tile at tick 20 sets off at its last check inside (tick 18): {j_offs}")
+check(j_offs and j_offs[0][6:8] == [fixed(IN[0]), fixed(IN[1])],
+      f"set-off: the set-off's position is where the hand was at its last pick (IN): {j_offs[:1]}")
+k_offs = sets(msgs, u_k, 7)
+check(len(k_offs) == 1 and k_offs[0][2] - start == 18 and k_offs[0][3] == 2 and k_offs[0][5] == 1,
+      f"set-off: a hand 0.15 outside its tile (under MOVED from its pick) sets off at tick 18, its last check inside: {k_offs}")
+check(k_offs and k_offs[0][6:8] == [fixed(IN_K[0]), fixed(IN_K[1])],
+      f"set-off: K's set-off is at its last pick (IN_K): {k_offs[:1]}")
 
 # Without `so` in the hello (the same client: the hello updates its flags), no set-off at all, the picks still come.
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1})
