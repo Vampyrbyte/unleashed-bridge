@@ -458,6 +458,8 @@ their joined (`fk`) and open (`fo`) ordinary pipe connections, each a flat list 
 integers in 1/256 tiles from the entity's position. Either is omitted when empty, and neither is sent for pipes.
 A fluid entity built, changed or removed beside a fluid entity re-sends the neighbours (`upd`), so their `fk` and
 `fo` follow it.
+`"mr": 1`: on an entity flipped (H / V, `LuaEntity.mirroring`), real or ghost; omitted otherwise. The client mirrors
+its fluid connections' picture with it. A flip sends the entity's `upd`, and a flipped entity's `add` carries it.
 `"col"`: on locomotives, wagons, train stops and characters' corpses, the colour the player gave it, `[r, g, b]` 0-255 (a train stop nobody painted has its prototype's). A repaint sends `upd`.
 `"tv"`, `"tc"` (unleashed): on a tree, `tv` its picture variation and `tc` its colour index; on a rock (a simple entity), `tv` its picture variation. Both are 1-based, as the game counts them (`graphics_variation`, `tree_color_index`); a belt or anything else has neither. Old clients ignore them.
 `"n"`: a train stop's name. `"co"`: a cliff's `cliff_orientation` (`"west-to-east"`, `"north-to-west"`,
@@ -1051,8 +1053,7 @@ slot), the copied entity for settings and the undo history of its own building a
 marks what it built for deconstruction, or puts a ghost where it mined; redo the other way), and
 the mod keeps the clipboard: a blueprint in a script inventory (`game.create_inventory(1)`, in
 `storage`), filled by `create_blueprint` and built with `build_blueprint`. Copied settings use
-`LuaEntity.copy_settings`; flipping `LuaEntity.mirroring` (the entity record doesn't carry it, so the
-client draws flipped entities unflipped). The game's chat reaches the client through
+`LuaEntity.copy_settings`; flipping `LuaEntity.mirroring` (the entity record carries it as `mr`, FL3). The game's chat reaches the client through
 `on_console_chat`; console commands can't be run by a mod for a player-less character, so the client
 runs them over RCON when it started the server. Old mods ignore these commands; old clients ignore
 `eprops`, `ai`, `clip`, `chat` and `stats`. The protocol version stays 1.

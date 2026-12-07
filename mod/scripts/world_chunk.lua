@@ -302,6 +302,12 @@ local function extra(entity, t)
       x.col = entity_ui.color_out(c)
     end
   end
+  -- Flipped (H / V, `mirroring`): the client mirrors the picture of its fluid connections (FL3).
+  local okm, mirrored = pcall(function() return entity.mirroring == true end)
+  if okm and mirrored then
+    x = x or {}
+    x.mr = 1
+  end
   return x
 end
 
