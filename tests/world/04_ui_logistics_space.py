@@ -1331,7 +1331,7 @@ PORT_B = CLIENT_PORT + 1
 def take_by_port():
     """Everything sent, by port; reliable numbering checked per client."""
     by, seq = {}, {}
-    for item in F.take_sent().values():
+    for item in drain():
         port, data = item[1], sent_data(item)
         for msg in protocol.split_datagram(data):
             for problem in protocol.problems(msg):

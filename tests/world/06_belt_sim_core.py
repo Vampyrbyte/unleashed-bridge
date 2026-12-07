@@ -1020,7 +1020,7 @@ take()
 raw = []
 for _ in range(6):
     tick(1)
-    for item in F.take_sent().values():
+    for item in drain():
         raw.append(item[2])
 numbers = []
 for data in raw:
@@ -1035,7 +1035,7 @@ send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "b": 1})
 tick(1)
 take()
 tick(3)
-for item in F.take_sent().values():
+for item in drain():
     check('"t":"dg"' not in item[2], "without dq, no dg line")
 
 # --- the 0.2.1 performance hotfix (perf.lua's /f3d-perf switches; belt_sim.lua's housekeeping, /f3d-bs) ----
