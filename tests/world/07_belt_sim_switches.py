@@ -1134,11 +1134,11 @@ tick(1)
 # until then; belt_sim.lua reads a chunk's targets once and keeps them (bs.bt). So a drill placed before its belt,
 # or a belt replaced under a running drill, left the belt unwatched for good: its items reached the client only
 # through drift checks and asks. Last, as its ticks would shift the periodic jobs' phases for the checks above.
-def drain():
+def sent_msgs():
     """What was sent, without take()'s numbering checks: the restart checks above leave a second client's
-    reliable messages to this port."""
+    reliable messages to this port (drain moves the numbering on for the messages it reads)."""
     out = []
-    for item in F.take_sent().values():
+    for item in drain():
         out += protocol.split_datagram(sent_data(item))
     return out
 
@@ -1150,12 +1150,12 @@ actor_of = lua.eval("function(u) local b = storage.f3d.bs; return (b and b.actor
 retry_of = lua.eval("function(u) local b = storage.f3d.bs; return (b and b.retry and b.retry[u] ~= nil) and true or false end")
 tx, ty = 1500.5, 330.5
 tick(2)
-drain()
+sent_msgs()
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "z": 1, "bl": 1, "bs": 1})
 send({"t": "focus", "x": fixed(tx), "y": fixed(ty + 10), "r": 48})
 send({"t": "bfar", "r": 0, "n": 24, "m": 0})
 tick(30)
-drain()
+sent_msgs()
 
 
 ts_hello = {"t": "hello", "v": 1, "sid": "s1", "w": 1, "z": 1, "bl": 1, "bs": 1}
@@ -1189,25 +1189,25 @@ def drill_then_belt(y, wait=180, raise_belt=True):
 bs_t.option_command("target_spots off")
 d_off, b_off, _ = drill_then_belt(ty)
 tick(30)
-drain()
+sent_msgs()
 check(not watched_of(int(b_off.unit_number)) and not actor_of(int(d_off.unit_number)),
       "target_spots off: a drill placed before its belt (no drop_target yet) leaves the belt unwatched, as before")
 bs_t.option_command("target_spots default")
 # On: a drill placed, its belt laid 3 s later: the belt on its drop spot is its input spot.
 d_on, b_on, b_on2 = drill_then_belt(ty + 4)
 tick(30)
-on_msgs = bs_of(drain())
+on_msgs = bs_of(sent_msgs())
 check(watched_of(int(b_on.unit_number)) and actor_of(int(d_on.unit_number)) and not watched_of(int(b_on2.unit_number)),
       f"target_spots: a drill placed before its belt (no drop_target yet) has the belt on its drop spot watched: "
       f"{watched_of(int(b_on.unit_number))} {actor_of(int(d_on.unit_number))}")
 # Its progress going round wakes the belt, whose new item goes in `sl` on that update.
 d_on.mining_progress = 0.5
 tick(12)
-drain()
+sent_msgs()
 d_on.mining_progress = 0.1
 F.put_on_belt(b_on, 1, "iron-ore", 0.5, 8601)
 tick(12)
-woke = bs_of(drain())
+woke = bs_of(sent_msgs())
 check(8601 in [it[0] for it in woke["sl"].get(int(b_on.unit_number) * 8 + 1, (None, []))[1]],
       f"target_spots: the drill's output on its belt is sent at once: {woke['sl'].get(int(b_on.unit_number) * 8 + 1)}")
 # drill_tails (on): a drill whose item ran off its drop belt before the drill's check showed it had put out: the belt
@@ -1217,11 +1217,11 @@ for flag, uid in (("off", 8603), ("default", 8602)):
     bs_t.option_command("drill_tails " + flag)
     d_on.mining_progress = 0.6
     keep(12)
-    drain()
+    sent_msgs()
     d_on.mining_progress = 0.2
     F.put_on_belt(b_on2, 1, "iron-ore", 0.3, uid)
     keep(12)
-    got_t = bs_of(drain())
+    got_t = bs_of(sent_msgs())
     tails_got[flag] = uid in [it[0] for it in got_t["sl"].get(int(b_on2.unit_number) * 8 + 1, (None, []))[1]]
 check(tails_got == {"off": False, "default": True},
       f"drill_tails: a drill's item already past its drop belt at the drill's check is read on the next belt (off: not): {tails_got}")
@@ -1235,7 +1235,7 @@ d_run.drop_target = r1
 for e in (d_run, r1, r2):
     F["raise"]("script_raised_built", lua.table_from({"entity": e}))
 tick(30)
-drain()
+sent_msgs()
 check(watched_of(int(r1.unit_number)) and actor_of(int(d_run.unit_number)), "target_spots: a running drill's belt is watched")
 F["raise"]("script_raised_destroy", lua.table_from({"entity": r1}))
 r1.destroy()
@@ -1243,14 +1243,14 @@ r1b = spawn("transport-belt", tx, ty + 8, force="player", direction=4)
 F.link_belts(r1b, r2)
 F["raise"]("script_raised_built", lua.table_from({"entity": r1b}))
 tick(30)
-drain()
+sent_msgs()
 check(watched_of(int(r1b.unit_number)) and actor_of(int(d_run.unit_number)),
       f"target_spots: a belt replaced under a running drill (its drop_target the dead belt) is watched: {watched_of(int(r1b.unit_number))}")
 # A drill with nothing on its drop spot is looked at again; a belt laid there without an event is found.
 d_late, b_late, _ = drill_then_belt(ty + 12, wait=30, raise_belt=False)
 check(retry_of(int(d_late.unit_number)), "target_spots: a drill with no target and no belt on its spot is listed to look at again")
 keep(1300)
-drain()
+sent_msgs()
 check(watched_of(int(b_late.unit_number)) and actor_of(int(d_late.unit_number)) and not retry_of(int(d_late.unit_number)),
       f"target_spots: a belt laid on a drill's spot without an event is found by the look again: "
       f"{watched_of(int(b_late.unit_number))} {actor_of(int(d_late.unit_number))}")
@@ -1259,7 +1259,7 @@ for e in (d_off, b_off, d_on, b_on, b_on2, d_run, r1b, r2, d_late, b_late):
         e.destroy()
 send(hello_now)
 tick(1)
-drain()
+sent_msgs()
 
 # --- J26: mining sweeps -------------------------------------------------------------------------------
 # As 2.1.24's own mining does (measured with a player-less character's mining_state and
@@ -1337,7 +1337,7 @@ for e in (pa, pb):
     if e.valid:
         e.destroy()
 puppet.teleport(sweep_home)
-drain()
+sent_msgs()
 
 # --- K16: built_now (/f3d-bs, on): a belt built, replaced, removed or turned is worked out the next tick ------------
 # Before, a new belt waited for the round's start, any scan in progress and a scan of its own, each reading at most
@@ -1359,7 +1359,7 @@ k_in = spawn("underground-belt", kx, ky + 6, force="player", direction=4, type="
 for e_ in k_line + [k_in]:
     F["raise"]("script_raised_built", lua.table_from({"entity": e_}))
 keep(120)
-drain()
+sent_msgs()
 k_loaded = lua.eval("function(u) local b = storage.f3d.bs; return (b and b.belts[u]) and true or false end")
 check(all(k_loaded(int(e_.unit_number)) for e_ in k_line + [k_in]), "K16: the test's belts are loaded")
 
@@ -1367,7 +1367,7 @@ check(all(k_loaded(int(e_.unit_number)) for e_ in k_line + [k_in]), "K16: the te
 def k_expire():
     lua.execute("storage.f3d.bs.bc = {}; storage.f3d.bs.rescan = true")
     keep(7)
-    drain()
+    sent_msgs()
 
 
 def k_wait(keys, n=300, field="lm"):
@@ -1375,7 +1375,7 @@ def k_wait(keys, n=300, field="lm"):
     t0 = g.game.tick
     for _ in range(n):
         keep(1)
-        got = bs_of(drain())
+        got = bs_of(sent_msgs())
         if any(k_ in (got[field] if field != "dl" else set(got["dl"])) for k_ in keys):
             return g.game.tick - t0, got
     return None, None
@@ -1394,7 +1394,7 @@ for flag, x_ in (("off", 4), ("default", 5)):
     ticks_, got_ = k_wait([u_ * 8 + 1])
     k_built[flag] = (ticks_, got_["sl"].get(u_ * 8 + 1, (None,))[0] - t_built if got_ else None)
     keep(30)
-    drain()
+    sent_msgs()
 check(k_built["default"][0] is not None and k_built["default"][0] <= 7 and k_built["default"][1] in (0, 1)
       and (k_built["off"][0] is None or k_built["off"][0] > 30),
       f"K16 built_now: a belt built comes in the next update, read on its tick (off: after the scans): "
@@ -1403,7 +1403,7 @@ u_new = int(k_line[-1].unit_number)
 gone_new = []
 for _ in range(80):
     keep(10)
-    gone_new += bs_of(drain())["dl"]
+    gone_new += bs_of(sent_msgs())["dl"]
 check(k_loaded(u_new) and u_new * 8 + 1 not in gone_new,
       f"K16 built_now: the scans that began before it keep it loaded: {k_loaded(u_new)}, dl {gone_new}")
 # A belt replaced (a fast-replace raises nothing for the old one): the old lanes leave as the new come.
@@ -1451,7 +1451,7 @@ for flag, dx_ in (("off", 9), ("default", 9)):
     out_.destroy()
     k_in.underground_belt_neighbour = None
     keep(30)
-    drain()
+    sent_msgs()
 check(k_pair["default"][0] is not None and k_pair["default"][0] <= 7 and k_pair["default"][1] and k_pair["off"][0] is None,
       f"K16 built_now: an underground's other end is read again when one is built, its hidden lines going on into the "
       f"exit (off: not): {k_pair}")
@@ -1468,14 +1468,14 @@ ue_u, ue_in = int(ue_out.unit_number), int(k_in.unit_number)
 t_b, got_b = k_wait([ue_in * 8 + 3], n=24)
 nx_b = (got_b["lm"].get(ue_in * 8 + 3) or [None])[-1] if got_b else None
 keep(20)
-drain()
+sent_msgs()
 F["raise"]("script_raised_destroy", lua.table_from({"entity": ue_out}))
 ue_out.destroy()
 k_in.underground_belt_neighbour = None
 t_r, got_r = k_wait([ue_in * 8 + 3], n=24)
 nx_r = (got_r["lm"].get(ue_in * 8 + 3) or [None])[-1] if got_r else None
 keep(30)
-drain()
+sent_msgs()
 check(t_b is not None and nx_b == ue_u * 8 + 1 and t_r is not None and t_r <= 7 and nx_r == 0,
       f"an underground exit built for an entrance sends the entrance's hidden lines with next its line 1 "
       f"({t_b} ticks: {nx_b}, want {ue_u * 8 + 1}), and removed again with next 0 ({t_r} ticks: {nx_r})")
@@ -1490,7 +1490,7 @@ for flag, dy_ in (("off", 12), ("default", 14)):
     F.put_on_belt(mb_, 1, "iron-plate", 0.5, 8790 + dy_)
     F["raise"]("script_raised_built", lua.table_from({"entity": mb_}))
     keep(30)
-    drain()
+    sent_msgs()
     um_ = int(mb_.unit_number)
     puppet.teleport(lua.table_from({"x": kx + 1.5, "y": ky + dy_ + 0.5}))
     mine_ = {"t": "mine", "u": um_, "p": eid["transport-belt"], "x": fixed(kx + 3.5), "y": fixed(ky + dy_ + 0.5),
@@ -1503,7 +1503,7 @@ for flag, dy_ in (("off", 12), ("default", 14)):
         keep(1)
         if t_mined is None and not mb_.valid:
             t_mined = g.game.tick
-        if (um_ * 8 + 1) in bs_of(drain())["dl"]:
+        if (um_ * 8 + 1) in bs_of(sent_msgs())["dl"]:
             gone_at = g.game.tick
             break
     send({"t": "mine_stop"})
@@ -1528,7 +1528,7 @@ pe_subs = [[int(c) for c in k.split(",")] for k in to_py(lua.eval(
 pe_chunk = [int((kx + 1.5) // 32), int((ky + 20.5) // 32)]
 send({"t": "sub", "c": pe_subs + [pe_chunk]})
 keep(10)
-drain()
+sent_msgs()
 g.settings["global"]["f3d-act-as-player"]["value"] = False
 for flag, dy_ in (("off", 18), ("default", 20)):
     F.commands["f3d-perf"](lua.table_from({"name": "f3d-perf", "parameter": "mined_neighbours " + flag}))
@@ -1538,7 +1538,7 @@ for flag, dy_ in (("off", 18), ("default", 20)):
         F["raise"]("script_raised_built", lua.table_from({"entity": p_}))
         run_.append(p_)
     keep(5)
-    drain()
+    sent_msgs()
     mid_ = run_[2]
     puppet.teleport(lua.table_from({"x": kx + 3.5, "y": ky + dy_ - 1.5}))
     mine_ = {"t": "mine", "u": int(mid_.unit_number), "p": eid["pipe"], "x": fixed(kx + 3.5), "y": fixed(ky + dy_ + 0.5),
@@ -1550,7 +1550,7 @@ for flag, dy_ in (("off", 18), ("default", 20)):
         keep(1)
         if t_mined is None and not mid_.valid:
             t_mined = g.game.tick
-        for m_ in of_type(drain(), "upd"):
+        for m_ in of_type(sent_msgs(), "upd"):
             if t_mined is not None and m_["e"][0] in (run_[1].unit_number, run_[3].unit_number):
                 got_[m_["e"][0]] = (m_["e"][5].get("pc"), g.game.tick - t_mined)
         if t_mined is not None and (len(got_) == 2 or g.game.tick - t_mined > 30):
@@ -1562,7 +1562,7 @@ for flag, dy_ in (("off", 18), ("default", 20)):
         if p_.valid:
             p_.destroy()
     keep(2)
-    drain()
+    sent_msgs()
 # The owner's second picture: a T whose branch was mined stayed a T, its open mouth showing. A T, a cross and a
 # corner each lose one arm (the north one) to the character's mining: the pipe in the middle is sent again without it.
 pe_shape = {}
@@ -1578,7 +1578,7 @@ for name_, cx_, arms_, want_ in (("T", kx + 10.5, ((1, 0), (-1, 0)), 10), ("cros
         others_.append(p_)
     north_ = others_[-1]
     keep(5)
-    drain()
+    sent_msgs()
     puppet.teleport(lua.table_from({"x": cx_ - 2.0, "y": cy_ - 1.0}))
     mine_ = {"t": "mine", "u": int(north_.unit_number), "p": eid["pipe"], "x": fixed(cx_), "y": fixed(cy_ - 1.0),
              "ox": fixed(2.0), "oy": fixed(0.0)}
@@ -1589,7 +1589,7 @@ for name_, cx_, arms_, want_ in (("T", kx + 10.5, ((1, 0), (-1, 0)), 10), ("cros
         keep(1)
         if t_mined is None and not north_.valid:
             t_mined = g.game.tick
-        for m_ in of_type(drain(), "upd"):
+        for m_ in of_type(sent_msgs(), "upd"):
             if t_mined is not None and m_["e"][0] == mid_.unit_number:
                 got_ = (m_["e"][5].get("pc"), g.game.tick - t_mined)
         if t_mined is not None and (got_ is not None or g.game.tick - t_mined > 30):
@@ -1601,7 +1601,7 @@ for name_, cx_, arms_, want_ in (("T", kx + 10.5, ((1, 0), (-1, 0)), 10), ("cros
         if p_.valid:
             p_.destroy()
     keep(2)
-    drain()
+    sent_msgs()
 check(all(v[0] and v[2] is not None and v[2][0] == v[1] and v[2][1] <= 3 for v in pe_shape.values()),
       f"mined_neighbours: a T, a cross and a corner losing their north arm to the character's mining are sent again "
       f"without it the tick after: (mined, want pc, (pc, ticks)) {pe_shape}")
@@ -1610,7 +1610,7 @@ g.settings["global"]["f3d-act-as-player"]["value"] = True
 puppet.teleport(pe_home)
 send({"t": "sub", "c": pe_subs})
 keep(5)
-drain()
+sent_msgs()
 check(pe["default"][0] and pe["default"][1] is not None and pe["default"][1][0] == 8 and pe["default"][1][1] <= 3
       and pe["default"][2] is not None and pe["default"][2][0] == 2 and pe["default"][2][1] <= 3
       and pe["off"][0] and pe["off"][1] is None and pe["off"][2] is None,
@@ -1625,7 +1625,7 @@ for e_ in k_line + [k_in]:
         e_.destroy()
 send(hello_now)
 tick(1)
-drain()
+sent_msgs()
 
 # --- E31: lane_next (/f3d-bs, on): every lane's `lm` next as the game's belt connections, sent again when it changes ---
 # The client's copy of the belts stops a lane's front items at its end when its next is 0 and no lane follows (the line
@@ -1688,7 +1688,7 @@ def ln_truth():
 def ln_run(n, label):
     for _ in range(n):
         keep(1)
-        msgs = drain()
+        msgs = sent_msgs()
         done = False
         for m in of_type(msgs, "bs"):
             lm = m.get("lm", [])
@@ -1900,7 +1900,7 @@ send(i_hello)
 send({"t": "focus", "x": fixed(ix), "y": fixed(iy + 2), "r": 48})
 send({"t": "bfar", "r": 0, "n": 24, "m": 0})
 i_keep(120)
-drain()
+sent_msgs()
 i_rec = lua.eval("function(u, k) local b = storage.f3d.bs; local r = b and b.belts[u]; return r and r[k] or false end")
 u_pick, u_behind, u_put, u_drill = (int(e_.unit_number) for e_ in (i_line[2], i_line[1], i_put_belt, i_drill_belt))
 check(all(i_rec(u_, 4) for u_ in (u_pick, u_behind, u_put, u_drill)),
@@ -1914,7 +1914,7 @@ def i_sent_after(keys, n):
     t0 = g.game.tick
     for _ in range(n):
         i_keep(1)
-        got = bs_of(drain())["sl"]
+        got = bs_of(sent_msgs())["sl"]
         for k_ in keys:
             if k_ in got:
                 return g.game.tick - t0, got[k_][0]
@@ -1932,7 +1932,7 @@ check(u_pick in watch_off and u_drill in watch_off, "ins_driven off: the pickup 
 # On: the pickup belt and the belt behind it out of the watch list, the drill's belt in it.
 bs_i.option_command("ins_driven on")
 i_keep(13)
-drain()
+sent_msgs()
 watch_on = [int(u_) for u_ in to_py(bs_i.watch_list()) or []]
 check(u_pick not in watch_on and u_behind not in watch_on and u_put not in watch_on and u_drill in watch_on,
       f"ins_driven on: the belts watched for inserters alone leave the watch list, the drill's belt stays: "
@@ -1951,7 +1951,7 @@ t0_ = g.game.tick
 got_pick, got_behind = None, None
 for _ in range(20):
     i_keep(1)
-    sl_ = bs_of(drain())["sl"]
+    sl_ = bs_of(sent_msgs())["sl"]
     if got_pick is None and u_pick * 8 + 2 in sl_:
         got_pick = (g.game.tick - t0_, sl_[u_pick * 8 + 2][0] - t_take, len(sl_[u_pick * 8 + 2][1]))
     if got_behind is None and (u_behind * 8 + 1 in sl_ or u_behind * 8 + 2 in sl_):
@@ -1969,7 +1969,7 @@ closing = i_sent_after([u_pick * 8 + 2], 13)
 check(closing[0] is not None, f"ins_driven on: a pickup belt is read as it changes in the window after a take: {closing}")
 # ... and once the window is over, not any more.
 i_keep(6 * int(bs_i.OPTIONS.ins_window) + 13)
-drain()
+sent_msgs()
 F.put_on_belt(i_line[2], 2, "copper-plate", 0.25, 8908)
 after_win = i_sent_after([u_pick * 8 + 2], I_LOOK)
 check(after_win[0] is None, f"ins_driven on: and not after its window: {after_win}")
@@ -1984,7 +1984,7 @@ i_hello = dict(ts_hello, ie=1, ho=1)
 send(i_hello)
 F.set_hand(i_put, ix, iy + 3, "iron-plate")
 i_keep(6 * int(bs_i.OPTIONS.ins_window) + 13)
-drain()
+sent_msgs()
 told0 = int(bs_i.counts.ins_told or 0)
 F.set_hand(i_put, ix, iy + 3.5, None)
 F.put_on_belt(i_put_belt, 1, "iron-plate", 0.25, 8904)
@@ -2001,7 +2001,7 @@ check(drill_seen[0] is not None,
 # Off again: the pickup belt is back in the watch list, its change read in the next update.
 bs_i.option_command("ins_driven default")
 i_keep(7)
-drain()
+sent_msgs()
 F.put_on_belt(i_line[2], 1, "iron-plate", 0.25, 8906)
 back_seen = i_sent_after([u_pick * 8 + 1], I_LOOK)
 check(u_pick in [int(u_) for u_ in to_py(bs_i.watch_list()) or []] and back_seen[0] is not None,
@@ -2011,5 +2011,5 @@ for e_ in i_line + [i_take, i_put_belt, i_put, i_drill_belt, i_drill]:
         e_.destroy()
 send(hello_now)
 tick(1)
-drain()
+sent_msgs()
 

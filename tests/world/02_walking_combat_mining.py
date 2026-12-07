@@ -1168,6 +1168,29 @@ send({"t": "mine", "u": belt_ghost.unit_number or 0, "p": eid["entity-ghost"], "
 tick(1)
 check(not belt_ghost.valid, "mining a ghost removes it on the next tick")
 take()
+# A ghost build over a ghost of the same belt turns it (a mid-drag turn): the client is sent the turned ghost
+# (an upd facing north, gh set) and there is still one ghost. A ghost facing the same way again sends nothing.
+send({"t": "build", "item": "transport-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+first = [a for a in of_type(take(), "add") if a["e"][1] == eid["entity-ghost"] and a["e"][5].get("gh") == eid["transport-belt"]]
+check(len(first) == 1 and first[0]["e"][4] == 4, f"a belt ghost facing east is sent as an add: {first}")
+turn_ghost = next(e for e in F.surface.entities.values() if e.name == "entity-ghost" and e.position.x == 3.5 and e.position.y == 7.5)
+send({"t": "build", "item": "transport-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 0, "ghost": 1})
+tick(2)
+turned = [u for u in of_type(take(), "upd") if u["e"][1] == eid["entity-ghost"] and u["e"][0] == turn_ghost.unit_number]
+check(len(turned) == 1 and turned[0]["e"][4] == 0 and turned[0]["e"][5].get("gh") == eid["transport-belt"],
+      f"a ghost build facing north turns the ghost and sends it as an upd facing north: {turned}")
+ghosts_there = [e for e in F.surface.entities.values() if e.name == "entity-ghost" and e.position.x == 3.5 and e.position.y == 7.5]
+check(len(ghosts_there) == 1 and ghosts_there[0].direction == 0,
+      f"one ghost there, facing north: {[g.direction for g in ghosts_there]}")
+send({"t": "build", "item": "transport-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 0, "ghost": 1})
+tick(2)
+again = [u for u in of_type(take(), "upd") if u["e"][1] == eid["entity-ghost"]]
+check(again == [] and len(ghosts_there) == 1,
+      f"a ghost build facing north again sends nothing: {again}")
+send({"t": "mine", "u": turn_ghost.unit_number or 0, "p": eid["entity-ghost"], "x": fixed(3.5), "y": fixed(7.5)})
+tick(1)
+take()
 
 # --- crafting ---------------------------------------------------------------------------------
 send({"t": "craft", "recipe": "iron-gear-wheel", "n": 2})

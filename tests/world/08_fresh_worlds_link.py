@@ -81,7 +81,7 @@ F.handlers["f3d-show-3d"](lua.table_from({"player_index": 3, "input_name": "f3d-
 check(of_type(take(), "raise"), "L13: Ctrl+F9 in their Factorio brings Zenith to the front again (raise)")
 g.storage.f3d.client.raised = None
 F.handlers["f3d-show-3d"](lua.table_from({"player_index": 2, "input_name": "f3d-show-3d"}))
-sent = [(item[1], json.loads(item[2].split("\n")[0])) for item in F.take_sent().values()]
+sent = [(item[1], json.loads(item[2].split("\n")[0])) for item in drain()]
 check(not any(m.get("t") == "raise" for _, m in sent) and any(port == 34209 for port, _ in sent),
       f"L13: the stranger's Ctrl+F9 doesn't (their own launcher is asked to start a Zenith): {sent}")
 g.storage.f3d.launch_wait = None

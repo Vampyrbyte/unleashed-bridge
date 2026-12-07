@@ -135,6 +135,26 @@ def take():
     return out
 
 
+def drain():
+    """Everything sent since the last call, as the fake gives it (items with port and data), for a slice that
+    reads it raw. The bridge numbers its reliable messages when they are flushed, so a raw read still moves
+    the numbering on for the client's port: the next take() then finds no gap (a raw read that skipped
+    this left a number unseen, and take() reported it in another slice)."""
+    global expected_r
+    items = list(F.take_sent().values())
+    for item in items:
+        if item[1] != CLIENT_PORT:
+            continue
+        for msg in protocol.split_datagram(sent_data(item)):
+            if "r" in msg:
+                # A retransmit (the nack tests) carries an older number: the numbering only moves on.
+                if msg["t"] == "welcome":
+                    expected_r = msg["r"] + 1
+                else:
+                    expected_r = max(expected_r, msg["r"] + 1)
+    return items
+
+
 def of_type(msgs, t):
     return [m for m in msgs if m.get("t") == t]
 

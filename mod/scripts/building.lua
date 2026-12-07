@@ -136,12 +136,6 @@ local function same_entity(surface, proto, position)
   return nil
 end
 
--- Whether an entity or ghost can be turned. Read with pcall, as a prototype may not have the field.
-local function is_rotatable(entity)
-  local ok, rotatable = pcall(function() return entity.rotatable end)
-  return ok and rotatable == true
-end
-
 -- A ghost of this entity standing exactly there, if any.
 local function ghost_at(surface, proto, position)
   for _, g in pairs(surface.find_entities_filtered({
@@ -401,12 +395,15 @@ local function build_ghost(c, proto, position, direction, mirror, super)
     return
   end
   -- A ghost of it already here is turned to the new way (a mid-drag turn of a ghost head belt), else
-  -- left as it is. Undergrounds keep their entrance and exit, so they are not turned.
+  -- left as it is. Undergrounds keep their entrance and exit, so they are not turned. Whether the
+  -- ghost turns is read back, not asked of its prototype: a ghost that can't turn keeps its direction.
   local ghost = ghost_at(surface, proto, position)
   if ghost then
-    if ghost.direction ~= direction and proto.type ~= "underground-belt" and is_rotatable(ghost) then
-      ghost.direction = direction
-      tracker.rotated(ghost)
+    if ghost.direction ~= direction and proto.type ~= "underground-belt" then
+      pcall(function() ghost.direction = direction end)
+      if ghost.direction == direction then
+        tracker.rotated(ghost)
+      end
     end
     return
   end
@@ -486,7 +483,10 @@ function M.build(cmd)
 
   -- With a player to act as, build from their cursor, so Factorio raises on_built_entity for other
   -- mods and applies its own rules (fast-replace, ghosts, undergrounds); see as_player.lua.
-  -- build_from_cursor made an entrance here (seen live, 2.1.25), so an exit goes the script way.
+  -- build_from_cursor made an entrance here (seen live, 2.1.25), so an exit goes the script way. That
+  -- way raises script_raised_built (raise_built) but not the player's events (on_pre_build,
+  -- on_built_entity), makes no undo entry for the player and no build sound. Those are the price of
+  -- getting the exit's type right, as the cursor can only make the entrance.
   local exit = proto.type == "underground-belt" and underground_type(surface, proto, position, direction) == "output"
   local same_first = same_entity(surface, proto, position)
   if not exit and not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
@@ -533,7 +533,7 @@ function M.build(cmd)
     spec.mirror = true
   end
   if proto.type == "underground-belt" then
-    spec.type = underground_type(surface, proto, position, direction)
+    spec.type = exit and "output" or "input"
   end
   if quality ~= "normal" then
     spec.quality = quality
