@@ -36,6 +36,34 @@ local function pipe_mask(entity)
   return mask
 end
 
+-- Which pipe connections of a fluid entity are joined to something (fk) and which are open (fo), as
+-- offsets from its position in 1/256 tiles, flat [x1, y1, x2, y2, ...]. Only ordinary connections count
+-- (a pipe-to-ground's underground side isn't one). Nil when it has neither.
+local function fluid_ends(entity)
+  local p = entity.position
+  local fk, fo = {}, {}
+  for i = 1, entity.fluids_count do
+    for _, c in ipairs(entity.get_fluid_box_pipe_connections(i) or {}) do
+      if c.connection_type == "normal" then
+        local list = c.target and fk or fo
+        list[#list + 1] = fixed(c.target_position.x - p.x)
+        list[#list + 1] = fixed(c.target_position.y - p.y)
+      end
+    end
+  end
+  if #fk == 0 and #fo == 0 then
+    return nil
+  end
+  local out = {}
+  if #fk > 0 then
+    out.fk = fk
+  end
+  if #fo > 0 then
+    out.fo = fo
+  end
+  return out
+end
+
 -- Types whose colour the player sets (the client tints their paint with it).
 local PAINTED = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true,
   ["train-stop"] = true, ["character-corpse"] = true }
@@ -122,11 +150,8 @@ local function signal_colour(entity)
   return 1
 end
 
-local function extra_of_type(entity, t)
-  if registry.is_pipe(t) then
-    local ok, mask = pcall(pipe_mask, entity)
-    return ok and { pc = mask } or nil
-  end
+-- What a type's record carries of its own (the extras of extra_of_type, but not its fluid ends).
+local function own_extra(entity, t)
   if t == "transport-belt" then
     return { s = string.sub(entity.belt_shape, 1, 1) }
   elseif t == "underground-belt" then
@@ -166,6 +191,26 @@ local function extra_of_type(entity, t)
     return out
   end
   return nil
+end
+
+local function extra_of_type(entity, t)
+  if registry.is_pipe(t) then
+    local ok, mask = pcall(pipe_mask, entity)
+    return ok and { pc = mask } or nil
+  end
+  local x = own_extra(entity, t)
+  -- Machines and other non-pipe fluid entities say which connections are joined (fk) and open (fo), so
+  -- the client draws their pipe covers from the game's state (FL1).
+  if registry.is_fluid(t) then
+    local ok, ends = pcall(fluid_ends, entity)
+    if ok and ends then
+      x = x or {}
+      for k, v in pairs(ends) do
+        x[k] = v
+      end
+    end
+  end
+  return x
 end
 
 local function quality_of(entity)
