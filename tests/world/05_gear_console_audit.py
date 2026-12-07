@@ -649,6 +649,26 @@ take()
 check("on_built_entity" in list(F.player_events.values()) and len(belts_at(fx_, fy_)) == 1
       and not player.cursor_stack.valid_for_read,
       f"as player: a flipped build is checked and built through the cursor: {list(F.player_events.values())}")
+# Two undergrounds from the cursor: the second, 3 tiles on, is the exit of the first (its entrance is
+# behind it), so it is built by script with that type, not as an entrance.
+def ug_at(x, y):
+    return next(iter(puppet.surface.find_entities_filtered(lua.table_from({"name": "underground-belt", "position": lua.table_from({"x": x, "y": y})})).values()), None)
+
+
+ux_, uy_ = next((px + 0.5 + dx, py + 0.5 + dy) for dy in (-4, -5, 4, 5) for dx in (-3, -2, -1, 0, 1, 2)
+                if free_at(px + 0.5 + dx, py + 0.5 + dy) and free_at(px + 3.5 + dx, py + 0.5 + dy))
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+send({"t": "build", "item": "underground-belt", "x": fixed(ux_), "y": fixed(uy_), "d": 4})
+tick(2)
+take()
+send({"t": "build", "item": "underground-belt", "x": fixed(ux_ + 3), "y": fixed(uy_), "d": 4})
+tick(2)
+take()
+near_u, far_u = ug_at(ux_, uy_), ug_at(ux_ + 3, uy_)
+check(near_u is not None and far_u is not None and near_u.belt_to_ground_type == "input"
+      and far_u.belt_to_ground_type == "output",
+      "as player: an underground built ahead of an entrance is its exit: "
+      f"{[u and u.belt_to_ground_type for u in (near_u, far_u)]}")
 belt = built[0] if built else None
 if belt:
     send({"t": "rotate", "u": belt.unit_number, "p": eid["transport-belt"], "x": fixed(belt.position.x), "y": fixed(belt.position.y)})

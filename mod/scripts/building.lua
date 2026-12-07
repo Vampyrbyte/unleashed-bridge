@@ -136,6 +136,12 @@ local function same_entity(surface, proto, position)
   return nil
 end
 
+-- Whether an entity or ghost can be turned. Read with pcall, as a prototype may not have the field.
+local function is_rotatable(entity)
+  local ok, rotatable = pcall(function() return entity.rotatable end)
+  return ok and rotatable == true
+end
+
 -- A ghost of this entity standing exactly there, if any.
 local function ghost_at(surface, proto, position)
   for _, g in pairs(surface.find_entities_filtered({
@@ -391,7 +397,17 @@ end
 -- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does.
 local function build_ghost(c, proto, position, direction, mirror, super)
   local surface = puppet.surface(c)
-  if ghost_at(surface, proto, position) or same_entity(surface, proto, position) then
+  if same_entity(surface, proto, position) then
+    return
+  end
+  -- A ghost of it already here is turned to the new way (a mid-drag turn of a ghost head belt), else
+  -- left as it is. Undergrounds keep their entrance and exit, so they are not turned.
+  local ghost = ghost_at(surface, proto, position)
+  if ghost then
+    if ghost.direction ~= direction and proto.type ~= "underground-belt" and is_rotatable(ghost) then
+      ghost.direction = direction
+      tracker.rotated(ghost)
+    end
     return
   end
   if not map.check_charted(c, position) then
@@ -470,8 +486,10 @@ function M.build(cmd)
 
   -- With a player to act as, build from their cursor, so Factorio raises on_built_entity for other
   -- mods and applies its own rules (fast-replace, ghosts, undergrounds); see as_player.lua.
+  -- build_from_cursor made an entrance here (seen live, 2.1.25), so an exit goes the script way.
+  local exit = proto.type == "underground-belt" and underground_type(surface, proto, position, direction) == "output"
   local same_first = same_entity(surface, proto, position)
-  if not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
+  if not exit and not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
     local built = as_player.build(c, item_name, quality, position, direction, cmd.m == 1, surface, held)
     if built ~= nil then
       if not built then
