@@ -453,6 +453,11 @@ underground belt also has `"u"`); `"tg"`: on a tile ghost, the tile id it stands
 deconstruction; `"up"`: marked for upgrade, the target's prototype id. `"pc"`: on pipes,
 infinity pipes and pipes-to-ground, the sides they connect on as a bitmask (1 north, 2 east,
 4 south, 8 west; ordinary connections to something, not a pipe-to-ground's underground side).
+`"fk"` and `"fo"`: on other fluid entities (machines, pumps, boilers, tanks and the like), the offsets of
+their joined (`fk`) and open (`fo`) ordinary pipe connections, each a flat list `[x1, y1, x2, y2, ...]` of
+integers in 1/256 tiles from the entity's position. Either is omitted when empty, and neither is sent for pipes.
+A fluid entity built, changed or removed beside a fluid entity re-sends the neighbours (`upd`), so their `fk` and
+`fo` follow it.
 `"col"`: on locomotives, wagons, train stops and characters' corpses, the colour the player gave it, `[r, g, b]` 0-255 (a train stop nobody painted has its prototype's). A repaint sends `upd`.
 `"tv"`, `"tc"` (unleashed): on a tree, `tv` its picture variation and `tc` its colour index; on a rock (a simple entity), `tv` its picture variation. Both are 1-based, as the game counts them (`graphics_variation`, `tree_color_index`); a belt or anything else has neither. Old clients ignore them.
 `"n"`: a train stop's name. `"co"`: a cliff's `cliff_orientation` (`"west-to-east"`, `"north-to-west"`,

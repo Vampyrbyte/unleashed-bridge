@@ -65,8 +65,9 @@ end
 
 -- Pipes next to an entity with fluid boxes connect to it (or stop connecting when it goes), so
 -- their records change; so do the other fluid entities beside it (their fk / fo, FL1). Removals are
--- looked at next tick, once the entity is gone.
-local function refresh_pipes_near(surface, box)
+-- looked at next tick, once the entity is gone. `except` (the entity that changed, while it still
+-- exists) is left out: its own record is sent by the caller, as refresh_neighbour_belts does.
+local function refresh_pipes_near(surface, box, except)
   local types = registry.fluid_types()
   if #types == 0 then
     return
@@ -76,7 +77,7 @@ local function refresh_pipes_near(surface, box)
     type = types,
   })
   for _, pipe in pairs(pipes) do
-    if watched(pipe) then
+    if pipe ~= except and watched(pipe) then
       send_entity("upd", pipe)
     end
   end
@@ -102,7 +103,7 @@ local function fluid_neighbours_changed(entity, later)
       box = { left_top = { x = b.left_top.x, y = b.left_top.y }, right_bottom = { x = b.right_bottom.x, y = b.right_bottom.y } },
     }
   else
-    refresh_pipes_near(entity.surface, b)
+    refresh_pipes_near(entity.surface, b, entity)
   end
 end
 
