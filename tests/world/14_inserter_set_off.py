@@ -143,19 +143,20 @@ got = take()
 check(not sets(got, u_g, 7), f"set-off: a hand creeping an eighth of a tile between picks sets off by neither: {sets(got, u_g, 7)}")
 check([r[2] - start for r in sets(got, u_g, 1)] == [10, 12], f"set-off: its picks are sent as they happen: {sets(got, u_g, 1)}")
 
-# A hand with a known pickup position is taken as having left only when it has moved more than 1/4 tile from its pickup
-# towards its drop (the drop is 3 tiles west), and its collect has no timeout. All three pick at PICK (the pickup
-# position, a tile's middle) and have their drops due west of it.
+# A hand with a known pickup position is taken as having left only when it is past its pickup tile's drop-side edge
+# (0.5 from the tile's centre, the drop is 3 tiles west) by more than 1/8 tile, and its collect has no timeout. All
+# three pick at PICK (the pickup position, a tile's centre) and have their drops due west of it.
 PICK = (30.5, 30.5)
-ALONG = (30.5, 31.3)  # 0.3 outside the tile, across the line: no move towards the drop
-TOWARDS = (30.0, 31.3)  # 0.5 towards the drop
+ALONG = (30.5, 31.3)  # across the line from the centre: no move towards the drop
+TOWARDS = (29.7, 31.3)  # 0.8 towards the drop: past the edge by 0.3
 K_AWAY = (30.9, 30.5)  # 0.4 away from the drop
-K_NEAR = (30.35, 30.5)  # 0.15 towards the drop, under 1/4
-K_TOWARDS = (30.2, 30.5)  # 0.3 towards the drop
-J_TOWARDS = (30.1, 30.5)  # 0.4 towards the drop
+EDGE = (30.0, 30.5)  # a pick at the drop-side edge (0.5 from the centre): not past it
+K_TOWARDS = (29.75, 30.5)  # 0.75 towards the drop: past the edge by 0.25
+J_TOWARDS = (29.8, 30.5)  # 0.7 towards the drop: past the edge by 0.2
 # H chases along the belt out of its tile, then leaves towards the drop: one set-off at 18 (its last check still
 # collecting), from ALONG. J waits long at its pickup, then leaves at 60: one set-off at 58, not ended by a timeout.
-# K moves away from the drop, then a little towards it (under 1/4), then leaves at 40: one set-off at 38.
+# K moves away from the drop, then picks at the drop-side edge (not left, IS4's 1/4 rule would have left here), then
+# leaves at 40: one set-off at 38, from its pick at EDGE.
 H = hand_inserter(27.5, y=30.5, home=PICK, pickup=PICK)
 J = hand_inserter(26.5, y=30.5, home=PICK, pickup=PICK)
 K = hand_inserter(25.5, y=30.5, home=PICK, pickup=PICK)
@@ -167,26 +168,26 @@ start = run_plan({
     12: lambda: (hold(H, 1, ALONG), hold(J, 2, PICK), hold(K, 2, PICK)),
     14: lambda: hold(H, 2, ALONG),
     20: lambda: (hold(H, 2, TOWARDS), hold(K, 2, K_AWAY)),
-    30: lambda: hold(K, 2, K_NEAR),
-    40: lambda: hold(K, 2, K_TOWARDS),
+    30: lambda: hold(K, 3, EDGE),
+    40: lambda: hold(K, 3, K_TOWARDS),
     60: lambda: hold(J, 2, J_TOWARDS),
 }, 80)
 msgs = take()
 h_offs = sets(msgs, u_h, 7)
 check(len(h_offs) == 1 and h_offs[0][2] - start == 18 and h_offs[0][3] == 2 and h_offs[0][5] == 1 and h_offs[0][4] == iid,
-      f"set-off: a hand that chases out of its tile then moves towards the drop sets off at its last check still collecting (tick 18): {h_offs}")
+      f"set-off: a hand that chases out of its tile then moves past the drop-side edge sets off at its last check still collecting (tick 18): {h_offs}")
 check(h_offs and h_offs[0][6:8] == [fixed(ALONG[0]), fixed(ALONG[1])],
       f"set-off: H's set-off is where it was at its last pick (ALONG): {h_offs[:1]}")
 j_offs = sets(msgs, u_j, 7)
 check(len(j_offs) == 1 and j_offs[0][2] - start == 58 and j_offs[0][3] == 2 and j_offs[0][5] == 1 and j_offs[0][4] == iid,
-      f"set-off: a hand that waits long, then moves towards the drop, sets off at its last check (tick 58): {j_offs}")
+      f"set-off: a hand that waits long, then moves past the drop-side edge, sets off at its last check (tick 58): {j_offs}")
 check(j_offs and j_offs[0][6:8] == [fixed(PICK[0]), fixed(PICK[1])],
       f"set-off: J's set-off is at its last pick (PICK): {j_offs[:1]}")
 k_offs = sets(msgs, u_k, 7)
-check(len(k_offs) == 1 and k_offs[0][2] - start == 38 and k_offs[0][3] == 2 and k_offs[0][5] == 1 and k_offs[0][4] == iid,
-      f"set-off: a hand that moves away, then under 1/4 towards the drop, sets off at tick 38 (its last check still collecting): {k_offs}")
-check(k_offs and k_offs[0][6:8] == [fixed(PICK[0]), fixed(PICK[1])],
-      f"set-off: K's set-off is at its last pick (PICK): {k_offs[:1]}")
+check(len(k_offs) == 1 and k_offs[0][2] - start == 38 and k_offs[0][3] == 3 and k_offs[0][5] == 1 and k_offs[0][4] == iid,
+      f"set-off: a hand that moves away, then picks at the drop-side edge, sets off at tick 38 with 3 held (its last check still collecting): {k_offs}")
+check(k_offs and k_offs[0][6:8] == [fixed(EDGE[0]), fixed(EDGE[1])],
+      f"set-off: K's set-off is at its last pick (EDGE): {k_offs[:1]}")
 
 # Without `so` in the hello (the same client: the hello updates its flags), no set-off at all, the picks still come.
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1})
