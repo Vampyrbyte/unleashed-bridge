@@ -190,7 +190,7 @@ g.storage.f3d.client.raised = None  # a live Zenith's next hello clears it
 kept_client = g.storage.f3d.client
 g.storage.f3d.client = None
 F.handlers["f3d-show-3d"](lua.table_from({"player_index": 1, "input_name": "f3d-show-3d"}))
-launch = [json.loads(item[2]) for item in F.take_sent().values() if item[1] == 34209]
+launch = [json.loads(item[2]) for item in drain() if item[1] == 34209]
 g.storage.f3d.client = kept_client
 check(len(launch) == 1 and launch[0]["t"] == "launch",
       f"Ctrl+F9 with no client connected asks Zenith's launcher on 34209 to start Zenith ({launch})")
@@ -214,7 +214,7 @@ take()
 # The launcher answers from its own port: no window. A packet from any other port isn't it.
 g.storage.f3d.client = None
 F.handlers["f3d-show-3d"](lua.table_from({"player_index": 1, "input_name": "f3d-show-3d"}))
-F.take_sent()
+drain()
 F.packet('{"t":"launching"}', 34199, 1)
 F.packet('{"t":"launching"}', 34209, 1)
 g.storage.f3d.client = kept_client
@@ -228,7 +228,7 @@ check(any("f3d-launch.starting" in str(p) for p in F.printed.values()),
 take()
 g.storage.f3d.client = None
 F.handlers["f3d-show-3d"](lua.table_from({"player_index": 1, "input_name": "f3d-show-3d"}))
-F.take_sent()
+drain()
 F.packet('{"t":"launching","need":"zenith","moved":1}', 34209, 1)
 g.storage.f3d.client = kept_client
 help_win = screen["f3d-launch-help"]
@@ -243,11 +243,11 @@ help_win.destroy()
 # client it was saved with and the bridge raised that gone client until the timeout. A client not
 # heard from in 3 s isn't raised: the launcher is asked instead.
 take()
-F.take_sent()
+drain()
 seen = kept_client.last_seen
 kept_client.last_seen = g.game.tick - 400
 F.handlers["f3d-show-3d"](lua.table_from({"player_index": 1, "input_name": "f3d-show-3d"}))
-launch = [json.loads(item[2]) for item in F.take_sent().values() if item[1] == 34209]
+launch = [json.loads(item[2]) for item in drain() if item[1] == 34209]
 check(launch and not of_type(take(), "raise"),
       "a client from the save, silent for seconds, isn't raised: the launcher is asked to start Zenith")
 kept_client.last_seen = seen
@@ -258,11 +258,11 @@ take()
 # single-player a loaded game raises nobody until the client says hello after the load.
 was_mp = F.multiplayer
 F.multiplayer = False
-F.take_sent()
+drain()
 kept_client.last_seen = g.game.tick
 F.on_load()
 F.handlers["f3d-show-3d"](lua.table_from({"player_index": 1, "input_name": "f3d-show-3d"}))
-launch = [json.loads(item[2]) for item in F.take_sent().values() if item[1] == 34209]
+launch = [json.loads(item[2]) for item in drain() if item[1] == 34209]
 check(launch and not of_type(take(), "raise"),
       "a save's client heard just before the save isn't raised after loading it: the launcher is asked")
 g.storage.f3d.launch_wait = None
@@ -275,12 +275,12 @@ check(any("f3d-launch.raising" in str(p) for p in F.printed.values()),
       "and the player is told it is switching to Zenith")
 # A raised Zenith that never answers (closed, hung) is taken for gone: the player is told and the
 # launcher asked, so the key never looks dead.
-F.take_sent()
+drain()
 old_sid = kept_client.sid
 g.storage.f3d.client.raised.tick = g.game.tick - 100  # pressed 100 ticks ago,
 g.storage.f3d.client.last_seen = g.game.tick - 101  # and not heard from since
 tick(1)
-launch = [json.loads(item[2]) for item in F.take_sent().values() if item[1] == 34209]
+launch = [json.loads(item[2]) for item in drain() if item[1] == 34209]
 g.storage.f3d.client.last_seen = g.game.tick
 check(launch and g.storage.f3d.client is not None and g.storage.f3d.client.raised is None
       and any("f3d-launch.raise-lost" in str(p) for p in F.printed.values()),
@@ -649,6 +649,26 @@ take()
 check("on_built_entity" in list(F.player_events.values()) and len(belts_at(fx_, fy_)) == 1
       and not player.cursor_stack.valid_for_read,
       f"as player: a flipped build is checked and built through the cursor: {list(F.player_events.values())}")
+# Two undergrounds from the cursor: the second, 3 tiles on, is the exit of the first (its entrance is
+# behind it), so it is built by script with that type, not as an entrance.
+def ug_at(x, y):
+    return next(iter(puppet.surface.find_entities_filtered(lua.table_from({"name": "underground-belt", "position": lua.table_from({"x": x, "y": y})})).values()), None)
+
+
+ux_, uy_ = next((px + 0.5 + dx, py + 0.5 + dy) for dy in (-4, -5, 4, 5) for dx in (-3, -2, -1, 0, 1, 2)
+                if free_at(px + 0.5 + dx, py + 0.5 + dy) and free_at(px + 3.5 + dx, py + 0.5 + dy))
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+send({"t": "build", "item": "underground-belt", "x": fixed(ux_), "y": fixed(uy_), "d": 4})
+tick(2)
+take()
+send({"t": "build", "item": "underground-belt", "x": fixed(ux_ + 3), "y": fixed(uy_), "d": 4})
+tick(2)
+take()
+near_u, far_u = ug_at(ux_, uy_), ug_at(ux_ + 3, uy_)
+check(near_u is not None and far_u is not None and near_u.belt_to_ground_type == "input"
+      and far_u.belt_to_ground_type == "output",
+      "as player: an underground built ahead of an entrance is its exit: "
+      f"{[u and u.belt_to_ground_type for u in (near_u, far_u)]}")
 belt = built[0] if built else None
 if belt:
     send({"t": "rotate", "u": belt.unit_number, "p": eid["transport-belt"], "x": fixed(belt.position.x), "y": fixed(belt.position.y)})
@@ -992,7 +1012,7 @@ F.multiplayer = True
 send({"t": "hello", "v": 1, "sid": "old-bridge", "w": 1, "z": 1, "bl": 1})
 send({"t": "hello", "v": 1, "sid": "old-extra", "w": 0}, port=PORT_OLD)
 tick(3)
-F.take_sent()
+drain()
 st = g.storage.f3d
 old_unit, extra_unit = st.puppet.unit_number, g.storage.f3d_extra[PORT_OLD].puppet.unit_number
 st.techs_job = "half a job from an older bridge"
@@ -1012,7 +1032,7 @@ check(st.puppet.unit_number == old_unit and st.quickbar.page == 3 and st.outbox 
 check(len(g.storage.f3d_extra) == 0 and g.storage.f3d_parked["old-extra"].unit_number == extra_unit,
       f"other clients are dropped too, their characters waiting for them: {len(g.storage.f3d_extra)}")
 tick(5)
-check(not list(F.take_sent().values()), "nothing is sent until a client says hello")
+check(not list(drain()), "nothing is sent until a client says hello")
 send({"t": "hello", "v": 1, "sid": "old-bridge", "w": 1, "z": 1, "bl": 1})
 tick(2)
 fresh = take()

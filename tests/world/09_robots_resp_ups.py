@@ -1,9 +1,9 @@
 # Bridge test slice 09_robots_resp_ups.py (lines 13466-15499 of original test_bridge.py)
 # --- simulated worker robots (rb, /f3d-perf robot_sim) ---------------------------------------------
-F.take_sent()  # drain anything pending from on_config test
+drain()  # drain anything pending from on_config test
 send({"t": "bye"}, port=PORT_B)
 tick(1)
-F.take_sent()
+drain()
 rb_ox, rb_oy = 220, 220
 rb_chest_a = spawn("wooden-chest", rb_ox + 5.5, rb_oy + 0.5, force="player")
 rb_chest_b = spawn("wooden-chest", rb_ox + 20.5, rb_oy + 0.5, force="player")
@@ -989,7 +989,7 @@ take()
 def take_raw():
     g.package.loaded["scripts.transport"].end_tick()
     out_raw = []
-    for item in F.take_sent().values():
+    for item in drain():
         data = sent_data(item)
         out_raw.extend(protocol.split_datagram(data))
     return out_raw

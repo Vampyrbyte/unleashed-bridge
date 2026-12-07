@@ -391,7 +391,20 @@ end
 -- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does.
 local function build_ghost(c, proto, position, direction, mirror, super)
   local surface = puppet.surface(c)
-  if ghost_at(surface, proto, position) or same_entity(surface, proto, position) then
+  if same_entity(surface, proto, position) then
+    return
+  end
+  -- A ghost of it already here is turned to the new way (a mid-drag turn of a ghost head belt), else
+  -- left as it is. Undergrounds keep their entrance and exit, so they are not turned. Whether the
+  -- ghost turns is read back, not asked of its prototype: a ghost that can't turn keeps its direction.
+  local ghost = ghost_at(surface, proto, position)
+  if ghost then
+    if ghost.direction ~= direction and proto.type ~= "underground-belt" then
+      pcall(function() ghost.direction = direction end)
+      if ghost.direction == direction then
+        tracker.rotated(ghost)
+      end
+    end
     return
   end
   if not map.check_charted(c, position) then
@@ -470,8 +483,13 @@ function M.build(cmd)
 
   -- With a player to act as, build from their cursor, so Factorio raises on_built_entity for other
   -- mods and applies its own rules (fast-replace, ghosts, undergrounds); see as_player.lua.
+  -- build_from_cursor made an entrance here (seen live, 2.1.25), so an exit goes the script way. That
+  -- way raises script_raised_built (raise_built) but not the player's events (on_pre_build,
+  -- on_built_entity), makes no undo entry for the player and no build sound. Those are the price of
+  -- getting the exit's type right, as the cursor can only make the entrance.
+  local exit = proto.type == "underground-belt" and underground_type(surface, proto, position, direction) == "output"
   local same_first = same_entity(surface, proto, position)
-  if not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
+  if not exit and not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
     local built = as_player.build(c, item_name, quality, position, direction, cmd.m == 1, surface, held)
     if built ~= nil then
       if not built then
@@ -515,7 +533,7 @@ function M.build(cmd)
     spec.mirror = true
   end
   if proto.type == "underground-belt" then
-    spec.type = underground_type(surface, proto, position, direction)
+    spec.type = exit and "output" or "input"
   end
   if quality ~= "normal" then
     spec.quality = quality
