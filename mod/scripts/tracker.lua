@@ -64,9 +64,10 @@ local function refresh_neighbour_belts(entity)
 end
 
 -- Pipes next to an entity with fluid boxes connect to it (or stop connecting when it goes), so
--- their records change. Removals are looked at next tick, once the entity is gone.
+-- their records change; so do the other fluid entities beside it (their fk / fo, FL1). Removals are
+-- looked at next tick, once the entity is gone.
 local function refresh_pipes_near(surface, box)
-  local types = registry.pipe_types()
+  local types = registry.fluid_types()
   if #types == 0 then
     return
   end
