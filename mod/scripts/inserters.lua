@@ -74,10 +74,10 @@ local PLACE_NEAR = 0.6
 -- (collect) A hand that has moved this far (tiles, either axis) from where it picked has left its pickup.
 -- A hand taking from a belt creeps after the items between picks, so a few eighths of a tile is no move.
 local MOVED = 64 / 256
--- (collect) A hand taking from a belt picks at its pickup position and chases items along the belt, across the
--- pickup->drop line; it has left once it is more than this far (tiles) from its pickup position towards its
--- drop. Used when the pickup position is known and the client gets set-offs.
-local TOWARDS_DROP = 64 / 256
+-- (collect) A hand taking from a belt picks anywhere in its pickup tile, up to the tile's edge on the drop side
+-- (measured live: at most 0.54 from the centre), and chases items along the belt. It has left once it is past
+-- that edge by more than this (tiles). Used when the pickup position is known and the client gets set-offs.
+local PAST_EDGE = 32 / 256
 
 -- Status codes the client gets (a `defines.entity_status` name -> code; others are OTHER).
 local CODE_WORKING, CODE_SOURCE, CODE_SPACE, CODE_MORE, CODE_LOW, CODE_NO_POWER, CODE_FROZEN, CODE_DISABLED, CODE_WAIT, CODE_OTHER =
@@ -632,14 +632,16 @@ local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px,
       end
       local left
       if st.ppx then
-        -- (How far it has moved from its pickup towards its drop, in tiles: left past TOWARDS_DROP.)
+        -- (How far the hand is from its pickup tile's centre towards its drop, in tiles. The tile's edge on
+        -- the drop side is 0.5 from the centre; the hand has left once it is past that edge by PAST_EDGE.)
+        local cx, cy = math.floor(st.ppx) + 0.5, math.floor(st.ppy) + 0.5
         local ux, uy = st.dpx - st.ppx, st.dpy - st.ppy
         local len = math.sqrt(ux * ux + uy * uy)
         local along = 0
         if len > 0 then
-          along = ((px - st.ppx) * ux + (py - st.ppy) * uy) / len
+          along = ((px - cx) * ux + (py - cy) * uy) / len
         end
-        left = along > TOWARDS_DROP
+        left = along > 0.5 + PAST_EDGE
       else
         left = math.abs(px - (st.hx or st.x)) > MOVED or math.abs(py - (st.hy or st.y)) > MOVED
       end
