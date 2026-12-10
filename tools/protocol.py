@@ -716,6 +716,9 @@ def entity_record_problems(rec, where):
         out.append(f"{where}: extra.el (a rail signal on elevated rails) is 1: {rec!r}")
     elif len(rec) == 6 and any(k in rec[5] and not _flat_offsets(rec[5][k]) for k in ("fk", "fo")):
         out.append(f"{where}: extra.fk and extra.fo (joined and open pipe ends) are flat [x, y, ...] integer lists: {rec!r}")
+    # Any flippable entity may carry mr beside the keys above, so it is checked on its own.
+    if len(rec) == 6 and isinstance(rec[5], dict) and "mr" in rec[5] and rec[5]["mr"] != 1:
+        out.append(f"{where}: extra.mr (flipped, mirroring) is 1 when present: {rec!r}")
     return out
 
 

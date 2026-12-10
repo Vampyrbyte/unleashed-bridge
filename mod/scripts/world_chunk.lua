@@ -288,6 +288,11 @@ local function all_extras(entity, has_unit)
   return out
 end
 
+-- Read by pcall in extra: a plain function, so no closure is made per record.
+local function get_mirroring(entity)
+  return entity.mirroring
+end
+
 -- What a record carries beyond its id, place and direction; painted things add their colour.
 local function extra(entity, t)
   local x = extra_of_type(entity, t)
@@ -301,6 +306,12 @@ local function extra(entity, t)
       x = x or {}
       x.col = entity_ui.color_out(c)
     end
+  end
+  -- Flipped (H / V, `mirroring`): the client mirrors the picture of its fluid connections (FL3).
+  local okm, mirrored = pcall(get_mirroring, entity)
+  if okm and mirrored == true then
+    x = x or {}
+    x.mr = 1
   end
   return x
 end

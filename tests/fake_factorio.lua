@@ -3266,7 +3266,8 @@ local function make_entity(surface, params)
     F.by_unit[data.unit_number] = e
   end
   F.inventories[e] = invs
-  data.mirroring = false
+  -- Built flipped when the spec says `mirror` (create_entity{mirror}, spawn{mirror}).
+  data.mirroring = params.mirror == true
   -- Copies what the fake knows of settings: an assembler's recipe (the old ingredients come back).
   data.copy_settings = function(source, by_player)
     assert(source and source.valid, "copy_settings: a valid entity")
