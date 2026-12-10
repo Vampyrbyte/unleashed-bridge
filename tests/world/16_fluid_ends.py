@@ -52,24 +52,14 @@ def ptg_extra(ptg_entity):
 
 # A lone pipe to ground facing north: its open normal end is the north neighbour, besides pc.
 ptg = spawn("pipe-to-ground", 50.5, 30.5, force="player", direction=0)
+# The fake builds a pipe to ground's connections itself (M2): its normal end faces its direction.
 px, py = ptg.position.x, ptg.position.y
-F.fluid_conns[ptg] = lua.table_from({
-    1: {"conns": [{"connection_type": "normal", "flow_direction": "input-output",
-                   "position": {"x": px, "y": py}, "target_position": {"x": px, "y": py - 1}},
-                  {"connection_type": "underground", "flow_direction": "input-output",
-                   "position": {"x": px, "y": py}, "target_position": {"x": px, "y": py}}]},
-}, recursive=True)
 extra_a = ptg_extra(ptg)
 check("pc" in extra_a and extra_a.get("fo") == [0, fixed(-1)] and "fk" not in extra_a,
       f"PC1: a lone pipe to ground has pc and fo at its north neighbour: {extra_a}")
 
 # With a pipe on its north neighbour the end is joined: fk there, no fo.
 north_pipe = spawn("pipe", px, py - 1, force="player")
-F.fluid_conns[ptg] = lua.table_from({
-    1: {"conns": [{"connection_type": "normal", "flow_direction": "input-output",
-                   "position": {"x": px, "y": py}, "target_position": {"x": px, "y": py - 1},
-                   "target": north_pipe}]},
-}, recursive=True)
 extra_b = ptg_extra(ptg)
 check("pc" in extra_b and extra_b.get("fk") == [0, fixed(-1)] and "fo" not in extra_b,
       f"PC1: a pipe to ground joined to a pipe has fk there and no fo: {extra_b}")

@@ -2500,7 +2500,7 @@ local function make_entity(surface, params)
     end
   end
   -- (L10) A crafting machine's storages' filters and connections, from the harness (F.fluid_conns).
-  if proto.type == "assembling-machine" or proto.type == "furnace" or proto.type == "pipe-to-ground" then
+  if proto.type == "assembling-machine" or proto.type == "furnace" then
     data.get_fluid_filter = function(i)
       local c = (F.fluid_conns[data.self] or {})[i]
       return c and c.filter and strict("LuaFluidPrototype", { name = c.filter }) or nil
