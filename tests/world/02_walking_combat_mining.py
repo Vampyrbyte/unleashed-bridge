@@ -1323,6 +1323,19 @@ check(ghost_row() == [] and ug_shape() == [(3.5, "input"), (7.5, "output")],
 check(any(m.get("t") == "del" and m.get("u") == belt_unit for m in msgs), "GR1: the ghost's removal is sent")
 clear_row()
 
+# A refused build keeps the ghost under it: a chest on the tile, a ghost belt there, a ghost underground refused.
+send({"t": "build", "item": "transport-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+take()
+refuser = spawn("wooden-chest", 5.5, 7.5)
+send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+msgs = take()
+check([g.ghost_name for g in ghost_row()] == ["transport-belt"] and not any(m.get("t") == "del" for m in msgs),
+      f"GR1: a refused build keeps the ghost under it: {[g.ghost_name for g in ghost_row()]}")
+refuser.destroy()
+clear_row()
+
 # The undergrounds left over go, so later slices start with none (M2 counts them).
 puppet.get_main_inventory().remove(lua.table_from({"name": "underground-belt", "count": 999}))
 
