@@ -37,9 +37,39 @@ rec_u = to_py(g.package.loaded["scripts.world"].record(asm_u))
 check(not (isinstance(rec_u, list) and len(rec_u) > 5 and ("fk" in rec_u[5] or "fo" in rec_u[5])),
       f"FL1: a machine with only underground connections has no fk or fo: {rec_u}")
 
-# A pipe to ground is a pipe: its record carries pc at most, never fk or fo.
-ptg = spawn("pipe-to-ground", 50.5, 30.5, force="player", direction=4)
-rec_p = to_py(g.package.loaded["scripts.world"].record(ptg))
-extra_p = rec_p[5] if isinstance(rec_p, list) and len(rec_p) > 5 else {}
-check("fk" not in extra_p and "fo" not in extra_p,
-      f"FL1: a pipe to ground's record has no fk or fo (pipes keep pc only): {rec_p}")
+# A plain pipe keeps pc only, never fk or fo.
+pipe_plain = spawn("pipe", 60.5, 30.5, force="player")
+rec_pp = to_py(g.package.loaded["scripts.world"].record(pipe_plain))
+extra_pp = rec_pp[5] if isinstance(rec_pp, list) and len(rec_pp) > 5 else {}
+check("fk" not in extra_pp and "fo" not in extra_pp,
+      f"PC1: a plain pipe's record has no fk or fo (pc only): {rec_pp}")
+
+
+def ptg_extra(ptg_entity):
+    rec = to_py(g.package.loaded["scripts.world"].record(ptg_entity))
+    return rec[5] if isinstance(rec, list) and len(rec) > 5 else {}
+
+
+# A lone pipe to ground facing north: its open normal end is the north neighbour, besides pc.
+ptg = spawn("pipe-to-ground", 50.5, 30.5, force="player", direction=0)
+px, py = ptg.position.x, ptg.position.y
+F.fluid_conns[ptg] = lua.table_from({
+    1: {"conns": [{"connection_type": "normal", "flow_direction": "input-output",
+                   "position": {"x": px, "y": py}, "target_position": {"x": px, "y": py - 1}},
+                  {"connection_type": "underground", "flow_direction": "input-output",
+                   "position": {"x": px, "y": py}, "target_position": {"x": px, "y": py}}]},
+}, recursive=True)
+extra_a = ptg_extra(ptg)
+check("pc" in extra_a and extra_a.get("fo") == [0, fixed(-1)] and "fk" not in extra_a,
+      f"PC1: a lone pipe to ground has pc and fo at its north neighbour: {extra_a}")
+
+# With a pipe on its north neighbour the end is joined: fk there, no fo.
+north_pipe = spawn("pipe", px, py - 1, force="player")
+F.fluid_conns[ptg] = lua.table_from({
+    1: {"conns": [{"connection_type": "normal", "flow_direction": "input-output",
+                   "position": {"x": px, "y": py}, "target_position": {"x": px, "y": py - 1},
+                   "target": north_pipe}]},
+}, recursive=True)
+extra_b = ptg_extra(ptg)
+check("pc" in extra_b and extra_b.get("fk") == [0, fixed(-1)] and "fo" not in extra_b,
+      f"PC1: a pipe to ground joined to a pipe has fk there and no fo: {extra_b}")
