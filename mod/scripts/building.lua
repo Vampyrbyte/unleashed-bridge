@@ -179,6 +179,29 @@ local function give(c, stack)
   end
 end
 
+-- UM1: a drag moves its exit past a gap, so the old exit (`old`, the position the client sends as rx, ry) goes before the
+-- new one is built. A real underground belt of the same name there is mined by the character, its item back in the
+-- inventory; a ghost of it is destroyed. Nothing else is touched, nor the spot the build is for (`at`).
+local function remove_old_exit(c, proto, old, at)
+  if proto.type ~= "underground-belt" or (old.x == at.x and old.y == at.y) then
+    return
+  end
+  local surface = puppet.surface(c)
+  local real = same_entity(surface, proto, old)
+  if real then
+    puppet.mine_for_build(c, { real })
+    return
+  end
+  local ghost = ghost_at(surface, proto, old)
+  if ghost then
+    local removal = tracker.removal_message(ghost)
+    ghost.destroy()
+    if removal then
+      transport.send_reliable_priority(removal, math.floor(old.x / 32), math.floor(old.y / 32))
+    end
+  end
+end
+
 ---------------------------------------------------------------------------------------------
 
 -- M2 (the owner: placing undergrounds over belts should remove the belts between them). Factorio's own rule, its
@@ -389,7 +412,7 @@ end
 -- A ghost of the entity for robots to build (Shift+click, or a pipette with none in the
 -- inventory), like a player's; no reach limit and no item needed. Super-forced (Ctrl+Shift+click)
 -- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does.
-local function build_ghost(c, proto, position, direction, mirror, super)
+local function build_ghost(c, proto, position, direction, mirror, super, old)
   local surface = puppet.surface(c)
   if same_entity(surface, proto, position) then
     return
@@ -409,6 +432,9 @@ local function build_ghost(c, proto, position, direction, mirror, super)
   end
   if not map.check_charted(c, position) then
     return
+  end
+  if old then
+    remove_old_exit(c, proto, old, position)
   end
   local spec = { name = "entity-ghost", inner_name = proto.name, position = position, direction = direction,
     force = c.force, raise_built = true }
@@ -437,7 +463,8 @@ end
 
 -- {item, x, y (fixed cursor position), d, q? (quality), ghost? (1: a ghost), sf? (1: super-forced
 -- ghost), m? (1: flipped), hs? (the main inventory slot the client's hand holds it from: that stack
--- pays, L7)}: places one of the item's entity.
+-- pays, L7), rx?, ry? (1/256 tiles: the old exit a drag moves, UM1, removed before the build)}: places
+-- one of the item's entity.
 function M.build(cmd)
   local c = puppet.get()
   if not c then
@@ -449,6 +476,18 @@ function M.build(cmd)
   if not proto then
     return puppet.message("Can't build " .. item_name)
   end
+  -- UM1: the old exit goes first, before the item is looked for, so a move with no spare underground still
+  -- builds (the old exit's comes back). Only when the new one is in reach, as the build itself is.
+  local rx, ry = tonumber(cmd.rx), tonumber(cmd.ry)
+  local old = rx and ry and { x = rx / 256, y = ry / 256 } or nil
+  local fx, fy = tonumber(cmd.x), tonumber(cmd.y)
+  if old and fx and fy and cmd.ghost ~= 1 and proto.type == "underground-belt" then
+    local grid = grid_size(proto)
+    local at = { x = snap(fx / 256, proto.tile_width, grid), y = snap(fy / 256, proto.tile_height, grid) }
+    if distance(c.position, at) <= c.build_distance + REACH_SLACK then
+      remove_old_exit(c, proto, old, at)
+    end
+  end
   local inventory = c.get_main_inventory()
   local quality = inventory and pick_quality(inventory, item_name,
     (cmd.q and tostring(cmd.q)) or puppet.held_quality(inventory, cmd.hs, item_name) or nil)
@@ -456,7 +495,6 @@ function M.build(cmd)
   if not quality and cmd.ghost ~= 1 then
     return puppet.message("You have no " .. item_name)
   end
-  local fx, fy = tonumber(cmd.x), tonumber(cmd.y)
   if not fx or not fy then
     return
   end
@@ -475,7 +513,7 @@ function M.build(cmd)
     end
   end
   if cmd.ghost == 1 then
-    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1)
+    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old)
   end
   if distance(c.position, position) > c.build_distance + REACH_SLACK then
     return puppet.message("Out of reach")
