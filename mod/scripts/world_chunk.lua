@@ -196,7 +196,21 @@ end
 local function extra_of_type(entity, t)
   if registry.is_pipe(t) then
     local ok, mask = pcall(pipe_mask, entity)
-    return ok and { pc = mask } or nil
+    if not ok then
+      return nil
+    end
+    local x = { pc = mask }
+    -- A pipe to ground also says which ordinary connections are joined (fk) and open (fo): the client
+    -- draws its pipe cover on an open end. Plain pipes draw their ends with their own pictures.
+    if t == "pipe-to-ground" then
+      local oke, ends = pcall(fluid_ends, entity)
+      if oke and ends then
+        for k, v in pairs(ends) do
+          x[k] = v
+        end
+      end
+    end
+    return x
   end
   local x = own_extra(entity, t)
   -- Machines and other non-pipe fluid entities say which connections are joined (fk) and open (fo), so

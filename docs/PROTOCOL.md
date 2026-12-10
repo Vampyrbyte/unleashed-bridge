@@ -453,9 +453,10 @@ underground belt also has `"u"`); `"tg"`: on a tile ghost, the tile id it stands
 deconstruction; `"up"`: marked for upgrade, the target's prototype id. `"pc"`: on pipes,
 infinity pipes and pipes-to-ground, the sides they connect on as a bitmask (1 north, 2 east,
 4 south, 8 west; ordinary connections to something, not a pipe-to-ground's underground side).
-`"fk"` and `"fo"`: on other fluid entities (machines, pumps, boilers, tanks and the like), the offsets of
+`"fk"` and `"fo"`: on other fluid entities (machines, pumps, boilers, tanks and the like) and on pipes-to-ground
+(besides `pc`), the offsets of
 their joined (`fk`) and open (`fo`) ordinary pipe connections, each a flat list `[x1, y1, x2, y2, ...]` of
-integers in 1/256 tiles from the entity's position. Either is omitted when empty, and neither is sent for pipes.
+integers in 1/256 tiles from the entity's position. Either is omitted when empty, and neither is sent for plain pipes.
 A fluid entity built, changed or removed beside a fluid entity re-sends the neighbours (`upd`), so their `fk` and
 `fo` follow it.
 `"mr": 1`: on an entity flipped (H / V, `LuaEntity.mirroring`), real or ghost; omitted otherwise. The client mirrors
