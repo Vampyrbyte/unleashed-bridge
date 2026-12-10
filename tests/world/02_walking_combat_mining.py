@@ -1192,6 +1192,113 @@ send({"t": "mine", "u": turn_ghost.unit_number or 0, "p": eid["entity-ghost"], "
 tick(1)
 take()
 
+# UM1: a build with rx, ry (the old exit a drag moves) takes that exit back into the character first, so the build
+# at x 7 is the exit of the entrance at x 3 and nothing is left at x 5. Its item comes back, so the count is what
+# it was after the pair was placed.
+def ug_row():
+    return sorted((e for e in F.surface.entities.values() if e.name == "underground-belt" and e.position.y == 7.5),
+                  key=lambda e: e.position.x)
+
+
+def ug_shape():
+    return [(e.position.x, e.belt_to_ground_type) for e in ug_row()]
+
+
+def ghost_row():
+    return [g for g in F.surface.entities.values() if g.name == "entity-ghost" and g.position.y == 7.5]
+
+
+def clear_row():
+    for e in ug_row() + ghost_row() + [c for c in F.surface.entities.values() if c.name == "wooden-chest" and c.position.y == 7.5]:
+        e.destroy()
+    take()
+
+
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 3}))
+start = puppet.get_main_inventory().get_item_count("underground-belt")
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+tick(2)
+take()
+placed = puppet.get_main_inventory().get_item_count("underground-belt")
+check(ug_shape() == [(3.5, "input"), (5.5, "output")] and placed == start - 2, f"UM1: the pair is placed: {ug_shape()}")
+old_unit = ug_row()[1].unit_number
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+msgs = take()
+check(ug_shape() == [(3.5, "input"), (7.5, "output")] and puppet.get_main_inventory().get_item_count("underground-belt") == placed,
+      f"UM1: rx, ry take the exit there back and the build is the exit: {ug_shape()}, items {placed} -> "
+      f"{puppet.get_main_inventory().get_item_count('underground-belt')}")
+check(any(m.get("t") == "del" and m.get("u") == old_unit for m in msgs),
+      "UM1: the mined exit is sent as removed")
+clear_row()
+
+# A chest at (rx, ry) is left alone, and an rx, ry with nothing there builds as usual.
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+chest = spawn("wooden-chest", 5.5, 7.5)
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(chest.valid and ug_shape() == [(3.5, "input")], f"UM1: a chest at rx, ry is left: {ug_shape()}")
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 9 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(chest.valid and ug_shape() == [(3.5, "input"), (7.5, "output")],
+      f"UM1: rx, ry with nothing there build as usual: {ug_shape()}")
+clear_row()
+
+# A ghost of the underground at (rx, ry) is destroyed by a real build; a ghost build takes a real exit there.
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+take()
+check(len(ghost_row()) == 1 and ug_shape() == [(3.5, "input")], f"UM1: a ghost exit is placed: {ug_shape()}")
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ghost_row() == [] and ug_shape() == [(3.5, "input"), (7.5, "output")],
+      f"UM1: a real build over rx, ry destroys the ghost there: ghosts {len(ghost_row())}, {ug_shape()}")
+send({"t": "build", "item": "underground-belt", "x": 9 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1,
+      "rx": 7 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape() == [(3.5, "input")] and [g.position.x for g in ghost_row()] == [9.5],
+      f"UM1: a ghost build takes the real exit at rx, ry: {ug_shape()}, ghosts {[g.position.x for g in ghost_row()]}")
+clear_row()
+# A build refused at its own tile (a chest there) leaves the old exit standing; an entrance at rx, ry is never taken.
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 3}))
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+tick(2)
+take()
+blocker = spawn("wooden-chest", 7.5, 7.5)
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape() == [(3.5, "input"), (5.5, "output")], f"UM1: a refused build leaves the old exit: {ug_shape()}")
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape() == [(3.5, "input"), (5.5, "output")] and ghost_row() == [],
+      f"UM1: a refused ghost build leaves the old exit too: {ug_shape()}, ghosts {len(ghost_row())}")
+blocker.destroy()
+send({"t": "build", "item": "underground-belt", "x": 8 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 3 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape()[0] == (3.5, "input"), f"UM1: an entrance at rx, ry is not taken: {ug_shape()}")
+clear_row()
+
+# The undergrounds left over go, so later slices start with none (M2 counts them).
+puppet.get_main_inventory().remove(lua.table_from({"name": "underground-belt", "count": 999}))
+
 # --- crafting ---------------------------------------------------------------------------------
 send({"t": "craft", "recipe": "iron-gear-wheel", "n": 2})
 send({"t": "craft", "recipe": "laser-turret", "n": 1})
