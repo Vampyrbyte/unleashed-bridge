@@ -1270,6 +1270,32 @@ take()
 check(ug_shape() == [(3.5, "input")] and [g.position.x for g in ghost_row()] == [9.5],
       f"UM1: a ghost build takes the real exit at rx, ry: {ug_shape()}, ghosts {[g.position.x for g in ghost_row()]}")
 clear_row()
+# A build refused at its own tile (a chest there) leaves the old exit standing; an entrance at rx, ry is never taken.
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 3}))
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+tick(2)
+take()
+blocker = spawn("wooden-chest", 7.5, 7.5)
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape() == [(3.5, "input"), (5.5, "output")], f"UM1: a refused build leaves the old exit: {ug_shape()}")
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1,
+      "rx": 5 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape() == [(3.5, "input"), (5.5, "output")] and ghost_row() == [],
+      f"UM1: a refused ghost build leaves the old exit too: {ug_shape()}, ghosts {len(ghost_row())}")
+blocker.destroy()
+send({"t": "build", "item": "underground-belt", "x": 8 * 256 + 128, "y": 7 * 256 + 128, "d": 4,
+      "rx": 3 * 256 + 128, "ry": 7 * 256 + 128})
+tick(2)
+take()
+check(ug_shape()[0] == (3.5, "input"), f"UM1: an entrance at rx, ry is not taken: {ug_shape()}")
+clear_row()
+
 # The undergrounds left over go, so later slices start with none (M2 counts them).
 puppet.get_main_inventory().remove(lua.table_from({"name": "underground-belt", "count": 999}))
 

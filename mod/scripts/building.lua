@@ -181,7 +181,8 @@ end
 
 -- UM1: a drag moves its exit past a gap, so the old exit (`old`, the position the client sends as rx, ry) goes before the
 -- new one is built. A real underground belt of the same name there is mined by the character, its item back in the
--- inventory; a ghost of it is destroyed. Nothing else is touched, nor the spot the build is for (`at`).
+-- inventory; a ghost of it is destroyed. Only an exit: an entrance there, anything else, and the spot the build is
+-- for (`at`) are left alone. Callers remove it only once the new build can go ahead, so a refused build loses nothing.
 local function remove_old_exit(c, proto, old, at)
   if proto.type ~= "underground-belt" or (old.x == at.x and old.y == at.y) then
     return
@@ -189,11 +190,14 @@ local function remove_old_exit(c, proto, old, at)
   local surface = puppet.surface(c)
   local real = same_entity(surface, proto, old)
   if real then
-    puppet.mine_for_build(c, { real })
+    if real.belt_to_ground_type == "output" then
+      puppet.mine_for_build(c, { real })
+    end
     return
   end
   local ghost = ghost_at(surface, proto, old)
-  if ghost then
+  local ok, kind = pcall(function() return ghost and ghost.belt_to_ground_type end)
+  if ghost and ok and kind == "output" then
     local removal = tracker.removal_message(ghost)
     ghost.destroy()
     if removal then
@@ -414,7 +418,12 @@ end
 -- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does.
 local function build_ghost(c, proto, position, direction, mirror, super, old)
   local surface = puppet.surface(c)
+  -- UM1: when the new exit's tile already holds the underground (or its ghost), that one is the exit: the old one
+  -- still goes, so the pair isn't left with two.
   if same_entity(surface, proto, position) then
+    if old then
+      remove_old_exit(c, proto, old, position)
+    end
     return
   end
   -- A ghost of it already here is turned to the new way (a mid-drag turn of a ghost head belt), else
@@ -422,6 +431,9 @@ local function build_ghost(c, proto, position, direction, mirror, super, old)
   -- ghost turns is read back, not asked of its prototype: a ghost that can't turn keeps its direction.
   local ghost = ghost_at(surface, proto, position)
   if ghost then
+    if old then
+      remove_old_exit(c, proto, old, position)
+    end
     if ghost.direction ~= direction and proto.type ~= "underground-belt" then
       pcall(function() ghost.direction = direction end)
       if ghost.direction == direction then
@@ -433,7 +445,8 @@ local function build_ghost(c, proto, position, direction, mirror, super, old)
   if not map.check_charted(c, position) then
     return
   end
-  if old then
+  local placeable = can_place(surface, proto, position, direction, c.force, defines.build_check_type.manual)
+  if old and (placeable or super) then
     remove_old_exit(c, proto, old, position)
   end
   local spec = { name = "entity-ghost", inner_name = proto.name, position = position, direction = direction,
@@ -455,8 +468,7 @@ local function build_ghost(c, proto, position, direction, mirror, super, old)
       return
     end
   end
-  if not can_place(surface, proto, position, direction, c.force, defines.build_check_type.manual)
-      or not surface.create_entity(spec) then
+  if not placeable or not surface.create_entity(spec) then
     puppet.message(refusal(surface, proto, position, c.force))
   end
 end
@@ -477,14 +489,19 @@ function M.build(cmd)
     return puppet.message("Can't build " .. item_name)
   end
   -- UM1: the old exit goes first, before the item is looked for, so a move with no spare underground still
-  -- builds (the old exit's comes back). Only when the new one is in reach, as the build itself is.
+  -- builds (the old exit's comes back). Only when the new one is in reach and can be placed there (or fills a
+  -- ghost of it), so a refused build leaves the old exit standing.
   local rx, ry = tonumber(cmd.rx), tonumber(cmd.ry)
   local old = rx and ry and { x = rx / 256, y = ry / 256 } or nil
   local fx, fy = tonumber(cmd.x), tonumber(cmd.y)
   if old and fx and fy and cmd.ghost ~= 1 and proto.type == "underground-belt" then
     local grid = grid_size(proto)
     local at = { x = snap(fx / 256, proto.tile_width, grid), y = snap(fy / 256, proto.tile_height, grid) }
-    if distance(c.position, at) <= c.build_distance + REACH_SLACK then
+    local surface = puppet.surface(c)
+    local direction = math.floor(tonumber(cmd.d) or 0) % 16
+    if distance(c.position, at) <= c.build_distance + REACH_SLACK
+        and (ghost_at(surface, proto, at)
+          or can_place(surface, proto, at, direction, c.force, defines.build_check_type.manual)) then
       remove_old_exit(c, proto, old, at)
     end
   end
