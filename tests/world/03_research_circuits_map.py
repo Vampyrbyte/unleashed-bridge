@@ -1525,6 +1525,9 @@ def expand_lod_cells(msg):
     return n, tiles, ents
 
 for res_v in (32, 16, 8, 4, 2):
+    # The character charts the ground round it every 120 ticks, so which tick this slice starts on decides whether
+    # chunk (-3, -3) was explored again since step 3 cleared it: clear it again.
+    lua.execute("local e = storage.f3d.explored; if e and e[1] and e[1][-3] then e[1][-3][-3] = nil end")
     send({"t": "lod_sub", "si": 1, "res": res_v, "act": "want", "c": [[0, 0], [-3, -3], [9, 9]]})
     got_lods = {}
     for _ in range(30):

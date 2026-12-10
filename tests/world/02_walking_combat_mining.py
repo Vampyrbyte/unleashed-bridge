@@ -1296,6 +1296,33 @@ take()
 check(ug_shape()[0] == (3.5, "input"), f"UM1: an entrance at rx, ry is not taken: {ug_shape()}")
 clear_row()
 
+# GR1: a build over a different ghost replaces it. A ghost underground over a ghost belt leaves one ghost.
+send({"t": "build", "item": "transport-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+take()
+check(len(ghost_row()) == 1 and ghost_row()[0].ghost_name == "transport-belt", "GR1: a ghost belt is placed")
+send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+take()
+check([g.ghost_name for g in ghost_row()] == ["underground-belt"],
+      f"GR1: a ghost underground replaces the ghost belt: {[g.ghost_name for g in ghost_row()]}")
+clear_row()
+# A real exit built by the script path over a ghost belt destroys it and says so.
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+send({"t": "build", "item": "transport-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+tick(2)
+take()
+belt_ghost = ghost_row()[0]
+belt_unit = belt_ghost.unit_number
+send({"t": "build", "item": "underground-belt", "x": 7 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+tick(2)
+msgs = take()
+check(ghost_row() == [] and ug_shape() == [(3.5, "input"), (7.5, "output")],
+      f"GR1: a real exit replaces the ghost belt: ghosts {len(ghost_row())}, {ug_shape()}")
+check(any(m.get("t") == "del" and m.get("u") == belt_unit for m in msgs), "GR1: the ghost's removal is sent")
+clear_row()
+
 # The undergrounds left over go, so later slices start with none (M2 counts them).
 puppet.get_main_inventory().remove(lua.table_from({"name": "underground-belt", "count": 999}))
 
