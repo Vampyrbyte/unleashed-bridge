@@ -38,3 +38,10 @@ tick(2)
 upd = [m["e"] for m in of_type(take(), "upd") if m["e"][0] == asm_u.unit_number]
 check(asm_u.mirroring is False and upd and "mr" not in (upd[-1][5] if len(upd[-1]) > 5 else {}),
       f"FL3: flipping back sends an upd with no mr: {upd}")
+
+# A ghost built mirrored (the bridge's build command with ghost and m) is sent with mr = 1 as well.
+F.charted["1,1"] = True  # a ghost needs a charted area (map.check_charted)
+send({"t": "build", "item": "assembling-machine-1", "x": fixed(50.5), "y": fixed(50.5), "d": 0, "ghost": 1, "m": 1})
+tick(3)
+ghosts = [m["e"] for m in of_type(take(), "add") if len(m["e"]) > 5 and m["e"][5].get("gh") == ASM_ID]
+check(ghosts and ghosts[0][5].get("mr") == 1, f"FL3: a ghost built mirrored is sent with mr = 1: {ghosts}")
