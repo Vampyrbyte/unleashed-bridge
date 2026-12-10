@@ -1524,6 +1524,18 @@ def expand_lod_cells(msg):
     check(len(tiles) == n * n and len(ents) == n * n, f"dh: res {msg['res']} expands to {n*n} cells")
     return n, tiles, ents
 
+# The character charts the ground round it every 120 ticks, which would flag chunk (-3, -3) mid-loop, and an
+# explored set of nil would only be made again. So the set is set aside for a copy whose column -3 swallows writes.
+lua.execute("""
+F_dh_saved_e = storage.f3d.explored
+local sink = setmetatable({}, { __newindex = function() end })
+local seen = setmetatable({}, { __index = function(_, k) if k == -3 then return sink end end,
+  __newindex = function(t, k, v) if k ~= -3 then rawset(t, k, v) end end })
+for cx, col in pairs(F_dh_saved_e and F_dh_saved_e[1] or {}) do
+  if cx ~= -3 then seen[cx] = col end
+end
+storage.f3d.explored = { [1] = seen }
+""")
 for res_v in (32, 16, 8, 4, 2):
     send({"t": "lod_sub", "si": 1, "res": res_v, "act": "want", "c": [[0, 0], [-3, -3], [9, 9]]})
     got_lods = {}
@@ -1556,6 +1568,8 @@ for res_v in (32, 16, 8, 4, 2):
             check(lp > 0 and ((lf >> 4) & 3) == 3 and ((lf >> 6) & 3) == 1, f"dh: res=2 fine cell lamp glow=3: {(lp, lf)}")
             check(ap > 0 and ((af >> 6) & 3) == 1 and (af & 15) >= 10, f"dh: res=2 fine cell assembler dense: {(ap, af)}")
             check(bp > 0 and ((bf >> 6) & 3) == 3, f"dh: res=2 fine cell belt cat=3: {(bp, bf)}")
+
+lua.execute("storage.f3d.explored = F_dh_saved_e; F_dh_saved_e = nil")
 
 # Empty charted chunk fast exit (pick an empty chunk in -3..3):
 empty_cx, empty_cy = lua.eval("""function()

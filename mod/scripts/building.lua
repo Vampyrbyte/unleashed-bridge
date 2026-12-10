@@ -206,6 +206,40 @@ local function remove_old_exit(c, proto, old, at)
   end
 end
 
+-- GR1: a new build replaces the ghosts under its footprint (any inner entity), as the game's own build does. The
+-- ghosts are found first (`keep`, a ghost the caller handles itself, is spared) and destroyed, each removal sent like
+-- other removals, only once the build has succeeded, so a refused build loses none.
+local function ghosts_under(surface, proto, position, direction, keep)
+  local w, h = proto.tile_width, proto.tile_height
+  if direction == defines.direction.east or direction == defines.direction.west then
+    w, h = h, w
+  end
+  local hx, hy = math.max(w / 2 - 0.1, 0.1), math.max(h / 2 - 0.1, 0.1)
+  local out = {}
+  for _, g in pairs(surface.find_entities_filtered({
+    area = { { position.x - hx, position.y - hy }, { position.x + hx, position.y + hy } },
+    type = "entity-ghost",
+  })) do
+    if g ~= keep then
+      out[#out + 1] = g
+    end
+  end
+  return out
+end
+
+local function destroy_ghosts(ghosts)
+  for _, g in ipairs(ghosts) do
+    if g.valid then
+      local removal = tracker.removal_message(g)
+      local gp = g.position
+      g.destroy()
+      if removal then
+        transport.send_reliable_priority(removal, math.floor(gp.x / 32), math.floor(gp.y / 32))
+      end
+    end
+  end
+end
+
 ---------------------------------------------------------------------------------------------
 
 -- M2 (the owner: placing undergrounds over belts should remove the belts between them). Factorio's own rule, its
@@ -464,12 +498,17 @@ local function build_ghost(c, proto, position, direction, mirror, super, old)
     end
     surface.deconstruct_area({ area = { { position.x - w / 2 + 0.1, position.y - h / 2 + 0.1 },
       { position.x + w / 2 - 0.1, position.y + h / 2 - 0.1 } }, force = c.force })
+    local under = ghosts_under(surface, proto, position, direction, nil)
     if surface.create_entity(spec) then
+      destroy_ghosts(under)
       return
     end
   end
+  local under = placeable and ghosts_under(surface, proto, position, direction, nil) or {}
   if not placeable or not surface.create_entity(spec) then
     puppet.message(refusal(surface, proto, position, c.force))
+  else
+    destroy_ghosts(under)
   end
 end
 
@@ -616,8 +655,10 @@ function M.build(cmd)
     else
       spec.spill = false
     end
+    local under = ghosts_under(surface, proto, position, direction, ghost_at(surface, proto, position))
     entity = surface.create_entity(spec)
     if entity then
+      destroy_ghosts(under)
       for _, g in ipairs(gone) do
         if not g.old.valid then
           if g.removal then
@@ -639,7 +680,11 @@ function M.build(cmd)
     name = proto.name, position = position, direction = direction, force = c.force,
     build_check_type = defines.build_check_type.manual,
   }) then
+    local under = ghosts_under(surface, proto, position, direction, ghost_at(surface, proto, position))
     entity = surface.create_entity(spec)
+    if entity then
+      destroy_ghosts(under)
+    end
   else
     -- Space Age: the planet's pressure, gravity or magnetic field may be what forbids it.
     return puppet.message(refusal(surface, proto, position, c.force))
