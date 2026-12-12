@@ -420,6 +420,9 @@ take()
 puppet.insert(lua.table_from({"name": "concrete", "count": 5}))
 puppet.insert(lua.table_from({"name": "stone-brick", "count": 1}))
 F.surface.set_tile(4, 3, "stone-path")
+while g.game.tick % 30 != 10:  # (SB2: well clear of inventory.tick's 30-tick report)
+    tick()
+take()
 send({"t": "tile", "item": "concrete", "x": fixed(4.6), "y": fixed(3.6), "n": 2})
 tick(2)
 msgs = take()
@@ -428,6 +431,9 @@ laid = {(flat[i], flat[i + 1]): flat[i + 2] for i in range(0, len(flat), 3)}
 check(laid == {(x, y): tid["concrete"] for x in (4, 5) for y in (3, 4)} and inv.get_item_count("concrete") == 1
       and inv.get_item_count("stone-brick") == 2,
       f"tile: a 2x2 brush on the nearest corner, one concrete each, the stone path under it comes back: {laid}")
+concrete_slots = [sum(v[1] for v in m["l"]["main"] if v != 0 and v[0] == "concrete") for m in of_type(msgs, "slots")]
+check(concrete_slots and concrete_slots[-1] == inv.get_item_count("concrete"),
+      f"SB2: laying tiles sends the slots at once: {concrete_slots}")
 send({"t": "tile", "item": "concrete", "x": fixed(-45.5), "y": fixed(0.5), "n": 1})
 send({"t": "tile", "item": "concrete", "x": fixed(4.5), "y": fixed(3.5), "n": 1})
 tick(2)
@@ -437,6 +443,9 @@ tick(2)
 ghosts = [m["e"] for m in of_type(take(), "add") if m["e"][1] == eid["tile-ghost"]]
 check(len(ghosts) == 9 and all(g[5].get("tg") == tid["concrete"] for g in ghosts) and inv.get_item_count("concrete") == 1,
       f"ghost: tile ghosts for the robots (extra.tg), no items: {ghosts[:1]}")
+while g.game.tick % 30 != 10:  # (SB2: well clear of inventory.tick's 30-tick report)
+    tick()
+take()
 send({"t": "tile_mine", "x": fixed(4.5), "y": fixed(3.5), "n": 1})
 send({"t": "tile_mine", "x": fixed(8.5), "y": fixed(12.5), "n": 3})
 tick(2)
@@ -444,6 +453,9 @@ msgs = take()
 flat = [v for m in of_type(msgs, "tiles") for v in m["l"]]
 check(flat == [4, 3, tid["grass-1"]] and inv.get_item_count("concrete") == 2 and len(of_type(msgs, "del")) == 9,
       f"tile_mine: the tile back into the inventory (LuaControl.mine_tile), tile ghosts removed: {flat}")
+mined_slots = [sum(v[1] for v in m["l"]["main"] if v != 0 and v[0] == "concrete") for m in of_type(msgs, "slots")]
+check(mined_slots and mined_slots[-1] == inv.get_item_count("concrete"),
+      f"SB2: mining tiles sends the slots at once: {mined_slots}")
 for e in list(F.surface.entities.values()):
     if e.type == "tile-ghost":
         e.destroy()
