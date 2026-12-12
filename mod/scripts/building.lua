@@ -603,6 +603,8 @@ function M.build(cmd)
   if not exit and not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
     local built = as_player.build(c, item_name, quality, position, direction, cmd.m == 1, surface, held)
     if built ~= nil then
+      -- SB1: the player's cursor build took the item too.
+      inventory_slots.send_slots_now()
       if not built then
         puppet.message(refusal(surface, proto, position, c.force))
       end
