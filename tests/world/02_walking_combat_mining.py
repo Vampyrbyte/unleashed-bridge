@@ -1112,12 +1112,19 @@ send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
 
 # --- building, rotating ----------------------------------------------------------------------
 puppet.insert(lua.table_from({"name": "transport-belt", "count": 5}))
+while g.game.tick % 30 != 10:  # (SB1: well clear of inventory.tick's 30-tick report)
+    tick()
+take()
 send({"t": "build", "item": "transport-belt", "x": 2 * 256 + 40, "y": 5 * 256 + 200, "d": 4})
 tick(2)
 msgs = take()
 adds = of_type(msgs, "add")
 check(adds and adds[0]["e"][1] == eid["transport-belt"] and adds[0]["e"][2:5] == [2 * 256 + 128, 5 * 256 + 128, 4],
       "built belt is snapped to the tile centre and added")
+belt_slots = [sum(v[1] for v in m["l"]["main"] if v != 0 and v[0] == "transport-belt")
+              for m in of_type(msgs, "slots")]
+check(belt_slots and belt_slots[-1] == puppet.get_main_inventory().get_item_count("transport-belt"),
+      f"SB1: a build sends the slots at once, with the belt taken: {belt_slots}")
 send({"t": "build", "item": "assembling-machine-1", "x": 10 * 256, "y": 10 * 256, "d": 0})
 tick(2)
 msgs = take()

@@ -627,10 +627,17 @@ def belts_at(x, y):
 
 puppet.insert(lua.table_from({"name": "transport-belt", "count": 3}))
 F.player_events = lua.table_from([])
+while g.game.tick % 30 != 10:  # (SB1: well clear of inventory.tick's 30-tick report)
+    tick()
+take()
 send({"t": "build", "item": "transport-belt", "x": fixed(px + 0.5), "y": fixed(py + 0.5), "d": 4})
 tick(2)
-take()
+msgs = take()
 built = belts_at(px + 0.5, py + 0.5)
+belt_slots = [sum(v[1] for v in m["l"]["main"] if v != 0 and v[0] == "transport-belt")
+              for m in of_type(msgs, "slots")]
+check(belt_slots and belt_slots[-1] == puppet.get_main_inventory().get_item_count("transport-belt"),
+      f"SB1: a build through the player's cursor sends the slots at once, with the belt taken: {belt_slots}")
 check("on_built_entity" in list(F.player_events.values()) and len(built) == 1,
       f"as player: a build goes through the player's cursor and raises on_built_entity: {list(F.player_events.values())}")
 check(not player.cursor_stack.valid_for_read and puppet.get_main_inventory().get_item_count("transport-belt") >= 2,

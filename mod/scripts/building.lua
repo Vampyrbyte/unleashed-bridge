@@ -10,6 +10,7 @@ local puppet = require("scripts.puppet")
 local map = require("scripts.map")
 local space = require("scripts.space")
 local perf = require("scripts.perf")
+local inventory_slots = require("scripts.inventory")
 
 local M = {}
 
@@ -602,6 +603,8 @@ function M.build(cmd)
   if not exit and not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
     local built = as_player.build(c, item_name, quality, position, direction, cmd.m == 1, surface, held)
     if built ~= nil then
+      -- SB1: the player's cursor build took the item too.
+      inventory_slots.send_slots_now()
       if not built then
         puppet.message(refusal(surface, proto, position, c.force))
       end
@@ -623,6 +626,8 @@ function M.build(cmd)
         give(c, { name = it.name, count = it.count, quality = it.quality })
       end
       puppet.take_held(inventory, cmd.hs, item_name, 1, quality)
+      -- SB1: the client's hand follows the count at once (it empties when the last one is built).
+      inventory_slots.send_slots_now()
       clear_between(c, revived, false)
       return
     end
@@ -709,6 +714,7 @@ function M.build(cmd)
     return puppet.message("Can't place that there")
   end
   puppet.take_held(inventory, cmd.hs, item_name, 1, quality)
+  inventory_slots.send_slots_now()
   clear_between(c, entity, upgrade)
 end
 
