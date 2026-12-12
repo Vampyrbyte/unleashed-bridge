@@ -10,6 +10,7 @@ local puppet = require("scripts.puppet")
 local world = require("scripts.world")
 local map = require("scripts.map")
 local tracker = require("scripts.tracker")
+local inventory_slots = require("scripts.inventory")
 
 local M = {}
 
@@ -195,6 +196,8 @@ function M.place(cmd)
     for name, count in pairs(refunds) do
       give(c, { name = name, count = count })
     end
+    -- SB2: the client's hand follows the count at once (it empties when the last tile is laid).
+    inventory_slots.send_slots_now()
   elseif not ghost and #ghosts == 0 then
     if have == 0 then
       puppet.message("You have no " .. item_name)
@@ -238,6 +241,8 @@ function M.mine(cmd)
   end
   if #changed > 0 then
     world.tiles_changed(surface, changed)
+    -- SB2: the mined tiles' items show in the client's hand at once.
+    inventory_slots.send_slots_now()
   end
 end
 
