@@ -1301,11 +1301,14 @@ send({"t": "build", "item": "transport-belt", "x": 5 * 256 + 128, "y": 7 * 256 +
 tick(2)
 take()
 check(len(ghost_row()) == 1 and ghost_row()[0].ghost_name == "transport-belt", "GR1: a ghost belt is placed")
+over_belt_unit = ghost_row()[0].unit_number
 send({"t": "build", "item": "underground-belt", "x": 5 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
 tick(2)
-take()
+msgs = take()
 check([g.ghost_name for g in ghost_row()] == ["underground-belt"],
       f"GR1: a ghost underground replaces the ghost belt: {[g.ghost_name for g in ghost_row()]}")
+check(any(m.get("t") == "del" and m.get("u") == over_belt_unit for m in msgs),
+      "GR1: the ghost belt's removal is sent when a ghost underground replaces it")
 clear_row()
 # A real exit built by the script path over a ghost belt destroys it and says so.
 puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))

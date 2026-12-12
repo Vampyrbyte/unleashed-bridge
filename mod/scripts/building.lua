@@ -208,7 +208,9 @@ end
 
 -- GR1: a new build replaces the ghosts under its footprint (any inner entity), as the game's own build does. The
 -- ghosts are found first (`keep`, a ghost the caller handles itself, is spared) and destroyed, each removal sent like
--- other removals, only once the build has succeeded, so a refused build loses none.
+-- other removals. A ghost build clears them just before it is created, since the game won't create a ghost over a
+-- ghost, and only once the game's check has passed. A real build still replaces them only after it has succeeded,
+-- so a refused build loses none.
 local function ghosts_under(surface, proto, position, direction, keep)
   local w, h = proto.tile_width, proto.tile_height
   if direction == defines.direction.east or direction == defines.direction.west then
@@ -504,11 +506,14 @@ local function build_ghost(c, proto, position, direction, mirror, super, old, fo
       return
     end
   end
-  local under = placeable and ghosts_under(surface, proto, position, direction, nil) or {}
-  if not placeable or not surface.create_entity(spec) then
+  if not placeable then
     puppet.message(refusal(surface, proto, position, c.force))
-  else
-    destroy_ghosts(under)
+    return
+  end
+  -- The game's check has passed with these ghosts there, so they go before the ghost is created over them.
+  destroy_ghosts(ghosts_under(surface, proto, position, direction, nil))
+  if not surface.create_entity(spec) then
+    puppet.message(refusal(surface, proto, position, c.force))
   end
 end
 

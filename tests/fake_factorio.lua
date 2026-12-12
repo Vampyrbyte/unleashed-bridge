@@ -4171,6 +4171,27 @@ local function make_surface(index, name, default_tile)
     end
     return out[1] and out or nil
   end
+  -- A ghost's footprint (its inner prototype's tile size, turned for east and west) overlaps an existing ghost's.
+  local function ghost_over_ghost(p)
+    local proto = entity_protos[p.inner_name]
+    local w, h = proto.tile_width, proto.tile_height
+    if p.direction == 4 or p.direction == 12 then
+      w, h = h, w
+    end
+    local x, y = p.position.x or p.position[1], p.position.y or p.position[2]
+    for _, e in ipairs(surface.entities) do
+      if e.type == "entity-ghost" then
+        local ew, eh = e.ghost_prototype.tile_width, e.ghost_prototype.tile_height
+        if e.direction == 4 or e.direction == 12 then
+          ew, eh = eh, ew
+        end
+        if math.abs(e.position.x - x) < (w + ew) / 2 and math.abs(e.position.y - y) < (h + eh) / 2 then
+          return true
+        end
+      end
+    end
+    return false
+  end
   surface.can_fast_replace = function(p)
     assert(p.build_check_type == nil, "can_fast_replace takes no build_check_type")
     return replaceable(p) ~= nil
@@ -4197,6 +4218,9 @@ local function make_surface(index, name, default_tile)
       end
     elseif p.name ~= "entity-ghost" and replaceable(p) then
       -- Without fast_replace the game won't build over an entity it would replace: nil.
+      return nil
+    elseif p.name == "entity-ghost" and ghost_over_ghost(p) then
+      -- 2.1.25 won't create a ghost over another ghost (measured 2026-12-12): the old one must go first.
       return nil
     end
     local e = make_entity(surface, p)
