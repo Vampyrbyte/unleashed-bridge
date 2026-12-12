@@ -10,6 +10,7 @@ local puppet = require("scripts.puppet")
 local map = require("scripts.map")
 local space = require("scripts.space")
 local perf = require("scripts.perf")
+local inventory_slots = require("scripts.inventory")
 
 local M = {}
 
@@ -623,6 +624,8 @@ function M.build(cmd)
         give(c, { name = it.name, count = it.count, quality = it.quality })
       end
       puppet.take_held(inventory, cmd.hs, item_name, 1, quality)
+      -- SB1: the client's hand follows the count at once (it empties when the last one is built).
+      inventory_slots.send_slots_now()
       clear_between(c, revived, false)
       return
     end
@@ -709,6 +712,7 @@ function M.build(cmd)
     return puppet.message("Can't place that there")
   end
   puppet.take_held(inventory, cmd.hs, item_name, 1, quality)
+  inventory_slots.send_slots_now()
   clear_between(c, entity, upgrade)
 end
 
