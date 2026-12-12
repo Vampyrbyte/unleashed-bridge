@@ -573,6 +573,16 @@ function M.build(cmd)
       return puppet.message("Rolling stock goes on rails")
     end
   end
+  -- UB1: a belt drag's ghost underground pair round an obstacle takes back the real belt on the entrance tile, as the
+  -- game leaves none there.
+  if cmd.ghost == 1 and cmd.tb == 1 and proto.type == "underground-belt" then
+    local belts = surface.find_entities_filtered{
+      area = { { position.x - 0.4, position.y - 0.4 }, { position.x + 0.4, position.y + 0.4 } },
+      type = "transport-belt", force = c.force }
+    if #belts > 0 then
+      puppet.mine_for_build(c, belts)
+    end
+  end
   if cmd.ghost == 1 then
     return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex == 1)
   end
