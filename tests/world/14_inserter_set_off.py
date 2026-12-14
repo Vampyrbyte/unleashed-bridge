@@ -64,8 +64,8 @@ def run_plan(plan, ticks):
 # set-off to the drop at 16). B at 31.5: 1 then 2 on ticks 10 and 12, then its hand moves on tick 20: one set-off
 # at 18 (its last check that found the hand still) from the tick-12 position. C at 32.5: 1 and 2 on ticks 10 and
 # 12, then nothing: its collect times out, one set-off at 12 (its last pick) from there. E at 34.5 drops onto a
-# belt: it fills 1-4 as A does, then (its hand at the drop from tick 60, when it gets there) empties 3, 2, 1, 0 on
-# ticks 60-72 (4 apart: a drop is seen by the next check, 2 ticks on): one set-off to the pickup (c 2) at the last drop.
+# belt: it fills 1-4 as A does, then (its hand at the drop from tick 110, when it gets there) empties 3, 2, 1, 0 on
+# ticks 110-122 (4 apart: a drop is seen by the next check, 2 ticks on): one set-off to the pickup (c 2) at the last drop.
 belt_e = spawn("transport-belt", 34.5, 31.5, force="player", direction=4)
 A = hand_inserter(30.5)
 B = hand_inserter(31.5)
@@ -81,12 +81,12 @@ plan = {
     14: lambda: (hold(A, 3), hold(E, 3)),
     16: lambda: (hold(A, 4), hold(E, 4)),
     20: lambda: hold(B, 2, MOVED_TO),
-    60: lambda: hold(E, 3, DROP_POS),
-    64: lambda: hold(E, 2, DROP_POS),
-    68: lambda: hold(E, 1, DROP_POS),
-    72: lambda: hold(E, 0, DROP_POS),
+    110: lambda: hold(E, 3, DROP_POS),
+    114: lambda: hold(E, 2, DROP_POS),
+    118: lambda: hold(E, 1, DROP_POS),
+    122: lambda: hold(E, 0, DROP_POS),
 }
-start = run_plan(plan, 80)
+start = run_plan(plan, 130)
 msgs = take()
 a_picks = sets(msgs, u_a, 1)
 a_offs = sets(msgs, u_a, 7)
@@ -107,7 +107,7 @@ check(len(c_offs) == 1 and c_offs[0][2] - start == 12 and c_offs[0][5] == 1 and 
 check(len(sets(msgs, u_c, 1)) == 2, f"set-off: the picks are sent as before: {sets(msgs, u_c, 1)}")
 e_drops = sets(msgs, u_e, 2)
 e_offs = sets(msgs, u_e, 7)
-check([r[3] for r in e_drops] == [3, 2, 1, 0] and e_drops[-1][2] - start >= 72 and e_drops[0][2] - start >= 60,
+check([r[3] for r in e_drops] == [3, 2, 1, 0] and e_drops[-1][2] - start >= 122 and e_drops[0][2] - start >= 110,
       f"set-off: a hand emptying onto a belt sends a drop each time (remaining 3, 2, 1, 0): {[(r[2] - start, r[3]) for r in e_drops]}")
 check([(r[2] - start, r[5]) for r in e_offs] == [(16, 1), (e_drops[-1][2] - start, 2)],
       f"set-off: exactly one set-off to the pickup (c 2) at the last drop, and the one to the drop at the fill: {e_offs}")
@@ -188,6 +188,12 @@ check(len(k_offs) == 1 and k_offs[0][2] - start == 38 and k_offs[0][3] == 3 and 
       f"set-off: a hand that moves away, then picks at the drop-side edge, sets off at tick 38 with 3 held (its last check still collecting): {k_offs}")
 check(k_offs and k_offs[0][6:8] == [fixed(EDGE[0]), fixed(EDGE[1])],
       f"set-off: K's set-off is at its last pick (EDGE): {k_offs[:1]}")
+# Every leg is probed 2 ticks after it starts, or on the next tick when its set-off was found later: H, J and
+# K each have a probe (kind 4, belt 1) within 4 ticks after their set-off tick.
+for name, unit, off in (("H", u_h, 18), ("J", u_j, 58), ("K", u_k, 38)):
+    probes = [r[2] - start for r in sets(msgs, unit, 4) if r[8] == 1]
+    check(any(off + 1 <= t <= off + 4 for t in probes),
+          f"probe: {name}'s leg from its set-off at {off} is probed 1-4 ticks in: {probes}")
 
 # Without `so` in the hello (the same client: the hello updates its flags), no set-off at all, the picks still come.
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1})
