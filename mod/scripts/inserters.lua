@@ -67,6 +67,11 @@ local PICKED, DROPPED, STATUS, SYNC, GONE, PLACED = 1, 2, 3, 4, 5, 6
 -- count, the item, 1 (to the drop) or 2 (to the pickup), hand x, hand y, 0]. The client holds a hand still
 -- while it fills or empties one item at a time, and swings it only on a set-off.
 local SET_OFF = 7
+-- (CREEP, for a client whose hello says `cv`) The hand's creep along its pickup belt, measured over the two
+-- picks before this one: [8, unit, tick, vx, vy, gap, hand x, hand y, belt]. Sent right after the pick
+-- (kind 1) it follows, with the same tick. vx, vy: the velocity in 1/65536 tile per tick; gap: the ticks
+-- between the two picks.
+local CREEP = 8
 -- (PLACED) An item put is looked for this far (tiles) from the hand.
 local PLACE_NEAR = 0.6
 -- (collect) A hand that has moved this far (tiles, either axis) from where it picked has left its pickup.
@@ -608,15 +613,27 @@ local function check_sync_or_slow(st, now, e, cnt, item, code, sync, probe, hx, 
   return hx, hy, px, py
 end
 
--- A collect ends: the hand set off from its pickup at tick `from` (its last pick, or the last check that
--- found it still there), and is checked when it should reach its drop.
-local function collect_leave(st, now, from)
-  tell_set_off(st, now, from, st.hx or st.x, st.hy or st.y)
-  st.collect_checked = nil
+-- A collect ends: the hand set off from its pickup at tick `from` (its last pick, or, for a set-off that
+-- found the hand gone, a tick worked back from where the hand is now), and is checked when it should reach
+-- its drop. `left` is true at the check that found the hand gone: the set-off then sits at the last check
+-- that found the hand still (`st.cx, st.cy`).
+local function collect_leave(st, now, from, left)
+  local still = left and st.cx
+  local rx, ry = still and st.cx or st.hx or st.x, still and st.cy or st.hy or st.y
+  local tick = from
+  if still then
+    -- (Where the hand is now, worked back at the prototype's speeds: it left its last still
+    -- position that many ticks ago, but not before that check.)
+    local p = st.e.held_stack_position
+    local gone = leg_ticks(st, rx, ry, st.da, st.dr) - leg_ticks(st, p.x, p.y, st.da, st.dr)
+    tick = math.max(from, math.min(now, now - math.max(0, gone)))
+  end
+  tell_set_off(st, now, tick, rx, ry)
+  st.collect_checked, st.cx, st.cy = nil, nil, nil
   st.mode = "to_drop"
-  st.pred = from + leg_ticks(st, st.hx or st.x, st.hy or st.y, st.da, st.dr)
+  st.pred = tick + leg_ticks(st, rx, ry, st.da, st.dr)
   st.legs = st.legs + 1
-  probe_leg(st, now, from)
+  probe_leg(st, now, tick)
   schedule(st, math.max(now + 1, st.pred))
 end
 
@@ -646,10 +663,11 @@ local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px,
       if left then
         -- (The hand left its pickup after the last check that found it still there. Only for a
         -- client that gets set-offs: the others' collects end as they always did.)
-        collect_leave(st, now, st.collect_checked or st.collect_from)
+        collect_leave(st, now, st.collect_checked or st.collect_from, true)
         return
       end
       st.collect_checked = now
+      st.cx, st.cy = px, py
     end
     if code == CODE_MORE then
       -- (A stack inserter waiting for a full hand: items come any tick.)
@@ -761,6 +779,15 @@ local function check(st, now)
   elseif cnt > was then
     hx, hy, px, py = hand_fixed(e)
     emit(st, PICKED, now, cnt, item, unc, hx, hy, st.pu)
+    -- (The creep: how the hand moved along the belt since its last pick, in a collect. Its first pick of a
+    -- collect sends none; it records where the hand was for the next.)
+    local client = storage.f3d.client
+    if client and client.cv and st.mode == "collect" and st.kt and now > st.kt then
+      local gap = now - st.kt
+      emit(st, CREEP, now, math.floor((px - st.kx) * 65536 / gap + 0.5),
+        math.floor((py - st.ky) * 65536 / gap + 0.5), gap, hx, hy, st.pu)
+    end
+    st.kt, st.kx, st.ky = now, px, py
   elseif cnt < was then
     hx, hy, px, py = hand_fixed(e)
     emit(st, DROPPED, now, cnt, was_item, unc, hx, hy, st.du)
@@ -794,7 +821,7 @@ local function check(st, now)
   st.slow_x, st.slow_y = nil, nil
   if cnt ~= was or code ~= was_code then
     st.since = nil  -- (something happened: the wait at a belt starts over)
-    st.collect_checked = nil  -- (and a collect's last check that found the hand still starts over)
+    st.collect_checked, st.cx, st.cy = nil, nil, nil  -- (and a collect's last check that found the hand still starts over)
   end
   if was < 0 then
     -- (Its hand's phase isn't known yet: holding, it is on its way to the drop or waiting there;

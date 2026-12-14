@@ -97,8 +97,10 @@ check(len(a_offs) == 1 and a_offs[0][2] - start == 16 and a_offs[0][5] == 1 and 
 check(a_offs and a_offs[0][6:8] == [fixed(HOME[0]), fixed(HOME[1])] and a_offs[0][8] == 0,
       f"set-off: where the hand was at the set-off: {a_offs[:1]}")
 b_offs = sets(msgs, u_b, 7)
-check(len(b_offs) == 1 and b_offs[0][2] - start == 18 and b_offs[0][5] == 1 and b_offs[0][3] == 2 and b_offs[0][4] == iid,
-      f"set-off: a hand that moves on at tick 20 sets off at its last check that found it still (tick 18): {b_offs}")
+# (The tick is worked back from where the hand is now: on the fake that is the detection tick, 20. It is at or
+# after the last check that found the hand still (tick 18) and at most the detection tick.)
+check(len(b_offs) == 1 and 18 <= b_offs[0][2] - start <= 20 and b_offs[0][5] == 1 and b_offs[0][3] == 2 and b_offs[0][4] == iid,
+      f"set-off: a hand that moves on at tick 20 sets off at or after its last check that found it still (tick 18) and at most at detection (tick 20): {b_offs}")
 check(b_offs and b_offs[0][6:8] == [fixed(HOME[0]), fixed(HOME[1])],
       f"set-off: the set-off's position is where the hand was at its last pick (tick 12): {b_offs[:1]}")
 c_offs = sets(msgs, u_c, 7)
@@ -174,13 +176,13 @@ start = run_plan({
 }, 80)
 msgs = take()
 h_offs = sets(msgs, u_h, 7)
-check(len(h_offs) == 1 and h_offs[0][2] - start == 18 and h_offs[0][3] == 2 and h_offs[0][5] == 1 and h_offs[0][4] == iid,
-      f"set-off: a hand that chases out of its tile then moves past the drop-side edge sets off at its last check still collecting (tick 18): {h_offs}")
+check(len(h_offs) == 1 and 18 <= h_offs[0][2] - start <= 19 and h_offs[0][3] == 2 and h_offs[0][5] == 1 and h_offs[0][4] == iid,
+      f"set-off: a hand that chases out of its tile then moves past the drop-side edge sets off at or after its last check still collecting (tick 18) and at most at detection (tick 19): {h_offs}")
 check(h_offs and h_offs[0][6:8] == [fixed(ALONG[0]), fixed(ALONG[1])],
       f"set-off: H's set-off is where it was at its last pick (ALONG): {h_offs[:1]}")
 j_offs = sets(msgs, u_j, 7)
-check(len(j_offs) == 1 and j_offs[0][2] - start == 58 and j_offs[0][3] == 2 and j_offs[0][5] == 1 and j_offs[0][4] == iid,
-      f"set-off: a hand that waits long, then moves past the drop-side edge, sets off at its last check (tick 58): {j_offs}")
+check(len(j_offs) == 1 and 58 <= j_offs[0][2] - start <= 60 and j_offs[0][3] == 2 and j_offs[0][5] == 1 and j_offs[0][4] == iid,
+      f"set-off: a hand that waits long, then moves past the drop-side edge, sets off at or after its last check (tick 58) and at most at detection (tick 60): {j_offs}")
 check(j_offs and j_offs[0][6:8] == [fixed(PICK[0]), fixed(PICK[1])],
       f"set-off: J's set-off is at its last pick (PICK): {j_offs[:1]}")
 k_offs = sets(msgs, u_k, 7)
@@ -209,3 +211,57 @@ check(not any(m["l"][i] == 7 for m in of_type(msgs, "ie") for i in range(0, len(
       "set-off: no kind 7 at all for a hello without `so`")
 check([r[2] - start for r in sets(msgs, u_d, 1)] == [10, 12, 14, 16],
       f"set-off: without `so` the picks still come, each as it happens: {sets(msgs, u_d, 1)}")
+
+# Creep (for a client whose hello says `cv`): a hand that takes a plate at HOME, then takes another at CREEP_2, a
+# quarter tile on, sends one kind 8 after the second pick: the velocity over the gap between the two picks.
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1, "so": 1, "cv": 1})
+tick(2)
+take()
+K8 = hand_inserter(29.5)
+tick(120)
+take()
+u_k8 = K8.unit_number
+start = run_plan({10: lambda: hold(K8, 1), 14: lambda: hold(K8, 2, CREEP_2)}, 30)
+msgs = take()
+k8_picks = sets(msgs, u_k8, 1)
+k8_creeps = sets(msgs, u_k8, 8)
+check(len(k8_creeps) == 1, f"creep: one kind 8 after the second pick of a collect: {k8_creeps}")
+if len(k8_picks) == 2 and len(k8_creeps) == 1:
+    k1, k2 = k8_picks[0][2], k8_picks[1][2]
+    gap = k2 - k1
+    r = k8_creeps[0]
+    check(r[2] == k2 and r[5] == gap and r[3] == int(0.25 * 65536 / gap + 0.5) and r[4] == 0,
+          f"creep: at the second pick, with the gap between the picks and the quarter tile's velocity: {r}, gap {gap}")
+else:
+    check(False, f"creep: two picks for the unit: {k8_picks}")
+
+# No creep without `cv`: the same plan on another hand, with a hello that says `so` but not `cv`.
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1, "so": 1})
+tick(2)
+take()
+K9 = hand_inserter(28.5)
+tick(120)
+take()
+u_k9 = K9.unit_number
+start = run_plan({10: lambda: hold(K9, 1), 14: lambda: hold(K9, 2, CREEP_2)}, 30)
+msgs = take()
+check(len(sets(msgs, u_k9, 1)) == 2, f"no creep: the picks still come without `cv`: {sets(msgs, u_k9, 1)}")
+check(not sets(msgs, u_k9, 8), f"no creep: no kind 8 without `cv`: {sets(msgs, u_k9, 8)}")
+
+# Set-off position: a hand takes a plate at HOME, moves an eighth of a tile (still) and then half a tile on (left). Its
+# set-off is where it was at the last check that found it still (CREEP_1), not at its last pick.
+P = hand_inserter(31.5, y=27.5)
+tick(120)
+take()
+u_p = P.unit_number
+start = run_plan({10: lambda: hold(P, 1), 11: lambda: hold(P, 1, CREEP_1), 13: lambda: hold(P, 1, MOVED_TO)}, 30)
+msgs = take()
+p_offs = sets(msgs, u_p, 7)
+check(len(p_offs) == 1 and p_offs[0][3] == 1 and p_offs[0][5] == 1,
+      f"set-off position: one set-off to the drop with 1 held: {p_offs}")
+check(p_offs and p_offs[0][6:8] == [fixed(CREEP_1[0]), fixed(CREEP_1[1])],
+      f"set-off position: at the last still check's position (CREEP_1), not the pick (HOME): {p_offs[:1]}")
+# (On the fake the still checks come every 2 ticks, so the last one that found it still is tick 12 and the
+# detection is tick 14.)
+check(p_offs and 12 <= p_offs[0][2] - start <= 14,
+      f"set-off tick: at or after the last still check (tick 12) and at most the detection (tick 14): {p_offs[:1]}")
