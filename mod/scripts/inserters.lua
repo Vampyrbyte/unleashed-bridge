@@ -47,11 +47,9 @@ local SQUARE_TICKS = 30
 local SLOW_TICKS = 6
 -- Checks of a full hand held at the pickup (its destination full), until it leaves.
 local HELD_TICKS = 2
--- How many legs a hand's position is read mid-swing for (the sweep's side), then once every
--- PROBE_EVERY legs (a hand taking from a chest or machine sweeps the other side each cycle, seen
--- in the owner's save; the client counts cycles from the last probe, so one every few keeps it right).
-local PROBES_FIRST = 2
-local PROBE_EVERY = 8
+-- Every leg's hand position is read this many ticks after the leg starts (a mid-swing probe, `ie`
+-- kind 4 with belt 1): the client takes the way round the swing turns from it.
+local PROBE_AFTER = 2
 -- An empty `ie` at most this often when nothing happened (the client's own clock for the arms).
 local HEARTBEAT = 30
 
@@ -292,7 +290,7 @@ end
 local function found(entry, now)
   local u = entry[2]
   local st = { e = entry[1], u = u, x = entry[3], y = entry[4], cnt = -1, st = -1, item = 0, last = now,
-    mode = "new", probes = PROBES_FIRST, legs = 0, idle_gap = 2 }
+    mode = "new", legs = 0, idle_gap = 2 }
   describe(st)
   st.sync_at = now + 1
   S[u] = st
@@ -535,8 +533,19 @@ local function placed(st, now, px, py, n)
   placed_on(st.e.drop_target, st, now, px, py, n)
 end
 
+-- The leg that started at tick `from` (noticed at `now`) is probed PROBE_AFTER ticks in, or on the
+-- next tick when it was noticed later; none when that is not before its end (`st.pred`).
+local function probe_leg(st, now, from)
+  local at = math.max(now + 1, from + PROBE_AFTER)
+  if at < st.pred then
+    st.probe = at
+  else
+    st.probe = nil
+  end
+end
+
 -- The hand set off for an end: checked when it should arrive (the drop end, holding; the pickup,
--- empty), from where it is now; its position read once mid-way while the sweep's side is wanted.
+-- empty), from where it is now; its position read early on the way (a probe) so the swing's way round is known.
 -- `quiet`: no set-off event (the hand goes on into a collect, whose end tells it instead).
 local function set_off(st, now, hx, hy, quiet)
   local to_drop = st.cnt > 0
@@ -552,14 +561,8 @@ local function set_off(st, now, hx, hy, quiet)
   st.mode = to_drop and "to_drop" or "to_pick"
   st.pred = now + ticks
   st.legs = st.legs + 1
-  st.probe = nil
   st.fx, st.fy, st.held = hx, hy, nil
-  if st.probes > 0 and ticks >= 4 then
-    st.probes = st.probes - 1
-    st.probe = now + math.floor(ticks / 2)
-  elseif st.legs % PROBE_EVERY == 0 and ticks >= 4 then
-    st.probe = now + math.floor(ticks / 2)
-  end
+  probe_leg(st, now, now)
   schedule(st, st.pred)
 end
 
@@ -596,12 +599,6 @@ local function check_sync_or_slow(st, now, e, cnt, item, code, sync, probe, hx, 
   elseif probe then
     emit(st, SYNC, now, cnt, item, code, hx, hy, 1)  -- (belt 1: a mid-swing probe)
     M.counts.probes = M.counts.probes + 1
-    -- (A probe that found the hand still at an end (it waited there before setting off) says
-    -- nothing of the side: another on the next leg.)
-    local near_end = st.ppx and (math.abs(px - st.ppx) + math.abs(py - st.ppy) < 0.5 or math.abs(px - st.dpx) + math.abs(py - st.dpy) < 0.5)
-    if near_end then
-      st.probes = st.probes + 1
-    end
   elseif hx ~= st.slow_x or hy ~= st.slow_y then
     -- (Slow: its position whenever it moved since the last; one standing still is checked less
     -- and less often, up to O.idle, a change waking it.)
@@ -619,6 +616,7 @@ local function collect_leave(st, now, from)
   st.mode = "to_drop"
   st.pred = from + leg_ticks(st, st.hx or st.x, st.hy or st.y, st.da, st.dr)
   st.legs = st.legs + 1
+  probe_leg(st, now, from)
   schedule(st, math.max(now + 1, st.pred))
 end
 
@@ -697,10 +695,7 @@ local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px,
       local ticks = to_pick and leg_ticks(st, px, py, st.pa, st.pr) or leg_ticks(st, px, py, st.da, st.dr)
       st.pred = now + math.max(1, ticks)
       st.fx, st.fy, st.held = nil, nil, nil
-      if st.probes > 0 and ticks >= 4 then
-        st.probes = st.probes - 1
-        st.probe = now + math.floor(ticks / 2)
-      end
+      probe_leg(st, now, now)
       schedule(st, st.pred)
       return
     end
