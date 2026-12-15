@@ -67,10 +67,13 @@ local PICKED, DROPPED, STATUS, SYNC, GONE, PLACED = 1, 2, 3, 4, 5, 6
 -- count, the item, 1 (to the drop) or 2 (to the pickup), hand x, hand y, 0]. The client holds a hand still
 -- while it fills or empties one item at a time, and swings it only on a set-off.
 local SET_OFF = 7
--- (CREEP, for a client whose hello says `cv`) The hand's creep along its pickup belt, measured over the two
--- picks before this one: [8, unit, tick, vx, vy, gap, hand x, hand y, belt]. Sent right after the pick
--- (kind 1) it follows, with the same tick. vx, vy: the velocity in 1/65536 tile per tick; gap: the ticks
--- between the two picks.
+-- (CREEP, for a client whose hello says `cv`) A collecting hand that stays out after a pick and follows its
+-- items along the belt (a slow hand), found at the first check after a pick: more than RET from the pickup,
+-- and no nearer to it than at the pick by more than RET. [8, unit, tick, vx, vy, c, hand x, hand y, belt].
+-- c = 1: sent with a pick that leaves the hand resting (same tick), when the inserter's last finding was a
+-- creep, with that creep's velocity; c = 2: sent at the check when the finding differs from what came with
+-- the pick, with the velocity found ((0, 0): the hand goes back to the pickup). vx, vy: the velocity in
+-- 1/65536 tile per tick.
 local CREEP = 8
 -- (PLACED) An item put is looked for this far (tiles) from the hand.
 local PLACE_NEAR = 0.6
@@ -81,6 +84,8 @@ local MOVED = 64 / 256
 -- (measured live: at most 0.54 from the centre), and chases items along the belt. It has left once it is past
 -- that edge by more than this (tiles). Used when the pickup position is known and the client gets set-offs.
 local PAST_EDGE = 32 / 256
+-- (CREEP) A hand this close (tiles) to its pickup position has gone back to it: it doesn't creep.
+local RET = 8 / 256
 
 -- Status codes the client gets (a `defines.entity_status` name -> code; others are OTHER).
 local CODE_WORKING, CODE_SOURCE, CODE_SPACE, CODE_MORE, CODE_LOW, CODE_NO_POWER, CODE_FROZEN, CODE_DISABLED, CODE_WAIT, CODE_OTHER =
@@ -618,6 +623,7 @@ end
 -- its drop. `left` is true at the check that found the hand gone: the set-off then sits at the last check
 -- that found the hand still (`st.cx, st.cy`).
 local function collect_leave(st, now, from, left)
+  st.kp = nil  -- (a set-off ends the wait for the creep check; the finding in st.kvx is kept)
   local still = left and st.cx
   local rx, ry = still and st.cx or st.hx or st.x, still and st.cy or st.hy or st.y
   local tick = from
@@ -637,6 +643,31 @@ local function collect_leave(st, now, from, left)
   schedule(st, math.max(now + 1, st.pred))
 end
 
+-- (CREEP) The first collect check after a pick: does the hand creep? Sends a c = 2 kind 8 when the
+-- finding differs from what went with the pick. Needs the pickup position.
+local function creep_check(st, now, hx, hy, px, py)
+  local t0 = st.kp
+  st.kp = nil
+  if not st.ppx or now <= t0 then
+    return
+  end
+  local d0 = math.sqrt((st.kx - st.ppx) ^ 2 + (st.ky - st.ppy) ^ 2)
+  local d1 = math.sqrt((px - st.ppx) ^ 2 + (py - st.ppy) ^ 2)
+  local creeps = d1 > RET and d1 >= d0 - RET
+  if creeps then
+    st.kvx, st.kvy = (px - st.kx) / (now - t0), (py - st.ky) / (now - t0)
+  else
+    st.kvx, st.kvy = nil, nil
+  end
+  if creeps ~= st.ks then
+    local vx, vy = 0, 0
+    if creeps then
+      vx, vy = math.floor(st.kvx * 65536 + 0.5), math.floor(st.kvy * 65536 + 0.5)
+    end
+    emit(st, CREEP, now, vx, vy, 2, hx, hy, st.pu)
+  end
+end
+
 local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px, py)
   local mode = st.mode
   if mode == "collect" then
@@ -644,6 +675,9 @@ local function check_idle_leg(st, now, e, cnt, item, code, was_code, hx, hy, px,
     if so then
       if not px then
         hx, hy, px, py = hand_fixed(e)
+      end
+      if st.kp and now > st.kp then
+        creep_check(st, now, hx, hy, px, py)
       end
       local left
       if st.ppx then
@@ -779,15 +813,17 @@ local function check(st, now)
   elseif cnt > was then
     hx, hy, px, py = hand_fixed(e)
     emit(st, PICKED, now, cnt, item, unc, hx, hy, st.pu)
-    -- (The creep: how the hand moved along the belt since its last pick, in a collect. Its first pick of a
-    -- collect sends none; it records where the hand was for the next.)
+    -- (The creep: a pick that leaves the hand resting is checked again on the next collect check.)
     local client = storage.f3d.client
-    if client and client.cv and st.mode == "collect" and st.kt and now > st.kt then
-      local gap = now - st.kt
-      emit(st, CREEP, now, math.floor((px - st.kx) * 65536 / gap + 0.5),
-        math.floor((py - st.ky) * 65536 / gap + 0.5), gap, hx, hy, st.pu)
+    if client and client.cv and st.cap > 1 and cnt < st.cap and st.mode ~= "to_drop" then
+      st.kp, st.kx, st.ky, st.ks = now, px, py, false
+      if st.kvx then
+        emit(st, CREEP, now, math.floor(st.kvx * 65536 + 0.5), math.floor(st.kvy * 65536 + 0.5), 1, hx, hy, st.pu)
+        st.ks = true
+      end
+    else
+      st.kp = nil
     end
-    st.kt, st.kx, st.ky = now, px, py
   elseif cnt < was then
     hx, hy, px, py = hand_fixed(e)
     emit(st, DROPPED, now, cnt, was_item, unc, hx, hy, st.du)
