@@ -1158,11 +1158,32 @@ check(turned == {pair[0].unit_number: (12, "o"), pair[1].unit_number: (12, "i")}
 for e in pair:
     e.destroy()
 take()
+# ex 0: an underground built ahead of an entrance stays an entrance when the client says so.
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4})
+send({"t": "build", "item": "underground-belt", "x": 6 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ex": 0})
+tick(2)
+ex0_pair = sorted((e for e in F.surface.entities.values() if e.name == "underground-belt" and e.position.y == 7.5),
+                  key=lambda e: e.position.x)
+check([e.belt_to_ground_type for e in ex0_pair] == ["input", "input"],
+      f"ex 0: an underground built ahead of an entrance stays an entrance: {[e.belt_to_ground_type for e in ex0_pair]}")
+for e in ex0_pair:
+    e.destroy()
+take()
 send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
 send({"t": "build", "item": "underground-belt", "x": 6 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
 tick(2)
 ghost_ends = [a["e"][5].get("u") for a in of_type(take(), "add") if len(a["e"]) > 5 and a["e"][5].get("gh") == eid["underground-belt"]]
 check(ghost_ends == ["i", "o"], f"underground ghosts are entrance then exit, sent as extra.u: {ghost_ends}")
+for e in [e for e in F.surface.entities.values() if e.name == "entity-ghost" and e.position.y == 7.5]:
+    e.destroy()
+take()
+# ex 0: an underground ghost built ahead of an entrance ghost stays an entrance when the client says so.
+send({"t": "build", "item": "underground-belt", "x": 3 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1})
+send({"t": "build", "item": "underground-belt", "x": 6 * 256 + 128, "y": 7 * 256 + 128, "d": 4, "ghost": 1, "ex": 0})
+tick(2)
+ghost_ends = [a["e"][5].get("u") for a in of_type(take(), "add") if len(a["e"]) > 5 and a["e"][5].get("gh") == eid["underground-belt"]]
+check(ghost_ends == ["i", "i"], f"ex 0: an underground ghost ahead of an entrance ghost stays an entrance: {ghost_ends}")
 for e in [e for e in F.surface.entities.values() if e.name == "entity-ghost" and e.position.y == 7.5]:
     e.destroy()
 take()
