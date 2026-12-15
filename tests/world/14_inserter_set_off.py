@@ -212,28 +212,58 @@ check(not any(m["l"][i] == 7 for m in of_type(msgs, "ie") for i in range(0, len(
 check([r[2] - start for r in sets(msgs, u_d, 1)] == [10, 12, 14, 16],
       f"set-off: without `so` the picks still come, each as it happens: {sets(msgs, u_d, 1)}")
 
-# Creep (for a client whose hello says `cv`): a hand that takes a plate at HOME, then takes another at CREEP_2, a
-# quarter tile on, sends one kind 8 after the second pick: the velocity over the gap between the two picks.
+# Creep (for a client whose hello says `cv`). Each hand here has its pickup at HOME, 3 tiles east of its drop, so a
+# move east is never a set-off. Picks land on even plan ticks and moves on odd ones, so each check (every 2 ticks
+# from a pick) reads the moved hand. C1-C4 are 1/8 tile apart along the belt.
+C1 = (30.125, 30.2)
+C2 = (30.1875, 30.2)
+C3 = (30.25, 30.2)
+C4 = (30.3125, 30.2)
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1, "so": 1, "cv": 1})
 tick(2)
 take()
-K8 = hand_inserter(29.5)
+
+# a. A creep, then a pick that leaves the hand resting: c = 2 at the check after the first pick (the hand crept 1/16
+# tile in 2 ticks), c = 1 with the next pick (same velocity), and nothing at the check after it (still creeping).
+K8 = hand_inserter(29.5, pickup=HOME)
 tick(120)
 take()
 u_k8 = K8.unit_number
-start = run_plan({10: lambda: hold(K8, 1), 14: lambda: hold(K8, 2, CREEP_2)}, 30)
+start = run_plan({10: lambda: hold(K8, 1, C1), 11: lambda: hold(K8, 1, C2), 16: lambda: hold(K8, 2, C3),
+                  17: lambda: hold(K8, 2, C4)}, 30)
 msgs = take()
 k8_picks = sets(msgs, u_k8, 1)
 k8_creeps = sets(msgs, u_k8, 8)
-check(len(k8_creeps) == 1, f"creep: one kind 8 after the second pick of a collect: {k8_creeps}")
-if len(k8_picks) == 2 and len(k8_creeps) == 1:
-    k1, k2 = k8_picks[0][2], k8_picks[1][2]
-    gap = k2 - k1
-    r = k8_creeps[0]
-    check(r[2] == k2 and r[5] == gap and r[3] == int(0.25 * 65536 / gap + 0.5) and r[4] == 0,
-          f"creep: at the second pick, with the gap between the picks and the quarter tile's velocity: {r}, gap {gap}")
-else:
-    check(False, f"creep: two picks for the unit: {k8_picks}")
+check([r[2] - start for r in k8_picks] == [10, 16], f"creep: the picks come as they happen: {k8_picks}")
+v_creep = int(0.0625 / 2 * 65536 + 0.5)
+check([(r[2] - start, r[3], r[4], r[5]) for r in k8_creeps] == [(12, v_creep, 0, 2), (16, v_creep, 0, 1)],
+      f"creep: c = 2 at the check after the first pick, then c = 1 with the next pick, both at the creep's velocity: {k8_creeps}")
+
+# b. A hand that goes back to its pickup after each pick: no kind 8 at all.
+K8B = hand_inserter(24.5, pickup=HOME)
+tick(120)
+take()
+u_k8b = K8B.unit_number
+start = run_plan({10: lambda: hold(K8B, 1, C1), 11: lambda: hold(K8B, 1, HOME), 16: lambda: hold(K8B, 2, C1),
+                  17: lambda: hold(K8B, 2, HOME)}, 30)
+msgs = take()
+check([r[2] - start for r in sets(msgs, u_k8b, 1)] == [10, 16], f"goes back: both picks come: {sets(msgs, u_k8b, 1)}")
+check(not sets(msgs, u_k8b, 8), f"goes back: no kind 8 for a hand that returns to its pickup: {sets(msgs, u_k8b, 8)}")
+
+# c. A creep, then a hand that goes back: c = 2 at 12 (creeping), c = 1 with the pick at 16 (creep velocity), then
+# c = 2 at 18 with velocity (0, 0): the check finds the hand back at its pickup, which differs from the pick's c = 1.
+K8C = hand_inserter(23.5, pickup=HOME)
+tick(120)
+take()
+u_k8c = K8C.unit_number
+start = run_plan({10: lambda: hold(K8C, 1, C1), 11: lambda: hold(K8C, 1, C2), 16: lambda: hold(K8C, 2, C3),
+                  17: lambda: hold(K8C, 2, HOME)}, 30)
+msgs = take()
+k8c_creeps = sets(msgs, u_k8c, 8)
+check([(r[2] - start, r[3], r[4], r[5]) for r in k8c_creeps] == [(12, v_creep, 0, 2), (16, v_creep, 0, 1), (18, 0, 0, 2)],
+      f"creep then back: c = 2 creeping at 12, c = 1 with the pick at 16, c = 2 going back at 18: {k8c_creeps}")
+check(len(k8c_creeps) == 3 and k8c_creeps[2][6] == fixed(HOME[0]),
+      f"creep then back: the going-back record has the hand at its pickup: {k8c_creeps[-1:]}")
 
 # No creep without `cv`: the same plan on another hand, with a hello that says `so` but not `cv`.
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "ie": 1, "so": 1})
