@@ -43,9 +43,11 @@ local function grid_size(proto)
 end
 
 -- An underground belt becomes the exit of the nearest underground of its kind behind it facing the
--- same way (or its ghost), when that one is an entrance; otherwise an entrance, as when a player
--- builds one. A build with `ex = 1` skips it and is always an exit (the client's underground drag).
--- create_entity makes every underground an entrance unless told (checked in 2.1.23).
+-- same way (or its ghost) when that one is an entrance, otherwise an entrance, as when a player
+-- builds one. A build with `ex = 1` is always an exit and one with `ex = 0` always an entrance: the
+-- client decides, as a held underground pairs only with the entrance the player has just placed.
+-- With no `ex` the pick above is used. create_entity makes every underground an entrance unless
+-- told (checked in 2.1.23).
 local BEHIND = { [0] = { 0, 1 }, [4] = { -1, 0 }, [8] = { 0, -1 }, [12] = { 1, 0 } }
 local function underground_type(surface, proto, position, direction)
   local back = BEHIND[direction]
@@ -453,7 +455,7 @@ end
 -- A ghost of the entity for robots to build (Shift+click, or a pipette with none in the
 -- inventory), like a player's; no reach limit and no item needed. Super-forced (Ctrl+Shift+click)
 -- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does.
-local function build_ghost(c, proto, position, direction, mirror, super, old, force_exit)
+local function build_ghost(c, proto, position, direction, mirror, super, old, ex)
   local surface = puppet.surface(c)
   -- UM1: when the new exit's tile already holds the underground (or its ghost), that one is the exit: the old one
   -- still goes, so the pair isn't left with two.
@@ -492,7 +494,13 @@ local function build_ghost(c, proto, position, direction, mirror, super, old, fo
     spec.mirror = true
   end
   if proto.type == "underground-belt" then
-    spec.type = force_exit and "output" or underground_type(surface, proto, position, direction)
+    if ex == 1 then
+      spec.type = "output"
+    elseif ex == 0 then
+      spec.type = "input"
+    else
+      spec.type = underground_type(surface, proto, position, direction)
+    end
   end
   if super and not can_place(surface, proto, position, direction, c.force, defines.build_check_type.manual_ghost) then
     local w, h = proto.tile_width, proto.tile_height
@@ -520,7 +528,8 @@ end
 
 -- {item, x, y (fixed cursor position), d, q? (quality), ghost? (1: a ghost), sf? (1: super-forced
 -- ghost), m? (1: flipped), hs? (the main inventory slot the client's hand holds it from: that stack
--- pays, L7), rx?, ry? (1/256 tiles: the old exit a drag moves, UM1, removed before the build)}: places
+-- pays, L7), rx?, ry? (1/256 tiles: the old exit a drag moves, UM1, removed before the build),
+-- ex? (1: an underground exit, 0: an entrance, absent: picked from what is behind)}: places
 -- one of the item's entity.
 function M.build(cmd)
   local c = puppet.get()
@@ -585,7 +594,7 @@ function M.build(cmd)
     end
   end
   if cmd.ghost == 1 then
-    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex == 1)
+    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex)
   end
   if distance(c.position, position) > c.build_distance + REACH_SLACK then
     return puppet.message("Out of reach")
@@ -598,7 +607,7 @@ function M.build(cmd)
   -- on_built_entity), makes no undo entry for the player and no build sound. Those are the price of
   -- getting the exit's type right, as the cursor can only make the entrance.
   local exit = proto.type == "underground-belt"
-    and (cmd.ex == 1 or underground_type(surface, proto, position, direction) == "output")
+    and (cmd.ex == 1 or (cmd.ex ~= 0 and underground_type(surface, proto, position, direction) == "output"))
   local same_first = same_entity(surface, proto, position)
   if not exit and not (same_first and quality_name(same_first) == quality) and not ROLLING_STOCK[proto.type] then
     local built = as_player.build(c, item_name, quality, position, direction, cmd.m == 1, surface, held)
