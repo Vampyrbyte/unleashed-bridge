@@ -283,6 +283,7 @@ function M.change_surface(c)
   world.clear()
   screens.reset()
   combat.reset()
+  s.hurt = nil -- combat.lua's damaged buildings by chunk: the other surface's, and this one's chunks are read again
   repair.reset()
   turrets.reset()
   collectors.reset()

@@ -367,7 +367,7 @@ Messages marked **R** are reliable.
 | `pols` | | `si`: the surface; `md`: `min_pollution_to_damage_trees`; `l`: `[cx, cy, amount, ...]` sparse triplets of charted chunks outside the live `pol` square whose pollution changed or is >= 1, swept incrementally every 60 ticks (`pollution.lua`) |
 | `sky` | | `d`: daytime in thousandths (0 noon, 500 midnight), `n`: darkness in thousandths (0 in daylight, ~850 at night). Once a second |
 | `msg` | | `text`: something to show the player ("Out of reach"). Bridges before `rdone` also sent one with `tech` (the technology's name) when research finished; the client takes it as an `rdone` of that technology |
-| `hp` | | `part`, `parts`, `l`: `[unit, health in thousandths, ...]` flat: every damaged entity near the focus, every 10 ticks. Entities at full health are left out; an empty update means none |
+| `hp` | | `part`, `parts`, `l`: `[unit, health in thousandths, ...]` flat: every damaged entity near the focus, every 10 ticks. Entities at full health are left out; an empty update means none. A building damaged away from the focus (or already damaged when its chunk was read) is listed again when the focus comes back to it, unless it was mended or destroyed meanwhile |
 | `tf` | | `u` turret unit and `x,y` target position in 1/256 tiles; sent when an ammo, electric or fluid turret actually damages a target (at most every 2, 4 or 6 ticks per turret: bullets, lasers, flames) |
 | `ts` | | `l`: `[[unit, orientation, shots, gun, target x?, target y?], ...]`, every 6 ticks (turrets.lua): turrets (ammo, electric, fluid, artillery) and armed vehicles (car, tank, spidertron, artillery wagon) near the focus that have a target, fired or turned since the last report, and every one of them every 120 ticks. `orientation` in thousandths of a turn (0 north, 250 east): the weapon's (`LuaEntity.orientation`; an artillery turret's `relative_turret_orientation`), a vehicle's turret relative to its body (`relative_turret_orientation`), a spidertron's torso (`torso_orientation`). `shots` since the last report, from the ammo inventory going down (turret, car, spider and artillery ammo) or, for electric and fluid turrets, 1 when they hit something. `gun` a vehicle's `selected_gun_index` (0 for turrets). Target x, y (1/256 tiles): the turret's `shooting_target`, or where a vehicle's gunner shoots (`shooting_state`); left out without one. A turret missing from reports has no target |
 | `afx` | | `fx` (`blood` or `burn`), `u` damaged character/unit number (0 for player character without one), `x,y` hit position in 1/256 tiles, `cx,cy`? attacker/cause position (1/256 tiles), `dt`? damage type name, `dmg`? damage in thousandths of `max_health` (>= 0), `hp`? remaining health in thousandths (0..1000), `src`? weapon or projectile name; immediate, for local creature/player hit effects |
@@ -556,7 +556,9 @@ is 1 while the selected gun's ammo (magazines and rounds) went down in the last 
 client only draws shots that happen. With no ammo the mod says "Out of ammo" once per press.
 
 `hp` lists entities that took damage (`on_entity_damaged`) near the focus, while they are below
-full health; the client draws health bars over them. `died` comes from `on_entity_died`; the
+full health; the client draws health bars over them. A damaged building that the focus leaves is
+kept by its chunk on the bridge and listed again when the focus reaches the chunk, so a building
+damaged before the client came, or left behind, still has its bar. `died` comes from `on_entity_died`; the
 client shows a flash there and drops a dead mover at once. `died` and `afx` carry optional
 attacker/cause position `cx`, `cy` (in 1/256 tiles, from `event.cause` or `event.source`),
 damage type name `dt` (from `event.damage_type.name`, e.g. `"physical"`, `"explosion"`, `"fire"`),

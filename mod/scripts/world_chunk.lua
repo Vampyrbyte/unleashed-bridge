@@ -614,10 +614,17 @@ local function natural_record(entity, info)
   return rec
 end
 
+-- combat.lua's note_hurt, set when it loads (combat requires world, which requires this module, so it can't be required
+-- here). Each entity read for a record goes to it: a damaged building away from the focus is remembered then.
+M.note_hurt = nil
+
 -- [unit_number or 0, prototype id, x, y, direction, extra?]
 -- Entities without a unit number (trees, rocks, ore) are identified by prototype + position.
 local record_of
 function M.record(entity)
+  if M.note_hurt then
+    M.note_hurt(entity)
+  end
   if perf.on("records_by_prototype") then
     local info = info_of(entity)
     if info[3] then
