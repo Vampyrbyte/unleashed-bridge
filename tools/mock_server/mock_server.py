@@ -3930,22 +3930,36 @@ class MockGame(mock_info.InfoMixin):
             self.ground.append([item, x, y])
             self.send_inventory()
         elif t == "fast":
+            # FT1: a drag (`g`) spends one stack, as the bridge counts it. `fast_hand` is the drag's record:
+            # written by a command with `n`, before the target is looked at; without `n` the drag goes on
+            # only with the record of the same `g` and item, and nothing is done when none is left.
+            item = msg.get("item")
+            g = int(msg.get("g") or 0) if item else 0
+            if g > 0 and "n" in msg:
+                self.fast_hand = {"g": g, "item": str(item), "left": int(msg["n"])}
+            drag = getattr(self, "fast_hand", None) if g > 0 else None
+            if drag is not None and (drag["g"] != g or drag["item"] != str(item)):
+                drag = None
+            if g > 0 and (drag is None or drag["left"] <= 0):
+                return
             target = self.find(msg)
             m = self.machine(target) if target is not None and target.unit else None
             if m is None:
                 return
             if not self.in_reach(target):
                 return self.message("Out of reach")
-            item = msg.get("item")
             half = msg.get("half") == 1
             if item:
-                n = min(inv.get(item, 0), int(msg.get("n", 0)) or stack_size(item))
+                n = min(inv.get(item, 0), drag["left"] if drag else (int(msg.get("n", 0)) or stack_size(item)))
                 n = math.ceil(n / 2) if half else n
                 role = "chest" if "chest" in m["inv"] else ("fuel" if item in FUELS and "fuel" in m["inv"] else "input")
                 if n <= 0 or role not in m["inv"]:
                     return self.message(f"Can't put {item} in there")
                 inv[item] -= n
                 m["inv"][role][item] = m["inv"][role].get(item, 0) + n
+                if drag:
+                    drag["left"] -= n
+                    self.send_reliable({"t": "fst", "g": g, "left": drag["left"]})  # before the slots, as the mod
             else:
                 for role in ("output", "chest"):
                     for k, v in list(m["inv"].get(role, {}).items()):
