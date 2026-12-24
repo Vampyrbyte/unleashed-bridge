@@ -1723,23 +1723,38 @@ function M.tiles_changed(surface, positions)
   if not s.client or surface.index ~= s.surface_index then
     return
   end
-  -- Flat [x, y, tile id, ...], split so a big landfill job doesn't make one huge packet.
-  local list = {}
+  -- One flat [x, y, tile id, ...] list per chunk, in the order the chunks first come up. Each is sent with its
+  -- chunk, so it waits behind a snapshot of that chunk still in the outbox (queue_priority), and that snapshot
+  -- can't put the old tiles back. Split at 1500 numbers so a big landfill job doesn't make one huge packet.
+  local lists, order = {}, {}
   for _, p in pairs(positions) do
+    local x, y = math.floor(p.x), math.floor(p.y)
+    M.touched_at(surface.index, { x = x, y = y })
     if M.is_subscribed(surface, p) then
       M.decoratives_changed(surface, p)
-      local x, y = math.floor(p.x), math.floor(p.y)
-      list[#list + 1] = x
-      list[#list + 1] = y
-      list[#list + 1] = registry.tile_id(surface.get_tile(x, y).name)
-      if #list >= 1500 then
-        transport.send_reliable_priority({ t = "tiles", l = list })
-        list = {}
+      local cx, cy = math.floor(x / CHUNK), math.floor(y / CHUNK)
+      local k = cx .. "," .. cy
+      local e = lists[k]
+      if not e then
+        e = { cx = cx, cy = cy, l = {} }
+        lists[k] = e
+        order[#order + 1] = k
+      end
+      local l = e.l
+      l[#l + 1] = x
+      l[#l + 1] = y
+      l[#l + 1] = registry.tile_id(surface.get_tile(x, y).name)
+      if #l >= 1500 then
+        transport.send_reliable_priority({ t = "tiles", l = l }, cx, cy)
+        e.l = {}
       end
     end
   end
-  if #list > 0 then
-    transport.send_reliable_priority({ t = "tiles", l = list })
+  for _, k in ipairs(order) do
+    local e = lists[k]
+    if #e.l > 0 then
+      transport.send_reliable_priority({ t = "tiles", l = e.l }, e.cx, e.cy)
+    end
   end
 end
 
