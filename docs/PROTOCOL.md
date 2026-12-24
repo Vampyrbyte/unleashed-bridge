@@ -742,7 +742,8 @@ now stands there is a `built` one), and each mined entity is an entry of its own
 `removed` action with its settings as a blueprint). Undo takes what was built away (marks it for
 deconstruction, or destroys a ghost of it) and puts back what was removed (a ghost with the
 settings, the old one's recipe too); redo does the reverse. A new client's numbers start a new
-entry. Without `a` the bridge remembers nothing of a build or a mining, and the client keeps its own
+entry. Undoing or redoing an entry clears its number, so a later build or mining with the same number
+starts a new entry whatever the client sends. Without `a` the bridge remembers nothing of a build or a mining, and the client keeps its own
 undo of them, as before.
 
 `build` with `sf: 1` (Ctrl+Shift+click) builds the held item's entity as a one-entity blueprint

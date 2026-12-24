@@ -430,6 +430,38 @@ local function take_away(act, force)
   end
 end
 
+-- UR1: whether a building that no deconstruction marks stands over the footprint a ghost of `act` would take (its
+-- collision box turned to the direction, shrunk by 0.05), of any force. Only entities some item places count.
+local function blocked(surface, act)
+  local proto = prototypes.entity[act.name]
+  if not proto then
+    return false
+  end
+  local quarters = math.floor((act.direction or 0) % 16 / 4) % 4
+  local box = proto.collision_box
+  local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
+  for _, corner in ipairs({ box.left_top, box.right_bottom,
+    { x = box.left_top.x, y = box.right_bottom.y }, { x = box.right_bottom.x, y = box.left_top.y } }) do
+    local x, y = corner.x, corner.y
+    for _ = 1, quarters do
+      x, y = -y, x
+    end
+    x1, y1, x2, y2 = math.min(x1, x), math.min(y1, y), math.max(x2, x), math.max(y2, y)
+  end
+  local p = act.position
+  for _, e in pairs(surface.find_entities_filtered({
+    area = { { p.x + x1 + 0.05, p.y + y1 + 0.05 }, { p.x + x2 - 0.05, p.y + y2 - 0.05 } },
+  })) do
+    local kind = e.type
+    if kind ~= "character" and kind ~= "item-entity" and kind ~= "entity-ghost" and kind ~= "tile-ghost"
+        and not e.to_be_deconstructed() and e.prototype.items_to_place_this
+        and #e.prototype.items_to_place_this > 0 then
+      return true
+    end
+  end
+  return false
+end
+
 -- Puts back what a build removed (undo of a removed, redo of a built): a real one is unmarked if it is
 -- marked, a ghost of it is left as it is; else a ghost is put there. The settings go on it through a
 -- one-entity blueprint when there are some (a blueprint keeps the recipe, create_entity doesn't).
@@ -446,6 +478,10 @@ local function put_back(act, force)
     return
   end
   if standing(surface, act.position, act.name, act.quality, true)[1] then
+    return
+  end
+  -- UR1: a building that isn't marked stands over the footprint: no ghost there, by blueprint or by create_entity.
+  if blocked(surface, act) then
     return
   end
   local data = act.data or ""
@@ -476,10 +512,16 @@ local function reverse_actions(entry, back)
   end
   for i = first, last, step do
     local act = list[i]
-    if (act.kind == "built") == back then
-      take_away(act, force)
-    else
-      put_back(act, force)
+    -- Each action on its own: one that fails is logged, and the rest still go.
+    local ok, err = pcall(function()
+      if (act.kind == "built") == back then
+        take_away(act, force)
+      else
+        put_back(act, force)
+      end
+    end)
+    if not ok then
+      log("[unleashed-bridge] undo: " .. tostring(err))
     end
   end
 end
@@ -545,6 +587,7 @@ function M.undo(cmd)
   if not entry then
     return puppet.message("That can no longer be undone")
   end
+  entry.a = nil -- the next build or mining with this number starts its own entry
   reverse(entry, true)
 end
 
@@ -554,6 +597,7 @@ function M.redo(cmd)
   if not entry then
     return puppet.message("That can no longer be redone")
   end
+  entry.a = nil -- the next build or mining with this number starts its own entry
   reverse(entry, false)
 end
 

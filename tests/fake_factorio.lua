@@ -5244,6 +5244,40 @@ function F.gui_element(props, mod)
   return e
 end
 
+-- As the game's player build does when it completes a pair of undergrounds or pipe-to-grounds: the plain belts (pipes)
+-- of the force between its ends are mined into the character.
+local function mine_run_between(character, e)
+  if e.type ~= "underground-belt" and e.type ~= "pipe-to-ground" then
+    return
+  end
+  local v = F.dir_vector(e.direction)
+  local item = e.type == "underground-belt" and "transport-belt" or "pipe"
+  for _, sign in ipairs({ 1, -1 }) do
+    for k = 1, 10 do
+      local x, y = e.position.x + sign * v[1] * k, e.position.y + sign * v[2] * k
+      for _, other in ipairs(character.surface.entities) do
+        local paired = other.valid and other.name == e.name and other.position.x == x and other.position.y == y
+          and ((e.type == "underground-belt" and other.belt_to_ground_type ~= e.belt_to_ground_type
+              and other.direction == e.direction)
+            or (e.type == "pipe-to-ground" and other.direction == (e.direction + 8) % 16))
+        if paired then
+          for j = 1, k - 1 do
+            local bx, by = e.position.x + sign * v[1] * j, e.position.y + sign * v[2] * j
+            for _, run in ipairs(character.surface.entities) do
+              if run.valid and run.name == item and run.force == character.force and run.position.x == bx
+                  and run.position.y == by then
+                run.destroy()
+                character.get_main_inventory().insert({ name = item, count = 1 })
+              end
+            end
+          end
+          return
+        end
+      end
+    end
+  end
+end
+
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
   local selected = nil
@@ -5277,8 +5311,11 @@ function F.make_player(character)
       if not place then
         return false
       end
-      return character.surface.can_place_entity({ name = place.name, position = p.position, direction = p.direction,
+      local fits = character.surface.can_place_entity({ name = place.name, position = p.position, direction = p.direction,
         force = character.force, build_check_type = defines.build_check_type.manual })
+      -- A fast replace (a faster belt over a belt) is allowed from the cursor too.
+      return fits or character.surface.can_fast_replace({ name = place.name, position = p.position,
+        direction = p.direction, force = character.force })
     end,
     build_from_cursor = function(p)
       if not this.can_build_from_cursor({ position = p.position, direction = p.direction }) then
@@ -5286,12 +5323,18 @@ function F.make_player(character)
       end
       local place = prototypes.item[cursor.name].place_result
       raise("on_pre_build", { player_index = 1, position = p.position, direction = p.direction or 0 })
-      local built = character.surface.create_entity({ name = place.name, position = p.position,
-        direction = p.direction or 0, force = character.force })
+      local spec = { name = place.name, position = p.position, direction = p.direction or 0, force = character.force }
+      if #character.surface.find_entities_filtered({ position = p.position }) > 0 then
+        spec.fast_replace = true
+        spec.character = character
+      end
+      local built = character.surface.create_entity(spec)
       if built then
-        cursor.count = cursor.count - 1
-        if cursor.count == 0 then
+        mine_run_between(character, built)
+        if cursor.count <= 1 then
           cursor.clear()
+        else
+          cursor.count = cursor.count - 1
         end
         F.player_events[#F.player_events + 1] = "on_built_entity"
         raise("on_built_entity", { entity = built, player_index = 1 })

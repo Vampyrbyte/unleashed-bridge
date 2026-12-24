@@ -235,14 +235,20 @@ local function ghosts_under(surface, proto, position, direction, keep)
   return out
 end
 
-local function destroy_ghosts(ghosts)
+-- Destroys the ghosts a build replaces. `c` and the `proto` built at `position` are given for a real build, whose
+-- replaced ghosts are recorded for undo (UR1; a ghost of the very thing built is filled, not recorded). Without
+-- them (a ghost build) nothing is recorded.
+local function destroy_ghosts(ghosts, c, proto, position)
   for _, g in ipairs(ghosts) do
     if g.valid then
       local removal = tracker.removal_message(g)
       local gp = g.position
+      local same = proto and g.ghost_name == proto.name and gp.x == position.x and gp.y == position.y
+      local act = c and not same and g.force == c.force and history.took(g) or nil
       -- A ghost of a fluid entity: the pipes beside it are looked at next tick (as for a removed real one).
       tracker.neighbours_change(g)
       g.destroy()
+      history.took_done(act)
       if removal then
         transport.send_reliable_priority(removal, math.floor(gp.x / 32), math.floor(gp.y / 32))
       end
@@ -531,10 +537,52 @@ local function build_ghost(c, proto, position, direction, mirror, super, old, ex
   end
 end
 
+-- UR1: a removal read for undo into spot.before. A failure is logged and leaves that one entity out of undo.
+local function note_before(spot, e)
+  local ok, act = pcall(history.removal, e)
+  if ok then
+    spot.before[#spot.before + 1] = { e = e, action = act }
+  else
+    log("[unleashed-bridge] undo: " .. tostring(act))
+  end
+end
+
+-- UR1: the force's plain belts (pipes) on the line through an underground belt or pipe-to-ground at `position`, both
+-- ways along its axis, up to its reach: the run the game mines when the pair is made (clear_between). Read before the
+-- build, so the ones that go are recorded, and the ones left standing are not. Stops at the first tile without one.
+local function line_candidates(surface, c, proto, position, direction)
+  local belt = proto.type == "underground-belt"
+  local horizontal = direction % 8 == 4
+  local sx, sy = horizontal and 1 or 0, horizontal and 0 or 1
+  local out = {}
+  for _, sign in ipairs({ 1, -1 }) do
+    for i = 1, proto.max_underground_distance or 5 do
+      local at = { x = position.x + sign * sx * i, y = position.y + sign * sy * i }
+      local x = only_one(surface, at, belt and "transport-belt" or "pipe")
+      if not (x and x.force == c.force) then
+        break
+      end
+      local plain
+      if belt then
+        plain = x.belt_shape == "straight" and x.direction == direction
+      else
+        plain = plain_pipe(x, at, horizontal)
+      end
+      if not plain then
+        break
+      end
+      out[#out + 1] = x
+    end
+  end
+  return out
+end
+
 -- UR1: what a build finds where it goes, read before anything changes, for undo (history.lua): the entities of
--- the force under the footprint that an item places (each with its removal, read now), and whether the entity
--- or a ghost of this one stands there already (`had`). Filled into `spot` by build_now.
-local function fill_spot(spot, c, proto, position, w, h)
+-- the force under the footprint that an item places (each with its removal, read now), the ghosts of the force
+-- there (replaced by a real build), and whether the entity or a ghost of this one stands there already (`had`).
+-- An entity of this very name, quality and spot (only turned, if anything) is not read. An underground belt or
+-- pipe-to-ground also reads the plain run on its line that the game may mine. Filled into `spot` by build_now.
+local function fill_spot(spot, c, proto, position, w, h, direction, quality)
   local surface = puppet.surface(c)
   spot.proto, spot.position = proto, position
   spot.before = {}
@@ -542,12 +590,29 @@ local function fill_spot(spot, c, proto, position, w, h)
   for _, e in pairs(surface.find_entities_filtered({
     area = { { position.x - hx, position.y - hy }, { position.x + hx, position.y + hy } },
   })) do
-    if e.type ~= "character" and e.type ~= "item-entity" and e.type ~= "entity-ghost" and e.type ~= "tile-ghost"
-        and e.force == c.force then
-      local items = e.prototype.items_to_place_this
-      if items and #items > 0 then
-        spot.before[#spot.before + 1] = { e = e, action = history.removal(e) }
+    if e.type ~= "character" and e.type ~= "item-entity" and e.type ~= "tile-ghost" and e.force == c.force then
+      if e.type == "entity-ghost" then
+        if not (e.ghost_name == proto.name and e.position.x == position.x and e.position.y == position.y) then
+          note_before(spot, e)
+        end
+      else
+        local items = e.prototype.items_to_place_this
+        local kept = e.name == proto.name and e.position.x == position.x and e.position.y == position.y
+          and quality_name(e) == quality
+        if items and #items > 0 and not kept then
+          note_before(spot, e)
+        end
       end
+    end
+  end
+  if proto.type == "underground-belt" or proto.type == "pipe-to-ground" then
+    local ok, list = pcall(line_candidates, surface, c, proto, position, direction)
+    if ok then
+      for _, x in ipairs(list) do
+        note_before(spot, x)
+      end
+    else
+      log("[unleashed-bridge] undo: " .. tostring(list))
     end
   end
   local real = same_entity(surface, proto, position)
@@ -564,10 +629,20 @@ local function has_action(list, act)
   return false
 end
 
+-- UR1: the "built" action of an entity or ghost, or nil (logged) when it can't be read.
+local function built_action(e)
+  local ok, act = pcall(history.built, e)
+  if ok then
+    return act
+  end
+  log("[unleashed-bridge] undo: " .. tostring(act))
+  return nil
+end
+
 -- UR1: the actions of one build (history.build_actions): what it took away (`taken`), then what the spot held
--- that is gone now and wasn't taken already, then what now stands there as "built": a real entity when none of
--- this name stood there or one of the removed did, else a ghost when none stood. Turning the same entity, or a
--- refused build, makes none. Vehicles aren't recorded.
+-- that is gone now and wasn't taken already, then what now stands there as "built": a real entity of the force when
+-- none of this name stood there or one of the removed did, else a ghost of the force when none stood. Turning the
+-- same entity, or a refused build, makes none. Vehicles aren't recorded.
 local function record_build(c, a, spot, taken)
   local actions = taken
   local proto = spot.proto
@@ -586,11 +661,21 @@ local function record_build(c, a, spot, taken)
       end
     end
     local real = same_entity(surface, proto, spot.position)
+    if real and real.force ~= c.force then
+      real = nil
+    end
     local ghost = ghost_at(surface, proto, spot.position)
+    if ghost and ghost.force ~= c.force then
+      ghost = nil
+    end
+    local now = nil
     if real and (not spot.had.real or removed_here) then
-      actions[#actions + 1] = history.built(real)
+      now = built_action(real)
     elseif ghost and not spot.had.ghost then
-      actions[#actions + 1] = history.built(ghost)
+      now = built_action(ghost)
+    end
+    if now then
+      actions[#actions + 1] = now
     end
   end
   history.build_actions(c, a, actions)
@@ -653,8 +738,9 @@ local function build_now(cmd, spot)
       return puppet.message("Rolling stock goes on rails")
     end
   end
-  if spot then
-    local ok, err = pcall(fill_spot, spot, c, proto, position, w, h)
+  -- A real build out of reach is refused below, so it records nothing: the spot is read only for a ghost or in reach.
+  if spot and (cmd.ghost == 1 or distance(c.position, position) <= c.build_distance + REACH_SLACK) then
+    local ok, err = pcall(fill_spot, spot, c, proto, position, w, h, direction, quality)
     if not ok then
       log("[unleashed-bridge] undo: " .. tostring(err))
     end
@@ -764,7 +850,7 @@ local function build_now(cmd, spot)
     local under = ghosts_under(surface, proto, position, direction, ghost_at(surface, proto, position))
     entity = surface.create_entity(spec)
     if entity then
-      destroy_ghosts(under)
+      destroy_ghosts(under, c, proto, position)
       for _, g in ipairs(gone) do
         if not g.old.valid then
           if g.removal then
@@ -789,7 +875,7 @@ local function build_now(cmd, spot)
     local under = ghosts_under(surface, proto, position, direction, ghost_at(surface, proto, position))
     entity = surface.create_entity(spec)
     if entity then
-      destroy_ghosts(under)
+      destroy_ghosts(under, c, proto, position)
     end
   else
     -- Space Age: the planet's pressure, gravity or magnetic field may be what forbids it.
