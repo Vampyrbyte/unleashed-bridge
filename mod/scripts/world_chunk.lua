@@ -36,6 +36,88 @@ local function pipe_mask(entity)
   return mask
 end
 
+-- The four sides, as the bits of `pc` and `jn` (1 north, 2 east, 4 south, 8 west), with the offset of the tile beside
+-- each and whether the side runs north-south.
+local SIDES = {
+  { bit = 1, dx = 0, dy = -1, vertical = true },
+  { bit = 2, dx = 1, dy = 0, vertical = false },
+  { bit = 4, dx = 0, dy = 1, vertical = true },
+  { bit = 8, dx = -1, dy = 0, vertical = false },
+}
+local SIDE_BIT = { north = 1, east = 2, south = 4, west = 8 }
+
+-- Whether a direction (defines.direction, 16 of them) leads north or south.
+local function runs_north_south(direction)
+  return direction == defines.direction.north or direction == defines.direction.south
+end
+
+-- Which sides a wall or gate (or a ghost of one) joins, as bits (jn): a wall 1, 2, 4, 8 (north, east, south, west),
+-- a gate 16, 32, 64, 128. A real one asks the game. A ghost looks at the tiles beside it: a wall counts on every
+-- side, a gate only along its line, and a gate ghost has only the two sides along its own line.
+local function wall_sides(entity)
+  local bits = 0
+  if entity.type ~= "entity-ghost" then
+    local nb = entity.wall_neighbours
+    for name, bit in pairs(SIDE_BIT) do
+      local o = nb[name]
+      if o and o.unit_number ~= entity.unit_number then
+        local kind = o.type == "entity-ghost" and o.ghost_type or o.type
+        bits = bit32.bor(bits, kind == "gate" and bit * 16 or bit)
+      end
+    end
+    return bits
+  end
+  local kind = entity.ghost_type
+  local line = runs_north_south(entity.direction)
+  local p = entity.position
+  local px, py = math.floor(p.x), math.floor(p.y)
+  -- One search over the tile and the ring around it; each wall, gate or ghost in the ring goes onto the side it stands
+  -- on (its tile is one step from this one's). The first found on a side counts.
+  local found = {}
+  for _, o in pairs(entity.surface.find_entities_filtered({
+      area = { { px - 1, py - 1 }, { px + 2, py + 2 } }, type = { "wall", "gate", "entity-ghost" } })) do
+    local okind = o.type == "entity-ghost" and o.ghost_type or o.type
+    local dx, dy = math.floor(o.position.x) - px, math.floor(o.position.y) - py
+    if registry.is_wall(okind) then
+      for i, side in ipairs(SIDES) do
+        if side.dx == dx and side.dy == dy and not found[i] then
+          found[i] = { o = o, kind = okind }
+        end
+      end
+    end
+  end
+  for i, side in ipairs(SIDES) do
+    local f = found[i]
+    if f and (kind ~= "gate" or side.vertical == line) then
+      if f.kind == "wall" then
+        bits = bit32.bor(bits, side.bit)
+      elseif side.vertical == runs_north_south(f.o.direction) then
+        bits = bit32.bor(bits, side.bit * 16)
+      end
+    end
+  end
+  return bits
+end
+
+-- Which sides a heat pipe (or a ghost of one) joins, as bits (jn): the sides whose neighbouring tile's centre lies
+-- in a heat neighbour's box, rounded outwards to whole tiles.
+local function heat_sides(entity)
+  local p = entity.position
+  local bits = 0
+  for _, n in ipairs(entity.heat_neighbours) do
+    local b = n.bounding_box
+    local l, t = math.floor(b.left_top.x), math.floor(b.left_top.y)
+    local r, bt = math.ceil(b.right_bottom.x), math.ceil(b.right_bottom.y)
+    for _, side in ipairs(SIDES) do
+      local cx, cy = p.x + side.dx, p.y + side.dy
+      if cx >= l and cx <= r and cy >= t and cy <= bt then
+        bits = bit32.bor(bits, side.bit)
+      end
+    end
+  end
+  return bits
+end
+
 -- Which pipe connections of a fluid entity are joined to something (fk) and which are open (fo), as
 -- offsets from its position in 1/256 tiles, flat [x1, y1, x2, y2, ...]. Only ordinary connections count
 -- (a pipe-to-ground's underground side isn't one). Nil when it has neither.
@@ -72,6 +154,35 @@ local function with_ends(x, entity)
     for k, v in pairs(ends) do
       x[k] = v
     end
+  end
+  return x
+end
+
+-- Adds a pipe's (or a pipe ghost's) pc to the extras `x` (made when needed), or returns `x` unchanged.
+local function with_mask(x, entity)
+  local ok, mask = pcall(pipe_mask, entity)
+  if ok then
+    x = x or {}
+    x.pc = mask
+  end
+  return x
+end
+
+-- Adds the sides a wall, gate or heat pipe (or a ghost of one) joins (jn) to `x`, when there are any.
+local function with_joins(x, entity, t)
+  local kind = t == "entity-ghost" and entity.ghost_type or t
+  local sides
+  if registry.is_wall(kind) then
+    sides = wall_sides
+  elseif kind == "heat-pipe" then
+    sides = heat_sides
+  else
+    return x
+  end
+  local ok, bits = pcall(sides, entity)
+  if ok and bits and bits ~= 0 then
+    x = x or {}
+    x.jn = bits
   end
   return x
 end
@@ -225,12 +336,18 @@ local function extra_of_type(entity, t)
   if registry.is_fluid(t) then
     x = with_ends(x, entity)
   end
-  -- A ghost of such an entity says the same, as the real one would (its pipes and pipes-to-ground too, but not
-  -- a plain pipe's: those have neither fk nor fo).
-  if t == "entity-ghost" and registry.ghost_has_ends(entity.ghost_type) then
-    x = with_ends(x, entity)
+  if t == "entity-ghost" then
+    -- A ghost of such an entity says the same, as the real one would (its pipes and pipes-to-ground too, but not
+    -- a plain pipe's: those have neither fk nor fo).
+    if registry.ghost_has_ends(entity.ghost_type) then
+      x = with_ends(x, entity)
+    end
+    -- A ghost of a pipe says which sides it joins (pc), as its real one does.
+    if registry.is_pipe(entity.ghost_type) then
+      x = with_mask(x, entity)
+    end
   end
-  return x
+  return with_joins(x, entity, t)
 end
 
 local function quality_of(entity)

@@ -69,6 +69,9 @@ local PIPE_TYPES = { "pipe", "infinity-pipe", "pipe-to-ground" }
 -- Entities with a heat buffer (2.x: heat pipes, reactors, heat interfaces).
 local HEAT_TYPES = { "heat-pipe", "reactor", "heat-interface" }
 
+-- Walls and gates: the client joins their pictures to the walls and gates beside them (jn).
+local WALL_TYPES = { "wall", "gate" }
+
 -- Entities whose wires are watched near the focus: 2.x raises no event when a wire is added
 -- between two existing entities.
 local WIRED_TYPES = {
@@ -153,10 +156,24 @@ local function build()
   c.rolling_stock_types = existing(ROLLING_STOCK_TYPES, c.present)
   c.pipe_types = existing(PIPE_TYPES, c.present)
   c.heat_types = existing(HEAT_TYPES, c.present)
+  c.heat_set = {}
+  for _, t in pairs(c.heat_types) do
+    c.heat_set[t] = true
+  end
   c.wired_types = existing(WIRED_TYPES, c.present)
   c.fluid_set = {}
   for _, t in pairs(c.fluid_types) do
     c.fluid_set[t] = true
+  end
+  -- Every type whose neighbours' records depend on it (is_joined), each once: a reactor is in two lists.
+  c.joined_types, c.joined_set = {}, {}
+  for _, list in ipairs({ c.fluid_types, c.heat_types, existing(WALL_TYPES, c.present) }) do
+    for _, t in ipairs(list) do
+      if not c.joined_set[t] then
+        c.joined_set[t] = true
+        c.joined_types[#c.joined_types + 1] = t
+      end
+    end
   end
   c.pipe_set = {}
   for _, t in pairs(c.pipe_types) do
@@ -421,6 +438,22 @@ end
 
 function M.heat_types()
   return get().heat_types
+end
+
+-- A wall or a gate (their records say which sides they join: jn).
+function M.is_wall(type_name)
+  return type_name == "wall" or type_name == "gate"
+end
+
+-- Whether the records of the neighbours of this type depend on it: a fluid, heat or wall type. Their
+-- neighbours are re-sent when one is built, changed or removed (tracker.lua).
+function M.is_joined(type_name)
+  return M.is_fluid(type_name) or get().heat_set[type_name] == true or M.is_wall(type_name)
+end
+
+-- The joined types that exist in this game, each once.
+function M.joined_types()
+  return get().joined_types
 end
 
 function M.wired_types()
