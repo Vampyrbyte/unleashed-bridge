@@ -237,6 +237,8 @@ local function destroy_ghosts(ghosts)
     if g.valid then
       local removal = tracker.removal_message(g)
       local gp = g.position
+      -- A ghost of a fluid entity: the pipes beside it are looked at next tick (as for a removed real one).
+      tracker.neighbours_change(g)
       g.destroy()
       if removal then
         transport.send_reliable_priority(removal, math.floor(gp.x / 32), math.floor(gp.y / 32))

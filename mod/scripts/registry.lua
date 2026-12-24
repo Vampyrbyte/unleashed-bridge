@@ -413,6 +413,12 @@ function M.is_fluid(type_name)
   return get().fluid_set[type_name] == true
 end
 
+-- Whether a ghost of this fluid type has connections of its own to send (fk / fo). A plain pipe's ghost has none:
+-- its record carries neither, so it isn't sent again when a neighbour changes (its neighbours' pc still count it).
+function M.ghost_has_ends(ghost_type)
+  return M.is_fluid(ghost_type) and ghost_type ~= "pipe" and ghost_type ~= "infinity-pipe"
+end
+
 function M.heat_types()
   return get().heat_types
 end

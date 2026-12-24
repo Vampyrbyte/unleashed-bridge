@@ -63,47 +63,70 @@ local function refresh_neighbour_belts(entity)
   end
 end
 
+-- The type whose fluid boxes an entity has: its ghost's type for a ghost, its own otherwise.
+local function fluid_type_of(entity)
+  if entity.type == "entity-ghost" then
+    return entity.ghost_type
+  end
+  return entity.type
+end
+
 -- Pipes next to an entity with fluid boxes connect to it (or stop connecting when it goes), so
--- their records change; so do the other fluid entities beside it (their fk / fo, FL1). Removals are
--- looked at next tick, once the entity is gone. `except` (the entity that changed, while it still
--- exists) is left out: its own record is sent by the caller, as refresh_neighbour_belts does.
+-- their records change; so do the other fluid entities beside it (their fk / fo, FL1), and the ghosts
+-- of fluid entities: a ghost connects as a real entity does. Removals are looked at next tick, once
+-- the entity is gone. `except` (the entity that changed, while it still exists) is left out: its own
+-- record is sent by the caller, as refresh_neighbour_belts does.
 local function refresh_pipes_near(surface, box, except)
   local types = registry.fluid_types()
   if #types == 0 then
     return
   end
-  local pipes = surface.find_entities_filtered({
-    area = { { box.left_top.x - 1, box.left_top.y - 1 }, { box.right_bottom.x + 1, box.right_bottom.y + 1 } },
-    type = types,
-  })
+  local area = { { box.left_top.x - 1, box.left_top.y - 1 }, { box.right_bottom.x + 1, box.right_bottom.y + 1 } }
+  local pipes = surface.find_entities_filtered({ area = area, type = types })
   for _, pipe in pairs(pipes) do
     if pipe ~= except and watched(pipe) then
       send_entity("upd", pipe)
     end
   end
+  -- Ghosts with connections of their own (not a plain pipe's, which carry neither fk nor fo).
+  for _, ghost in pairs(surface.find_entities_filtered({ area = area, type = "entity-ghost" })) do
+    if ghost ~= except and registry.ghost_has_ends(ghost.ghost_type) and watched(ghost) then
+      send_entity("upd", ghost)
+    end
+  end
 end
 
--- Only with a client: tracker.tick, which empties `pipe_refresh`, runs only then, and the list is
--- saved with the game (on a server nobody plays through, it grew with every pipe removed).
-local function fluid_neighbours_changed(entity, later)
-  if not (storage.f3d.client and entity and entity.valid and registry.is_fluid(entity.type)) then
-    return
-  end
-  -- Only pipes the client watches are sent (watched: a client, its surface), and tick() only runs
-  -- with a client: without this every fluid entity removed on a server with no client connected
-  -- was queued in storage until the next handshake, and every one built anywhere searched its box.
+-- What a fluid entity's neighbours are looked at with, next tick (`pipe_refresh`): its surface and box. Nil when
+-- nothing is to be looked at. Only with a client: tick() empties `pipe_refresh` only then, and the list is saved
+-- with the game (on a server nobody plays through, it grew with every pipe removed). Only pipes the client watches
+-- are sent (watched: a client, its surface), so an entity elsewhere is left out too: without this, every fluid
+-- entity removed on a server with no client connected was queued until the next handshake.
+local function refresh_entry(entity)
   local s = storage.f3d
-  if not (s.client and entity.surface.index == s.surface_index) then
-    return
+  if not (s.client and entity and entity.valid and registry.is_fluid(fluid_type_of(entity))
+      and entity.surface.index == s.surface_index) then
+    return nil
   end
   local b = entity.bounding_box
+  return {
+    surface = entity.surface.index,
+    box = { left_top = { x = b.left_top.x, y = b.left_top.y }, right_bottom = { x = b.right_bottom.x, y = b.right_bottom.y } },
+  }
+end
+
+local function queue_refresh(entry)
+  local s = storage.f3d
+  s.pipe_refresh[#s.pipe_refresh + 1] = entry
+end
+
+local function fluid_neighbours_changed(entity, later)
   if later then
-    s.pipe_refresh[#s.pipe_refresh + 1] = {
-      surface = entity.surface.index,
-      box = { left_top = { x = b.left_top.x, y = b.left_top.y }, right_bottom = { x = b.right_bottom.x, y = b.right_bottom.y } },
-    }
-  else
-    refresh_pipes_near(entity.surface, b, entity)
+    local entry = refresh_entry(entity)
+    if entry then
+      queue_refresh(entry)
+    end
+  elseif refresh_entry(entity) then
+    refresh_pipes_near(entity.surface, entity.bounding_box, entity)
   end
 end
 
@@ -475,8 +498,13 @@ end
 -- Deconstructing an area (planner, shortcut, cut) deletes the ghosts in it at once and raises no
 -- event for them, so `act` runs between a look at the ghosts before and after: those gone get `del`.
 function M.deconstructing(surface, area, force, act)
-  local before = {}
+  local before, fluid = {}, {}
   for _, g in pairs(surface.find_entities_filtered({ area = area, type = { "entity-ghost", "tile-ghost" }, force = force })) do
+    -- A fluid ghost's neighbours are looked at next tick, if act removes it: its box is kept now, while it is valid.
+    local entry = refresh_entry(g)
+    if entry then
+      fluid[#fluid + 1] = { g, entry }
+    end
     local msg = M.removal_message(g)
     if msg then
       local p = g.position
@@ -487,6 +515,11 @@ function M.deconstructing(surface, area, force, act)
   for _, b in ipairs(before) do
     if not b[1].valid then
       transport.send_reliable_priority(b[2], b[3], b[4])
+    end
+  end
+  for _, f in ipairs(fluid) do
+    if not f[1].valid then
+      queue_refresh(f[2])
     end
   end
 end
@@ -636,6 +669,11 @@ function M.register()
     defines.events.on_resource_depleted,
   }, function(event)
     M.removed(event.entity)
+  end)
+  -- A player's planner removes a ghost (before it is gone): the pipes beside it are looked at next tick. Item
+  -- request proxies come here too; neighbours_change does nothing for them.
+  script.on_event(defines.events.on_pre_ghost_deconstructed, function(event)
+    M.neighbours_change(event.ghost)
   end)
   -- on_entity_died is registered by combat.lua, which also tells the client about the death.
   -- What a building leaves when destroyed: its remnants, sent like a new entity.

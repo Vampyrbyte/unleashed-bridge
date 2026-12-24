@@ -64,6 +64,18 @@ local function fluid_ends(entity)
   return out
 end
 
+-- Adds an entity's fk / fo (fluid_ends) to the extras `x` (made when needed), or returns `x` unchanged.
+local function with_ends(x, entity)
+  local ok, ends = pcall(fluid_ends, entity)
+  if ok and ends then
+    x = x or {}
+    for k, v in pairs(ends) do
+      x[k] = v
+    end
+  end
+  return x
+end
+
 -- Types whose colour the player sets (the client tints their paint with it).
 local PAINTED = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true,
   ["train-stop"] = true, ["character-corpse"] = true }
@@ -203,12 +215,7 @@ local function extra_of_type(entity, t)
     -- A pipe to ground also says which ordinary connections are joined (fk) and open (fo): the client
     -- draws its pipe cover on an open end. Plain pipes draw their ends with their own pictures.
     if t == "pipe-to-ground" then
-      local oke, ends = pcall(fluid_ends, entity)
-      if oke and ends then
-        for k, v in pairs(ends) do
-          x[k] = v
-        end
-      end
+      x = with_ends(x, entity)
     end
     return x
   end
@@ -216,13 +223,12 @@ local function extra_of_type(entity, t)
   -- Machines and other non-pipe fluid entities say which connections are joined (fk) and open (fo), so
   -- the client draws their pipe covers from the game's state (FL1).
   if registry.is_fluid(t) then
-    local ok, ends = pcall(fluid_ends, entity)
-    if ok and ends then
-      x = x or {}
-      for k, v in pairs(ends) do
-        x[k] = v
-      end
-    end
+    x = with_ends(x, entity)
+  end
+  -- A ghost of such an entity says the same, as the real one would (its pipes and pipes-to-ground too, but not
+  -- a plain pipe's: those have neither fk nor fo).
+  if t == "entity-ghost" and registry.ghost_has_ends(entity.ghost_type) then
+    x = with_ends(x, entity)
   end
   return x
 end
