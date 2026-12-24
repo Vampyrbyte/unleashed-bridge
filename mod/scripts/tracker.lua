@@ -63,22 +63,35 @@ local function refresh_neighbour_belts(entity)
   end
 end
 
+-- The type whose fluid boxes an entity has: its ghost's type for a ghost, its own otherwise.
+local function fluid_type_of(entity)
+  if entity.type == "entity-ghost" then
+    return entity.ghost_type
+  end
+  return entity.type
+end
+
 -- Pipes next to an entity with fluid boxes connect to it (or stop connecting when it goes), so
--- their records change; so do the other fluid entities beside it (their fk / fo, FL1). Removals are
--- looked at next tick, once the entity is gone. `except` (the entity that changed, while it still
--- exists) is left out: its own record is sent by the caller, as refresh_neighbour_belts does.
+-- their records change; so do the other fluid entities beside it (their fk / fo, FL1), and the ghosts
+-- of fluid entities: a ghost connects as a real entity does. Removals are looked at next tick, once
+-- the entity is gone. `except` (the entity that changed, while it still exists) is left out: its own
+-- record is sent by the caller, as refresh_neighbour_belts does.
 local function refresh_pipes_near(surface, box, except)
   local types = registry.fluid_types()
   if #types == 0 then
     return
   end
-  local pipes = surface.find_entities_filtered({
-    area = { { box.left_top.x - 1, box.left_top.y - 1 }, { box.right_bottom.x + 1, box.right_bottom.y + 1 } },
-    type = types,
-  })
+  local area = { { box.left_top.x - 1, box.left_top.y - 1 }, { box.right_bottom.x + 1, box.right_bottom.y + 1 } }
+  local pipes = surface.find_entities_filtered({ area = area, type = types })
   for _, pipe in pairs(pipes) do
     if pipe ~= except and watched(pipe) then
       send_entity("upd", pipe)
+    end
+  end
+  -- Ghosts of fluid entities (ghost_type is the fluid type): the same, with the same rules.
+  for _, ghost in pairs(surface.find_entities_filtered({ area = area, type = "entity-ghost" })) do
+    if ghost ~= except and registry.is_fluid(ghost.ghost_type) and watched(ghost) then
+      send_entity("upd", ghost)
     end
   end
 end
@@ -86,7 +99,7 @@ end
 -- Only with a client: tracker.tick, which empties `pipe_refresh`, runs only then, and the list is
 -- saved with the game (on a server nobody plays through, it grew with every pipe removed).
 local function fluid_neighbours_changed(entity, later)
-  if not (storage.f3d.client and entity and entity.valid and registry.is_fluid(entity.type)) then
+  if not (storage.f3d.client and entity and entity.valid and registry.is_fluid(fluid_type_of(entity))) then
     return
   end
   -- Only pipes the client watches are sent (watched: a client, its surface), and tick() only runs
@@ -477,6 +490,8 @@ end
 function M.deconstructing(surface, area, force, act)
   local before = {}
   for _, g in pairs(surface.find_entities_filtered({ area = area, type = { "entity-ghost", "tile-ghost" }, force = force })) do
+    -- A ghost of a fluid entity may be the pipe beside a pipe that stays: looked at next tick, as a real one is.
+    fluid_neighbours_changed(g, true)
     local msg = M.removal_message(g)
     if msg then
       local p = g.position
@@ -636,6 +651,11 @@ function M.register()
     defines.events.on_resource_depleted,
   }, function(event)
     M.removed(event.entity)
+  end)
+  -- A player's planner removes a ghost (before it is gone): the pipes beside it are looked at next tick. Item
+  -- request proxies come here too; neighbours_change does nothing for them.
+  script.on_event(defines.events.on_pre_ghost_deconstructed, function(event)
+    M.neighbours_change(event.ghost)
   end)
   -- on_entity_died is registered by combat.lua, which also tells the client about the death.
   -- What a building leaves when destroyed: its remnants, sent like a new entity.

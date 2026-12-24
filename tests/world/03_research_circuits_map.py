@@ -2319,3 +2319,82 @@ for e in (p1, lamp2, lamp3, hot, pa, pb):
 tick(2)
 take()
 
+# --- ghosts of fluid entities: their fk / fo, and what joins them (GP1) -----------------------------------
+# A pipe-to-ground ghost facing north at (gx, gy), in free ground in the chunk the client watches (chunk 0, 0, where
+# the pipes above are). Its ghosts' records come as add / upd like the real one's, matched by prototype and
+# position (a ghost has no unit number here).
+gx, gy = 8.5, 22.5
+
+
+def ghost_recs(msgs, kind, x, y):
+    return [m["e"] for m in of_type(msgs, kind) if m["e"][1] == eid["entity-ghost"] and m["e"][2:4] == [fixed(x), fixed(y)]]
+
+
+def ghost_ends(rec):
+    return rec[5] if len(rec) > 5 else {}
+
+
+ghost_ptg = spawn("entity-ghost", gx, gy, force="player", inner_name="pipe-to-ground", direction=0)
+F["raise"]("script_raised_built", lua.table_from({"entity": ghost_ptg}))
+tick(2)
+adds = ghost_recs(take(), "add", gx, gy)
+check(adds and ghost_ends(adds[0]).get("fo") == [0, fixed(-1)] and "fk" not in ghost_ends(adds[0]),
+      f"GP1: a lone pipe-to-ground ghost facing north has fo at its north neighbour and no fk: {adds}")
+# A real pipe built on its open side joins it: the ghost is sent again with fk there and no fo.
+p_n = spawn("pipe", gx, gy - 1, force="player")
+F["raise"]("script_raised_built", lua.table_from({"entity": p_n}))
+tick(2)
+upds = ghost_recs(take(), "upd", gx, gy)
+check(upds and ghost_ends(upds[-1]).get("fk") == [0, fixed(-1)] and "fo" not in ghost_ends(upds[-1]),
+      f"GP1: a pipe built on the ghost's open side updates it with fk and no fo: {upds}")
+# The pipe removed: the ghost's open end is back.
+F["raise"]("script_raised_destroy", lua.table_from({"entity": p_n}))
+p_n.destroy()
+tick(2)
+upds = ghost_recs(take(), "upd", gx, gy)
+check(upds and ghost_ends(upds[-1]).get("fo") == [0, fixed(-1)] and "fk" not in ghost_ends(upds[-1]),
+      f"GP1: the pipe removed updates the ghost with fo again: {upds}")
+# A second pipe-to-ground ghost facing it (south, at the first's north): both are joined.
+ghost_b = spawn("entity-ghost", gx, gy - 1, force="player", inner_name="pipe-to-ground", direction=8)
+F["raise"]("script_raised_built", lua.table_from({"entity": ghost_b}))
+tick(2)
+msgs = take()
+first_upd = ghost_recs(msgs, "upd", gx, gy)
+second_add = ghost_recs(msgs, "add", gx, gy - 1)
+check(first_upd and ghost_ends(first_upd[-1]).get("fk") == [0, fixed(-1)] and "fo" not in ghost_ends(first_upd[-1])
+      and second_add and ghost_ends(second_add[0]).get("fk") == [0, fixed(1)],
+      f"GP1: two facing pipe-to-ground ghosts both say fk: {first_upd} {second_add}")
+# The second removed by the client's deconstruct command (a decon over its tile): the first is sent with fo.
+send({"t": "decon", "i": 0, "x1": fixed(gx - 0.4), "y1": fixed(gy - 1.4), "x2": fixed(gx + 0.4), "y2": fixed(gy - 0.6)})
+tick(2)
+msgs = take()
+upds = ghost_recs(msgs, "upd", gx, gy)
+check(not ghost_b.valid and upds and ghost_ends(upds[-1]).get("fo") == [0, fixed(-1)] and "fk" not in ghost_ends(upds[-1]),
+      f"GP1: a ghost removed by the client's deconstruct command updates the other with fo: {upds}")
+# The same pair again, the second removed through on_pre_ghost_deconstructed (a player's planner).
+ghost_b = spawn("entity-ghost", gx, gy - 1, force="player", inner_name="pipe-to-ground", direction=8)
+F["raise"]("script_raised_built", lua.table_from({"entity": ghost_b}))
+tick(2)
+take()
+F["raise"]("on_pre_ghost_deconstructed", lua.table_from({"ghost": ghost_b}))
+ghost_b.destroy()
+tick(2)
+upds = ghost_recs(take(), "upd", gx, gy)
+check(upds and ghost_ends(upds[-1]).get("fo") == [0, fixed(-1)] and "fk" not in ghost_ends(upds[-1]),
+      f"GP1: on_pre_ghost_deconstructed updates the other ghost with fo: {upds}")
+# Ghosts with no fk or fo at all: a plain pipe's (pc is for real pipes only), and a chest's.
+ghost_plain = spawn("entity-ghost", gx + 3, gy, force="player", inner_name="pipe", direction=0)
+ghost_chest = spawn("entity-ghost", gx + 5, gy, force="player", inner_name="wooden-chest", direction=0)
+for e in (ghost_plain, ghost_chest):
+    F["raise"]("script_raised_built", lua.table_from({"entity": e}))
+tick(2)
+msgs = take()
+plain_rec = ghost_recs(msgs, "add", gx + 3, gy)
+chest_rec = ghost_recs(msgs, "add", gx + 5, gy)
+check(plain_rec and chest_rec and not ({"fk", "fo"} & set(ghost_ends(plain_rec[0]))) and not ({"fk", "fo"} & set(ghost_ends(chest_rec[0]))),
+      f"GP1: a plain pipe's ghost and a chest's ghost have neither fk nor fo: {plain_rec} {chest_rec}")
+for e in (ghost_ptg, ghost_plain, ghost_chest):
+    e.destroy()
+tick(2)
+take()
+

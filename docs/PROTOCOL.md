@@ -454,11 +454,12 @@ deconstruction; `"up"`: marked for upgrade, the target's prototype id. `"pc"`: o
 infinity pipes and pipes-to-ground, the sides they connect on as a bitmask (1 north, 2 east,
 4 south, 8 west; ordinary connections to something, not a pipe-to-ground's underground side).
 `"fk"` and `"fo"`: on other fluid entities (machines, pumps, boilers, tanks and the like) and on pipes-to-ground
-(besides `pc`), the offsets of
+(besides `pc`), and on entity ghosts of those (a ghost of a pipe-to-ground too), the offsets of
 their joined (`fk`) and open (`fo`) ordinary pipe connections, each a flat list `[x1, y1, x2, y2, ...]` of
-integers in 1/256 tiles from the entity's position. Either is omitted when empty, and neither is sent for plain pipes.
-A fluid entity built, changed or removed beside a fluid entity re-sends the neighbours (`upd`), so their `fk` and
-`fo` follow it.
+integers in 1/256 tiles from the entity's position. Either is omitted when empty, and neither is sent for plain pipes
+or their ghosts. A ghost and what stands beside it can be joined both ways: a real pipe beside a pipe-to-ground ghost
+joins it, and the ghost joins a real pipe-to-ground or pipe beside it. A fluid entity built, changed or removed beside
+a fluid entity, or a fluid ghost built or removed, re-sends the neighbours (`upd`), so their `fk` and `fo` follow it.
 `"mr": 1`: on an entity flipped (H / V, `LuaEntity.mirroring`), real or ghost; omitted otherwise. The client mirrors
 its fluid connections' picture with it. A flip sends the entity's `upd`, and a flipped entity's `add` carries it.
 `"col"`: on locomotives, wagons, train stops and characters' corpses, the colour the player gave it, `[r, g, b]` 0-255 (a train stop nobody painted has its prototype's). A repaint sends `upd`.

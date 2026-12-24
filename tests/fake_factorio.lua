@@ -156,7 +156,7 @@ local event_names = {
   "on_player_built_tile", "on_robot_built_tile", "on_space_platform_built_tile",
   "on_player_mined_tile", "on_robot_mined_tile", "on_space_platform_mined_tile",
   "script_raised_set_tiles", "on_chunk_generated", "on_chunk_charted", "on_chunk_deleted", "on_entity_damaged", "on_research_finished",
-  "on_research_reversed", "on_marked_for_deconstruction", "on_cancelled_deconstruction",
+  "on_research_reversed", "on_marked_for_deconstruction", "on_cancelled_deconstruction", "on_pre_ghost_deconstructed",
   "on_marked_for_upgrade", "on_cancelled_upgrade", "on_chart_tag_added", "on_chart_tag_modified",
   "on_chart_tag_removed", "on_entity_renamed", "on_console_chat", "on_rocket_launch_ordered",
   "on_space_platform_changed_state", "on_tower_planted_seed", "on_tower_pre_mined_plant",
@@ -2435,7 +2435,10 @@ local function make_entity(surface, params)
   -- harness fills them (F.set_fluid, F.connect). 2.1 has no LuaEntity.fluidbox: storages are read
   -- by index with get_fluid / get_fluid_capacity up to fluids_count, and written with set_fluid.
   local boxes, capacities = {}, {}
-  local box_count = (proto.type == "pipe" or proto.type == "pipe-to-ground" or proto.type == "storage-tank") and 1 or 0
+  -- A ghost of a pipe or a pipe to ground has the fluid box and connections its real one has; other ghosts none.
+  local kind = proto.type == "entity-ghost" and data.ghost_type or proto.type
+  local box_count = (kind == "pipe" or kind == "pipe-to-ground" or (proto.type ~= "entity-ghost" and kind == "storage-tank"))
+      and 1 or 0
   local function storage_index(i)
     assert(type(i) == "number" and i >= 1 and i <= box_count, "fluid storage index out of range: " .. tostring(i))
   end
@@ -2765,8 +2768,8 @@ local function make_entity(surface, params)
     data.artillery_auto_targeting = true
   elseif t == "heat-pipe" then
     data.temperature = params.temperature or 15
-  elseif t == "pipe" then
-    -- 2.x: a pipe's four ordinary connections, each to whatever pipe stands on the next tile.
+  elseif kind == "pipe" then
+    -- 2.x: a pipe's four ordinary connections, each to whatever pipe stands on the next tile (a ghost of one too).
     data.get_fluid_box_pipe_connections = function(i)
       assert(i == 1, "get_fluid_box_pipe_connections: a pipe has one fluid box")
       local out = {}
@@ -2774,8 +2777,8 @@ local function make_entity(surface, params)
         local tx, ty = data.position.x + d[1], data.position.y + d[2]
         local target = nil
         for _, other in ipairs(surface.entities) do
-          if other.valid and other.position.x == tx and other.position.y == ty and (other.type == "pipe"
-              or (other.type == "pipe-to-ground" and F.faces(other, data.position))) then
+          if other.valid and other.position.x == tx and other.position.y == ty and (F.kind_of(other) == "pipe"
+              or (F.kind_of(other) == "pipe-to-ground" and F.faces(other, data.position))) then
             target = other
           end
         end
@@ -2788,10 +2791,10 @@ local function make_entity(surface, params)
       end
       return out
     end
-  elseif t == "pipe-to-ground" then
+  elseif kind == "pipe-to-ground" then
     -- (M2) 2.1.24's two: the ordinary one its direction faces (to a pipe there, or a pipe-to-ground facing back),
     -- and the underground one behind it to the first of its kind on that line within its reach, when that one faces
-    -- back (measured: an "underground" connection whose target is the other end).
+    -- back (measured: an "underground" connection whose target is the other end). A ghost's too.
     data.get_fluid_box_pipe_connections = function(i)
       assert(i == 1, "get_fluid_box_pipe_connections: a pipe-to-ground has one fluid box")
       local v = F.dir_vector(data.direction)
@@ -2799,8 +2802,8 @@ local function make_entity(surface, params)
       local tx, ty = p.x + v[1], p.y + v[2]
       local near = nil
       for _, other in ipairs(surface.entities) do
-        if other.valid and other.position.x == tx and other.position.y == ty and (other.type == "pipe"
-            or (other.type == "pipe-to-ground" and F.faces(other, p))) then
+        if other.valid and other.position.x == tx and other.position.y == ty and (F.kind_of(other) == "pipe"
+            or (F.kind_of(other) == "pipe-to-ground" and F.faces(other, p))) then
           near = other
         end
       end
@@ -2809,7 +2812,7 @@ local function make_entity(surface, params)
         local ux, uy = p.x - v[1] * k, p.y - v[2] * k
         local hit = nil
         for _, other in ipairs(surface.entities) do
-          if other.valid and other.name == data.name and other.position.x == ux and other.position.y == uy then
+          if other.valid and F.name_of(other) == F.name_of(data.self) and other.position.x == ux and other.position.y == uy then
             hit = other
           end
         end
@@ -4909,6 +4912,16 @@ end
 -- The unit step of a 4-way direction (north is y - 1).
 function F.dir_vector(d)
   return ({ [0] = { 0, -1 }, [4] = { 1, 0 }, [8] = { 0, 1 }, [12] = { -1, 0 } })[d % 16] or { 0, 0 }
+end
+
+-- The type an entity's fluid boxes go by: a ghost's ghost_type, else its type.
+function F.kind_of(e)
+  return e.type == "entity-ghost" and e.ghost_type or e.type
+end
+
+-- The prototype name an entity stands for: a ghost's ghost_name, else its name.
+function F.name_of(e)
+  return e.type == "entity-ghost" and e.ghost_name or e.name
 end
 
 -- Whether `e` (a pipe-to-ground) has its pipe connection on the tile at `p`.
