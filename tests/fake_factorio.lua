@@ -2218,6 +2218,75 @@ function F.make_network(id, robots, contents, cells)
 end
 
 F.proxies = setmetatable({}, { __mode = "k" }) -- target -> its item-request-proxy
+-- Walls and gates (LuaEntity.wall_neighbours, as the game lists them): a gate lists itself on its two flat sides, and
+-- on its line's sides the wall or gate beside it. A wall counts on every side; a gate, on the two sides of its line only.
+local SIDE_VEC = { north = { 0, -1 }, east = { 1, 0 }, south = { 0, 1 }, west = { -1, 0 } }
+
+local function wall_kind(e)
+  local k = e.type == "entity-ghost" and e.ghost_type or e.type
+  return (k == "wall" or k == "gate") and k or nil
+end
+
+-- Whether a direction leads along the vertical (north-south) or the horizontal line.
+local function along(direction, vertical)
+  local ns = direction == defines.direction.north or direction == defines.direction.south
+  return ns == vertical
+end
+
+local function wall_neighbour_table(owner)
+  local out = {}
+  local p = owner.position
+  for name, v in pairs(SIDE_VEC) do
+    local vertical = v[1] == 0
+    local entry
+    if wall_kind(owner) == "gate" and not along(owner.direction, vertical) then
+      entry = owner
+    else
+      local found = owner.surface.find_entities_filtered({ position = { x = p.x + v[1], y = p.y + v[2] },
+        type = { "wall", "gate", "entity-ghost" } })
+      for _, o in pairs(found) do
+        local k = wall_kind(o)
+        if o ~= owner and k and (k == "wall" or along(o.direction, vertical)) then
+          entry = o
+          break
+        end
+      end
+    end
+    out[name] = entry
+  end
+  return out
+end
+
+-- Heat buffers (LuaEntity.heat_neighbours): the entities sharing an edge with the owner's footprint, as a plain list.
+local HEAT_KINDS = { ["heat-pipe"] = true, reactor = true, ["heat-interface"] = true }
+
+local function footprint(e)
+  local proto = entity_protos[e.type == "entity-ghost" and e.ghost_name or e.name]
+  local hw, hh = proto.tile_width / 2, proto.tile_height / 2
+  return e.position.x - hw, e.position.y - hh, e.position.x + hw, e.position.y + hh
+end
+
+local function shares_edge(a, b)
+  local ax1, ay1, ax2, ay2 = footprint(a)
+  local bx1, by1, bx2, by2 = footprint(b)
+  local eps = 0.01
+  local ox = math.min(ax2, bx2) - math.max(ax1, bx1)
+  local oy = math.min(ay2, by2) - math.max(ay1, by1)
+  return (ox > eps and math.abs(math.max(ay1 - by2, by1 - ay2)) < eps)
+    or (oy > eps and math.abs(math.max(ax1 - bx2, bx1 - ax2)) < eps)
+end
+
+local function heat_neighbour_list(owner)
+  local out = {}
+  for _, o in ipairs(owner.surface.entities) do
+    local k = o.type == "entity-ghost" and o.ghost_type or o.type
+    if o ~= owner and o.valid and HEAT_KINDS[k] and shares_edge(owner, o) then
+      out[#out + 1] = o
+    end
+  end
+  return out
+end
+
 local function make_entity(surface, params)
   local proto = entity_protos[params.name]
   assert(proto, "unknown entity " .. tostring(params.name))
@@ -2614,6 +2683,21 @@ local function make_entity(surface, params)
   }
   local t = proto.type
   local e = {}
+  -- wall_neighbours (a wall or gate; on a ghost an error, as the game's) and heat_neighbours (heat pipes, reactors,
+  -- heat interfaces and their ghosts) are read when asked, from the entities around.
+  local heat_kind = HEAT_KINDS[kind] == true
+  if kind == "wall" or kind == "gate" or heat_kind then
+    setmetatable(data, { __index = function(_, k)
+      if k == "wall_neighbours" and t == "entity-ghost" then
+        error("LuaEntity.wall_neighbours is not for a ghost", 2)
+      elseif k == "wall_neighbours" and (t == "wall" or t == "gate") then
+        return wall_neighbour_table(data)
+      elseif k == "heat_neighbours" and heat_kind then
+        return heat_neighbour_list(data)
+      end
+      return nil
+    end })
+  end
   if t == "transport-belt" then
     -- Switched off by the circuit or logistic network it reads as its status (and not as
     -- disabled_by_control_behavior, which is false on a belt in 2.1); no control behaviour until asked for.

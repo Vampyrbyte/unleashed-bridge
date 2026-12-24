@@ -63,47 +63,68 @@ local function refresh_neighbour_belts(entity)
   end
 end
 
--- The type whose fluid boxes an entity has: its ghost's type for a ghost, its own otherwise.
-local function fluid_type_of(entity)
+-- The type whose joined sides an entity has: its ghost's type for a ghost, its own otherwise.
+local function joined_type_of(entity)
   if entity.type == "entity-ghost" then
     return entity.ghost_type
   end
   return entity.type
 end
 
--- Pipes next to an entity with fluid boxes connect to it (or stop connecting when it goes), so
--- their records change; so do the other fluid entities beside it (their fk / fo, FL1), and the ghosts
--- of fluid entities: a ghost connects as a real entity does. Removals are looked at next tick, once
--- the entity is gone. `except` (the entity that changed, while it still exists) is left out: its own
--- record is sent by the caller, as refresh_neighbour_belts does.
-local function refresh_pipes_near(surface, box, except)
-  local types = registry.fluid_types()
+-- The joined types that are walls and gates (`wall`), or the others.
+local function joined_of(wall)
+  local out = {}
+  for _, t in ipairs(registry.joined_types()) do
+    if registry.is_wall(t) == wall then
+      out[#out + 1] = t
+    end
+  end
+  return out
+end
+
+-- Joined entities next to an entity whose sides changed (pipes that connect to it, the fluid entities beside it, its
+-- fk / fo, heat pipes beside a reactor, the walls and gates beside a wall) have their records changed: they are sent
+-- again. `wall` says what changed is a wall or gate, so only walls and gates are sent again, as a wall beside a pipe
+-- doesn't change the pipe. Ghosts of the same types are sent too, as a ghost connects as a real entity does. Removals
+-- are looked at next tick, once the entity is gone. `except` (the entity that changed, while it still exists) is left
+-- out: its own record is sent by the caller, as refresh_neighbour_belts does. `sent` (by unit number) keeps one pass
+-- from sending an entity twice: the tick's pass over several changes sends each neighbour once.
+local function refresh_joined_near(surface, box, except, wall, sent)
+  local types = joined_of(wall)
   if #types == 0 then
     return
   end
+  sent = sent or {}
+  local wanted = {}
+  for _, t in ipairs(types) do
+    wanted[t] = true
+  end
   local area = { { box.left_top.x - 1, box.left_top.y - 1 }, { box.right_bottom.x + 1, box.right_bottom.y + 1 } }
-  local pipes = surface.find_entities_filtered({ area = area, type = types })
-  for _, pipe in pairs(pipes) do
-    if pipe ~= except and watched(pipe) then
-      send_entity("upd", pipe)
+  local function send_once(e)
+    local key = e.unit_number or e
+    if e ~= except and not sent[key] and watched(e) then
+      sent[key] = true
+      send_entity("upd", e)
     end
   end
-  -- Ghosts with connections of their own (not a plain pipe's, which carry neither fk nor fo).
+  for _, e in pairs(surface.find_entities_filtered({ area = area, type = types })) do
+    send_once(e)
+  end
   for _, ghost in pairs(surface.find_entities_filtered({ area = area, type = "entity-ghost" })) do
-    if ghost ~= except and registry.ghost_has_ends(ghost.ghost_type) and watched(ghost) then
-      send_entity("upd", ghost)
+    if wanted[ghost.ghost_type] then
+      send_once(ghost)
     end
   end
 end
 
--- What a fluid entity's neighbours are looked at with, next tick (`pipe_refresh`): its surface and box. Nil when
--- nothing is to be looked at. Only with a client: tick() empties `pipe_refresh` only then, and the list is saved
--- with the game (on a server nobody plays through, it grew with every pipe removed). Only pipes the client watches
--- are sent (watched: a client, its surface), so an entity elsewhere is left out too: without this, every fluid
--- entity removed on a server with no client connected was queued until the next handshake.
+-- What a joined entity's neighbours are looked at with, next tick (`pipe_refresh`): its surface, box and whether it
+-- is a wall or gate. Nil when nothing is to be looked at. Only with a client: tick() empties `pipe_refresh` only then,
+-- and the list is saved with the game (on a server nobody plays through, it grew with every pipe removed). Only
+-- entities the client watches are sent (watched: a client, its surface), so an entity elsewhere is left out too:
+-- without this, every fluid entity removed on a server with no client connected was queued until the next handshake.
 local function refresh_entry(entity)
   local s = storage.f3d
-  if not (s.client and entity and entity.valid and registry.is_fluid(fluid_type_of(entity))
+  if not (s.client and entity and entity.valid and registry.is_joined(joined_type_of(entity))
       and entity.surface.index == s.surface_index) then
     return nil
   end
@@ -111,6 +132,7 @@ local function refresh_entry(entity)
   return {
     surface = entity.surface.index,
     box = { left_top = { x = b.left_top.x, y = b.left_top.y }, right_bottom = { x = b.right_bottom.x, y = b.right_bottom.y } },
+    wall = registry.is_wall(joined_type_of(entity)),
   }
 end
 
@@ -119,14 +141,14 @@ local function queue_refresh(entry)
   s.pipe_refresh[#s.pipe_refresh + 1] = entry
 end
 
-local function fluid_neighbours_changed(entity, later)
+local function joined_neighbours_changed(entity, later)
   if later then
     local entry = refresh_entry(entity)
     if entry then
       queue_refresh(entry)
     end
   elseif refresh_entry(entity) then
-    refresh_pipes_near(entity.surface, entity.bounding_box, entity)
+    refresh_joined_near(entity.surface, entity.bounding_box, entity, registry.is_wall(joined_type_of(entity)))
   end
 end
 
@@ -245,7 +267,8 @@ function M.added(entity)
 end
 
 added_work = function(entity)
-  fluid_neighbours_changed(entity, false)
+  -- A ghost's neighbours are looked at next tick (a row of ghosts built at once is one pass, not one each).
+  joined_neighbours_changed(entity, entity.type == "entity-ghost")
   -- Building removes the decoratives under the entity: in every chunk its box reaches (a rocket
   -- silo by a chunk's edge cleared its neighbour's too, which wasn't sent again).
   if entity and entity.valid then
@@ -270,7 +293,7 @@ end
 
 -- `pending`: what was still queued for it ("add": the client hasn't had it yet).
 changed_work = function(entity, pending)
-  fluid_neighbours_changed(entity, false)
+  joined_neighbours_changed(entity, entity.type == "entity-ghost")
   if watched(entity) then
     send_entity(pending == "add" and "add" or "upd", entity)
     note_wires(entity)
@@ -438,7 +461,7 @@ function M.neighbours_change(entity)
   if not (entity and entity.valid) then
     return
   end
-  fluid_neighbours_changed(entity, true)
+  joined_neighbours_changed(entity, true)
   if BELT_TYPES[entity.type] and watched(entity) then
     local s = storage.f3d
     local p = entity.position
@@ -463,7 +486,7 @@ function M.removed(entity)
       s.wire_at[entity.unit_number] = nil
     end
   end
-  fluid_neighbours_changed(entity, true)
+  joined_neighbours_changed(entity, true)
   local pos = entity.valid and entity.position or nil
   local msg = M.removal_message(entity)
   if msg then
@@ -620,10 +643,12 @@ function M.tick()
   if #s.pipe_refresh > 0 then
     local pending = s.pipe_refresh
     s.pipe_refresh = {}
+    -- One set for the whole pass: each entity or ghost is sent at most once, however many neighbours changed.
+    local sent = {}
     for _, at in pairs(pending) do
       local surface = game.get_surface(at.surface)
       if surface then
-        refresh_pipes_near(surface, at.box)
+        refresh_joined_near(surface, at.box, nil, at.wall, sent)
       end
     end
   end

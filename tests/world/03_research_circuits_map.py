@@ -2399,8 +2399,8 @@ tick(2)
 take()
 
 # --- ghosts' upkeep: plain pipes' ghosts, a deconstruct that leaves a ghost, building over one, tanks and pumps ----
-# Twenty plain pipe ghosts in a row, built in one tick: they are sent as adds, and none is sent again (a plain pipe's
-# ghost has neither fk nor fo).
+# Twenty plain pipe ghosts in a row, built in one tick: they are sent as adds, and each is sent again at most once (their
+# pc changes as they join; one look for the whole tick sends each neighbour once, JS1).
 row = [spawn("entity-ghost", 1.5 + i, 30.5, force="player", inner_name="pipe", direction=0) for i in range(20)]
 for e in row:
     F["raise"]("script_raised_built", lua.table_from({"entity": e}))
@@ -2408,7 +2408,8 @@ tick(2)
 msgs = take()
 row_adds = [m["e"] for m in of_type(msgs, "add") if len(m["e"]) > 5 and m["e"][1] == eid["entity-ghost"] and m["e"][5].get("gh") == eid["pipe"]]
 row_upds = [m["e"] for m in of_type(msgs, "upd") if m["e"][1] == eid["entity-ghost"]]
-check(len(row_adds) == 20 and not row_upds, f"GP1: 20 plain pipe ghosts built in one tick: {len(row_adds)} adds, upd {row_upds[:3]}")
+check(len(row_adds) == 20 and len(row_upds) <= 20 and len({u[0] for u in row_upds}) == len(row_upds),
+      f"GP1/JS1: 20 pipe ghosts built in one tick: {len(row_adds)} adds, {len(row_upds)} upd, at most one each")
 for e in row:
     e.destroy()
 tick(2)
@@ -2473,4 +2474,157 @@ for e in (tank_ghost, pump_ghost):
     e.destroy()
 tick(2)
 take()
+
+# --- joined sides (JS1): jn on walls, gates and heat pipes, pc on pipe ghosts ----------------------------------------
+# The region x 16..32, y 8..32 of chunk (0, 0) is cleared first; everything below is built in it. A record is matched
+# by its prototype id and position (a ghost's by the prototype it stands for, gh).
+for e in list(F.surface.entities.values()):
+    if e.valid and e.type != "character" and 16 <= e.position.x < 32 and 8 <= e.position.y < 32:
+        e.destroy()
+tick(2)
+take()
+
+
+def joined_recs(msgs, kinds, name, x, y, ghost=False):
+    """The records sent with a kind in `kinds` for the entity `name` at (x, y), in order; a ghost's are those of ghosts of it."""
+    out = []
+    for m in msgs:
+        e = m.get("e")
+        if m.get("t") not in kinds or not e or e[2:4] != [fixed(x), fixed(y)]:
+            continue
+        if ghost and e[1] == eid["entity-ghost"] and len(e) > 5 and e[5].get("gh") == eid[name]:
+            out.append(e)
+        elif not ghost and e[1] == eid[name]:
+            out.append(e)
+    return out
+
+
+def jn_of(rec):
+    return rec[5].get("jn", 0) if len(rec) > 5 else 0
+
+
+def built(ent):
+    F["raise"]("script_raised_built", lua.table_from({"entity": ent}))
+
+
+# A lone wall has no jn. A wall with a wall east and a gate facing east west of it: 2 + 128 (a gate's bit is 16 times
+# its side's); removing the east wall sends it again with 128.
+lone = spawn("stone-wall", 21.5, 11.5, force="player")
+built(lone)
+tick(2)
+lone_recs = joined_recs(take(), ("add",), "stone-wall", 21.5, 11.5)
+check(lone_recs and jn_of(lone_recs[-1]) == 0, f"JS1: a lone wall has no jn: {lone_recs}")
+subject = spawn("stone-wall", 24.5, 12.5, force="player")
+built(subject)
+tick(2)
+take()
+gate_w = spawn("gate", 23.5, 12.5, force="player", direction=4)
+built(gate_w)
+tick(2)
+take()
+east = spawn("stone-wall", 25.5, 12.5, force="player")
+built(east)
+tick(2)
+msgs = take()
+subj = joined_recs(msgs, ("add", "upd"), "stone-wall", 24.5, 12.5)
+check(subj and jn_of(subj[-1]) == 2 + 128, f"JS1: a wall with a wall east and a gate facing east west of it: jn 130: {subj}")
+F["raise"]("script_raised_destroy", lua.table_from({"entity": east}))
+east.destroy()
+tick(2)
+subj = joined_recs(take(), ("upd",), "stone-wall", 24.5, 12.5)
+check(subj and jn_of(subj[-1]) == 128, f"JS1: removing the east wall re-sends the wall with jn 128: {subj}")
+
+# A gate facing north between a wall to its north and one to its south: jn 1 + 4, none of its own (its flat sides are
+# its own line's neighbours only, so a wall there isn't joined).
+gate_n = spawn("gate", 28.5, 12.5, force="player", direction=0)
+built(gate_n)
+tick(2)
+take()
+for y in (11.5, 13.5):
+    built(spawn("stone-wall", 28.5, y, force="player"))
+tick(2)
+gn = joined_recs(take(), ("add", "upd"), "gate", 28.5, 12.5)
+check(gn and jn_of(gn[-1]) == 1 + 4, f"JS1: a gate facing north between two walls: jn 5: {gn}")
+
+# A ghost wall beside a real wall: each has the other's side (the ghost says east, 2; the real wall west, 8).
+gw = spawn("entity-ghost", 22.5, 16.5, force="player", inner_name="stone-wall", direction=0)
+rw = spawn("stone-wall", 23.5, 16.5, force="player")
+built(gw)
+built(rw)
+tick(2)
+msgs = take()
+gw_recs = joined_recs(msgs, ("add", "upd"), "stone-wall", 22.5, 16.5, ghost=True)
+rw_recs = joined_recs(msgs, ("add", "upd"), "stone-wall", 23.5, 16.5)
+check(gw_recs and jn_of(gw_recs[-1]) == 2 and rw_recs and jn_of(rw_recs[-1]) == 8,
+      f"JS1: a ghost wall beside a real one: the ghost says east (2), the wall west (8): {gw_recs} {rw_recs}")
+
+# A ghost wall beside the flat side of a gate: no bit either way.
+g_flat = spawn("gate", 26.5, 16.5, force="player", direction=0)
+gwf = spawn("entity-ghost", 25.5, 16.5, force="player", inner_name="stone-wall", direction=0)
+built(g_flat)
+built(gwf)
+tick(2)
+msgs = take()
+gwf_recs = joined_recs(msgs, ("add", "upd"), "stone-wall", 25.5, 16.5, ghost=True)
+g_recs = joined_recs(msgs, ("add", "upd"), "gate", 26.5, 16.5)
+check(gwf_recs and jn_of(gwf_recs[-1]) == 0 and g_recs and jn_of(g_recs[-1]) == 0,
+      f"JS1: a ghost wall at a gate's flat side has no bit, and the gate none: {gwf_recs} {g_recs}")
+# The same gate's line end: a ghost wall north of it is joined (the ghost has the gate's south side, 4 * 16 = 64; the
+# gate has the wall north, 1).
+gws = spawn("entity-ghost", 26.5, 15.5, force="player", inner_name="stone-wall", direction=0)
+built(gws)
+tick(2)
+msgs = take()
+gws_recs = joined_recs(msgs, ("add", "upd"), "stone-wall", 26.5, 15.5, ghost=True)
+g_recs = joined_recs(msgs, ("add", "upd"), "gate", 26.5, 16.5)
+check(gws_recs and jn_of(gws_recs[-1]) == 64 and g_recs and jn_of(g_recs[-1]) == 1,
+      f"JS1: a ghost wall at a gate's line end: the ghost has the gate's side (64), the gate the wall (1): {gws_recs} {g_recs}")
+
+# Heat pipes: a heat pipe at a reactor's edge has the reactor's side (west, 8); the corner of an L has both of its sides
+# (north 1 and east 2: 3).
+reactor = spawn("nuclear-reactor", 18.5, 26.5, force="player")
+built(reactor)
+tick(2)
+take()
+edge = spawn("heat-pipe", 21.5, 26.5, force="player")
+built(edge)
+tick(2)
+edge_recs = joined_recs(take(), ("add", "upd"), "heat-pipe", 21.5, 26.5)
+check(edge_recs and jn_of(edge_recs[-1]) == 8, f"JS1: a heat pipe at a reactor's edge has the reactor's side (8): {edge_recs}")
+north_pipe = spawn("heat-pipe", 30.5, 23.5, force="player")
+east_pipe = spawn("heat-pipe", 31.5, 24.5, force="player")
+built(north_pipe)
+built(east_pipe)
+tick(2)
+take()
+corner = spawn("heat-pipe", 30.5, 24.5, force="player")
+built(corner)
+tick(2)
+corner_recs = joined_recs(take(), ("add", "upd"), "heat-pipe", 30.5, 24.5)
+check(corner_recs and jn_of(corner_recs[-1]) == 1 + 2, f"JS1: the corner of a heat pipe L has both its sides (3): {corner_recs}")
+
+# A ghost pipe beside a real pipe: both have pc (the ghost's pc is its west, 8; the real pipe's east, 2).
+real_pipe = spawn("pipe", 16.5, 30.5, force="player")
+built(real_pipe)
+tick(2)
+take()
+pipe_ghost = spawn("entity-ghost", 17.5, 30.5, force="player", inner_name="pipe", direction=0)
+built(pipe_ghost)
+tick(2)
+msgs = take()
+pg = joined_recs(msgs, ("add", "upd"), "pipe", 17.5, 30.5, ghost=True)
+rp = joined_recs(msgs, ("add", "upd"), "pipe", 16.5, 30.5)
+check(pg and pg[-1][5].get("pc") == 8 and rp and rp[-1][5].get("pc") == 2,
+      f"JS1: a pipe ghost beside a real pipe: both have pc (8 and 2): {pg} {rp}")
+
+# A wall built beside a pipe re-sends no pipe.
+wall_pipe = spawn("pipe", 31.5, 28.5, force="player")
+built(wall_pipe)
+tick(2)
+take()
+beside = spawn("stone-wall", 30.5, 28.5, force="player")
+built(beside)
+tick(2)
+pipe_upds = joined_recs(take(), ("upd",), "pipe", 31.5, 28.5)
+check(not pipe_upds, f"JS1: a wall built beside a pipe re-sends no pipe: {pipe_upds}")
 
