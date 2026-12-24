@@ -51,18 +51,6 @@ local function runs_north_south(direction)
   return direction == defines.direction.north or direction == defines.direction.south
 end
 
--- The first wall, gate or ghost of one standing over the point (x, y), and its kind; nil when none does.
-local function wall_at(surface, x, y)
-  for _, o in pairs(surface.find_entities_filtered({ position = { x = x, y = y },
-      type = { "wall", "gate", "entity-ghost" } })) do
-    local kind = o.type == "entity-ghost" and o.ghost_type or o.type
-    if registry.is_wall(kind) then
-      return o, kind
-    end
-  end
-  return nil
-end
-
 -- Which sides a wall or gate (or a ghost of one) joins, as bits (jn): a wall 1, 2, 4, 8 (north, east, south, west),
 -- a gate 16, 32, 64, 128. A real one asks the game. A ghost looks at the tiles beside it: a wall counts on every
 -- side, a gate only along its line, and a gate ghost has only the two sides along its own line.
@@ -82,16 +70,29 @@ local function wall_sides(entity)
   local kind = entity.ghost_type
   local line = runs_north_south(entity.direction)
   local p = entity.position
-  local tx, ty = math.floor(p.x) + 0.5, math.floor(p.y) + 0.5
-  for _, side in ipairs(SIDES) do
-    if kind ~= "gate" or side.vertical == line then
-      local o, okind = wall_at(entity.surface, tx + side.dx, ty + side.dy)
-      if o then
-        if okind == "wall" then
-          bits = bit32.bor(bits, side.bit)
-        elseif side.vertical == runs_north_south(o.direction) then
-          bits = bit32.bor(bits, side.bit * 16)
+  local px, py = math.floor(p.x), math.floor(p.y)
+  -- One search over the tile and the ring around it; each wall, gate or ghost in the ring goes onto the side it stands
+  -- on (its tile is one step from this one's). The first found on a side counts.
+  local found = {}
+  for _, o in pairs(entity.surface.find_entities_filtered({
+      area = { { px - 1, py - 1 }, { px + 2, py + 2 } }, type = { "wall", "gate", "entity-ghost" } })) do
+    local okind = o.type == "entity-ghost" and o.ghost_type or o.type
+    local dx, dy = math.floor(o.position.x) - px, math.floor(o.position.y) - py
+    if registry.is_wall(okind) then
+      for i, side in ipairs(SIDES) do
+        if side.dx == dx and side.dy == dy and not found[i] then
+          found[i] = { o = o, kind = okind }
         end
+      end
+    end
+  end
+  for i, side in ipairs(SIDES) do
+    local f = found[i]
+    if f and (kind ~= "gate" or side.vertical == line) then
+      if f.kind == "wall" then
+        bits = bit32.bor(bits, side.bit)
+      elseif side.vertical == runs_north_south(f.o.direction) then
+        bits = bit32.bor(bits, side.bit * 16)
       end
     end
   end

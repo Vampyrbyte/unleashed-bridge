@@ -453,12 +453,14 @@ underground belt also has `"u"`); `"tg"`: on a tile ghost, the tile id it stands
 deconstruction; `"up"`: marked for upgrade, the target's prototype id. `"pc"`: on pipes,
 infinity pipes and pipes-to-ground, and on ghosts of them, the sides they connect on as a bitmask (1 north, 2 east,
 4 south, 8 west; ordinary connections to something, not a pipe-to-ground's underground side).
-`"jn"`: on walls, gates and heat pipes, real or ghost, the sides they are joined to, as a bitmask, omitted when 0:
-on a wall (or its ghost) 1, 2, 4, 8 for a wall north, east, south, west; on a gate 16, 32, 64, 128 for a gate there
-(so a gate's bit is 16 times its side's); on a heat pipe 1, 2, 4, 8 for a heat pipe, reactor or heat interface there.
-A wall's or gate's neighbours that are walls or gates are re-sent (`upd`) when one is built, changed or removed, and a
-pipe's, heat pipe's or fluid entity's neighbours of those kinds when one of theirs is; a wall beside a pipe doesn't re-send
-the pipe. A ghost's neighbours are re-sent on the next tick, each at most once per tick however many changed.
+`"jn"`: the sides joined, as a bitmask, omitted when 0. On a wall or gate (real or ghost): 1, 2, 4, 8 for a wall on the
+north, east, south or west side, and 16, 32, 64, 128 for a gate on that side (16 times the side's bit). Both kinds of
+bit can appear on either kind of entity. On a heat pipe (real or ghost): 1, 2, 4, 8 for a heat pipe, reactor or heat
+interface on that side.
+Re-sends (`upd`): a wall or gate built, changed or removed re-sends the walls and gates sharing an edge with it; a pipe,
+heat pipe or other fluid entity re-sends the joined entities beside it, as above. A mark for deconstruction or upgrade,
+or its cancelling, re-sends only the marked entity. A ghost's neighbours are re-sent on the next tick, at most once each
+per tick.
 `"fk"` and `"fo"`: on other fluid entities (machines, pumps, boilers, tanks and the like) and on pipes-to-ground
 (besides `pc`), and on entity ghosts of those (a ghost of a pipe-to-ground too), the offsets of
 their joined (`fk`) and open (`fo`) ordinary pipe connections, each a flat list `[x1, y1, x2, y2, ...]` of

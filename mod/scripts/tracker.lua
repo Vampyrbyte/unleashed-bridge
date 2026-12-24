@@ -90,6 +90,8 @@ end
 -- out: its own record is sent by the caller, as refresh_neighbour_belts does. `sent` (by unit number) keeps one pass
 -- from sending an entity twice: the tick's pass over several changes sends each neighbour once.
 local function refresh_joined_near(surface, box, except, wall, sent)
+  -- An entry saved before `wall` existed has none: it is a fluid type's.
+  wall = wall == true
   local types = joined_of(wall)
   if #types == 0 then
     return
@@ -100,8 +102,13 @@ local function refresh_joined_near(surface, box, except, wall, sent)
     wanted[t] = true
   end
   local area = { { box.left_top.x - 1, box.left_top.y - 1 }, { box.right_bottom.x + 1, box.right_bottom.y + 1 } }
+  -- A wall's or gate's neighbours are the ones sharing an edge with its tile: the diagonal ones don't join it.
+  local cx, cy = (box.left_top.x + box.right_bottom.x) / 2, (box.left_top.y + box.right_bottom.y) / 2
   local function send_once(e)
     local key = e.unit_number or e
+    if wall and math.abs(e.position.x - cx) + math.abs(e.position.y - cy) > 1.5 then
+      return
+    end
     if e ~= except and not sent[key] and watched(e) then
       sent[key] = true
       send_entity("upd", e)
@@ -139,6 +146,12 @@ end
 local function queue_refresh(entry)
   local s = storage.f3d
   s.pipe_refresh[#s.pipe_refresh + 1] = entry
+end
+
+-- Whether an entity's neighbours are looked at next tick rather than at once: a ghost's, and a wall's or gate's (their
+-- looks come in one pass, where the sent set sends each neighbour once for a row of them built in one tick).
+local function looked_later(entity)
+  return entity.type == "entity-ghost" or registry.is_wall(entity.type)
 end
 
 local function joined_neighbours_changed(entity, later)
@@ -210,7 +223,8 @@ local function event_queue()
   return q
 end
 
--- Takes an entity off the queue: its kind ("add" or "upd"), or nil when it wasn't queued.
+-- Takes an entity off the queue: its kind ("add" or "upd"), or nil when it wasn't queued; and whether its neighbours
+-- must still be looked at (false only for queued marks).
 local function take_pending(entity)
   local q = storage.f3d and storage.f3d.evq
   if not (q and entity and entity.valid) then
@@ -223,10 +237,12 @@ local function take_pending(entity)
   end
   q.pend[key] = nil
   item.done = true  -- left in the list, dropped when the drain reaches it
-  return item.k
+  return item.k, not item.nl
 end
 
-local function enqueue(entity, kind)
+-- `look` false: the event changes nothing about the sides (a mark), so the entity's own record goes out and its
+-- neighbours aren't looked at (`nl`, kept only while every event queued for it is such).
+local function enqueue(entity, kind, look)
   local q = event_queue()
   local key = event_key(entity)
   local item = q.pend[key]
@@ -234,12 +250,16 @@ local function enqueue(entity, kind)
     if kind == "add" then
       item.k = "add"
       item.e = entity
+      item.nl = false
+    end
+    if look ~= false then
+      item.nl = false
     end
     return
   end
   q.seq = q.seq + 1
   local p = entity.position
-  item = { e = entity, k = kind, key = key, x = p.x, y = p.y, n = q.seq }
+  item = { e = entity, k = kind, key = key, x = p.x, y = p.y, n = q.seq, nl = look == false }
   q.pend[key] = item
   q.list[#q.list + 1] = item
   q.sorted = false
@@ -267,8 +287,7 @@ function M.added(entity)
 end
 
 added_work = function(entity)
-  -- A ghost's neighbours are looked at next tick (a row of ghosts built at once is one pass, not one each).
-  joined_neighbours_changed(entity, entity.type == "entity-ghost")
+  joined_neighbours_changed(entity, looked_later(entity))
   -- Building removes the decoratives under the entity: in every chunk its box reaches (a rocket
   -- silo by a chunk's edge cleared its neighbour's too, which wasn't sent again).
   if entity and entity.valid then
@@ -286,18 +305,24 @@ end
 local RECOLOURED = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true,
   ["train-stop"] = true }
 
-function M.changed(entity)
+-- `look` false: nothing about the sides changed (a mark), so only the entity's own record goes out. Queued marks
+-- for it count too.
+function M.changed(entity, look)
   tell(entity)
-  changed_work(entity, take_pending(entity))
+  local pending, need = take_pending(entity)
+  changed_work(entity, pending, look ~= false or need)
 end
 
--- `pending`: what was still queued for it ("add": the client hasn't had it yet).
-changed_work = function(entity, pending)
-  joined_neighbours_changed(entity, entity.type == "entity-ghost")
+-- `pending`: what was still queued for it ("add": the client hasn't had it yet). `look` false: its neighbours are not
+-- looked at (nor the belts beside it: a mark changes no belt's shape).
+changed_work = function(entity, pending, look)
+  if look ~= false then
+    joined_neighbours_changed(entity, looked_later(entity))
+  end
   if watched(entity) then
     send_entity(pending == "add" and "add" or "upd", entity)
     note_wires(entity)
-    if BELT_TYPES[entity.type] then
+    if look ~= false and BELT_TYPES[entity.type] then
       refresh_neighbour_belts(entity)
     end
   end
@@ -327,17 +352,17 @@ end
 
 -- The events' side (events_enqueue): the listeners told now, the rest queued for M.tick. An entity the client
 -- doesn't watch has nothing to queue (no record goes): the old path, which reads nothing more for it.
-local function event_with(entity, kind)
+local function event_with(entity, kind, look)
   if not (perf.on("events_enqueue") and watched(entity)) then
     if kind == "add" then
       M.added(entity)
     else
-      M.changed(entity)
+      M.changed(entity, look)
     end
     return
   end
   tell(entity)
-  enqueue(entity, kind)
+  enqueue(entity, kind, look)
 end
 
 function M.event_added(entity)
@@ -346,6 +371,11 @@ end
 
 function M.event_changed(entity)
   event_with(entity, "upd")
+end
+
+-- A mark or cancelled mark (deconstruction, upgrade): the entity's record only, its neighbours aren't looked at.
+function M.event_marked(entity)
+  event_with(entity, "upd", false)
 end
 
 function M.event_rotated(entity)
@@ -397,7 +427,7 @@ local function drain_events(s)
         if it.k == "add" then
           added_work(e)
         else
-          changed_work(e, nil)
+          changed_work(e, nil, not it.nl)
         end
       end
       budget.spend(EVENT_PRICE, "events")
@@ -753,14 +783,16 @@ function M.register()
     M.event_rotated(event.entity)
   end)
   -- Marks for deconstruction and upgrade show in the record (extra.d, extra.up).
+  script.on_event({ defines.events.on_player_flipped_entity }, function(event)
+    M.event_changed(event.entity)
+  end)
   script.on_event({
-    defines.events.on_player_flipped_entity,
     defines.events.on_marked_for_deconstruction,
     defines.events.on_cancelled_deconstruction,
     defines.events.on_marked_for_upgrade,
     defines.events.on_cancelled_upgrade,
   }, function(event)
-    M.event_changed(event.entity)
+    M.event_marked(event.entity)
   end)
 
   local function on_tiles(event)
