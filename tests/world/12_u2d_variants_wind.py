@@ -59,3 +59,46 @@ send({"t": "resync", "full": 1})
 wd = wind_msgs(120)
 check(wd == [(50, 250)], f"u.wd: a resync sends the wind again within 120 ticks: {wd}")
 take()
+
+# --- cliffs blown up (CL7): del for the one that goes, upd for the cliffs beside it ----------------------
+# Three cliffs in a line, 4 tiles apart, in a subscribed chunk. The middle one goes with no mod event (the
+# harness raises none), so the handler is called with its registration number as the game would.
+reg_of = lua.eval('function(e) return F.registered[e] end')
+tracker = lua.eval('package.loaded["scripts.tracker"]')
+cliff_line = [spawn("cliff", x, 160.5, cliff_orientation="west-to-east") for x in (133.5, 137.5, 141.5)]
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
+send({"t": "sub", "c": [[4, 5]]})  # the chunk the three cliffs are in (32 tiles a chunk)
+tick(300)
+take()
+mid_rec = to_py(record_of(cliff_line[1]))
+mid_reg = reg_of(cliff_line[1])
+cliff_line[1].destroy()
+cliff_line[0].cliff_orientation = "west-to-none"
+tracker.on_object_destroyed(lua.table_from({"registration_number": mid_reg}))
+tick(2)
+msgs = take()
+dels = of_type(msgs, "del")
+upds = sorted(of_type(msgs, "upd"), key=lambda m: m["e"][2])
+check(len(dels) == 1 and {k: dels[0][k] for k in ("t", "u", "p", "x", "y")}
+      == {"t": "del", "u": 0, "p": mid_rec[1], "x": mid_rec[2], "y": mid_rec[3]},
+      f"CL7: a blown-up cliff in a subscribed chunk is sent del with its p, x, y: {dels} vs {mid_rec}")
+check(len(upds) == 2 and [m["e"][2] for m in upds] == [fixed(133.5), fixed(141.5)]
+      and upds[0]["e"][5] == {"co": "west-to-none", "tv": 1} and upds[1]["e"][5] == {"co": "west-to-east", "tv": 1},
+      f"CL7: the cliffs either side are sent upd, the first with its new piece: {upds}")
+for e in cliff_line:
+    if e.valid:
+        e.destroy()
+tick(5)  # the chunk's own round sends the two left for their going: not what the next check is about
+take()
+
+# A cliff outside every subscribed chunk: its record is made (so it is registered), then it goes: nothing sent.
+far = spawn("cliff", 400.5, 400.5, cliff_orientation="west-to-east")
+record_of(far)
+far_reg = reg_of(far)
+far.destroy()
+tracker.on_object_destroyed(lua.table_from({"registration_number": far_reg}))
+tick(2)
+msgs = take()
+check(of_type(msgs, "del") == [] and of_type(msgs, "upd") == [],
+      f"CL7: a cliff outside the subscribed chunks sends nothing: {msgs}")
+take()
