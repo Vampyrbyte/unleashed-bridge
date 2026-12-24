@@ -2380,6 +2380,9 @@ local function make_entity(surface, params)
     data.ghost_name = params.inner_name
     data.ghost_prototype = entity_protos[params.inner_name]
     data.ghost_type = entity_protos[params.inner_name].type
+    -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
+    -- it by reviving the ghost, as a real assembler's recipe reads.
+    data.ghost_recipe = params.ghost_recipe or false
     if data.ghost_type == "underground-belt" then
       data.belt_to_ground_type = params.type or "input"
     end
@@ -2414,6 +2417,9 @@ local function make_entity(surface, params)
       end
       data.destroy()
       local real = surface.create_entity(spec)
+      if real and data.ghost_recipe and real.type == "assembling-machine" then
+        real.set_recipe(data.ghost_recipe)
+      end
       if p and p.raise_revive then
         raise("script_raised_revive", { entity = real })
       end
@@ -4435,10 +4441,11 @@ local function make_surface(index, name, default_tile)
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
     F.last_build_mode = p.build_mode
     local made = {}
+    local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
     for _, b in ipairs(F.blueprint) do
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = p.position[1] + b.x, y = p.position[2] + b.y },
+        position = { x = px + b.x, y = py + b.y },
       })
     end
     return made
@@ -4698,9 +4705,22 @@ F.stack_blueprint = {
       local q = e.position
       if q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] and e.type ~= "character"
           and e.type ~= "resource" and e.type ~= "tile-ghost" and e.unit_number and e.force == p.force then
-        -- Ghosts are copied as the entity they stand for (2.1.23).
-        slot.bp[#slot.bp + 1] = { entity_number = #slot.bp + 1, name = e.type == "entity-ghost" and e.ghost_name or e.name, position = { x = q.x, y = q.y },
-          direction = e.direction }
+        -- Ghosts are copied as the entity they stand for (2.1.23). Its direction, quality, mirroring, an
+        -- assembler's recipe and an underground's type come too (what the game's blueprint keeps).
+        local ghost = e.type == "entity-ghost"
+        local b = { entity_number = #slot.bp + 1, name = ghost and e.ghost_name or e.name, position = { x = q.x, y = q.y },
+          direction = e.direction, quality = e.quality.name ~= "normal" and e.quality.name or nil,
+          mirror = e.mirroring or nil }
+        if e.type == "assembling-machine" then
+          local r = e.get_recipe()
+          b.recipe = r and r.name or nil
+        elseif ghost then
+          b.recipe = e.ghost_recipe or nil
+        end
+        if (ghost and e.ghost_type or e.type) == "underground-belt" then
+          b.utype = e.belt_to_ground_type
+        end
+        slot.bp[#slot.bp + 1] = b
       end
     end
     return {}
@@ -4727,11 +4747,12 @@ F.stack_blueprint = {
       x1, y1, x2, y2 = math.min(x1, bx), math.min(y1, by), math.max(x2, bx), math.max(y2, by)
     end
     local cx, cy = math.floor((x1 + x2) / 2), math.floor((y1 + y2) / 2)
+    local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
     for _, b in ipairs(slot.bp) do
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = p.position[1] + (b.position.x or b.position[1]) - cx, y = p.position[2] + (b.position.y or b.position[2]) - cy },
-        direction = b.direction,
+        position = { x = px + (b.position.x or b.position[1]) - cx, y = py + (b.position.y or b.position[2]) - cy },
+        direction = b.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
       })
       if #made == 1 then F.last_built = {} end
       F.last_built[#made] = b
@@ -4742,10 +4763,32 @@ F.stack_blueprint = {
 
 -- Exchange strings in the fake's own format: "0FAKE|item|label|entity,entity,...". Real strings
 -- are base64 zlib JSON; the mod never looks inside them, so any format the fake can read back does.
+-- One entity of a blueprint in the fake's string: its name, then /key=value for what isn't the default
+-- (d direction, q quality, r recipe, u underground type, m=1 mirrored). Positions aren't kept, as before.
+local function export_entity(b)
+  local out = { b.name }
+  if (b.direction or 0) ~= 0 then
+    out[#out + 1] = "d=" .. b.direction
+  end
+  if b.quality then
+    out[#out + 1] = "q=" .. b.quality
+  end
+  if b.recipe then
+    out[#out + 1] = "r=" .. b.recipe
+  end
+  if b.utype then
+    out[#out + 1] = "u=" .. b.utype
+  end
+  if b.mirror then
+    out[#out + 1] = "m=1"
+  end
+  return table.concat(out, "/")
+end
+
 function F.export(slot)
   local names = {}
   for _, b in ipairs(slot.bp or {}) do
-    names[#names + 1] = b.name
+    names[#names + 1] = export_entity(b)
   end
   return "0FAKE|" .. slot.name .. "|" .. (slot.label or "") .. "|" .. table.concat(names, ",")
 end
@@ -4758,8 +4801,23 @@ function F.import(data)
   local slot = { name = item, count = 1, label = label ~= "" and label or nil }
   if item == "blueprint" then
     slot.bp = {}
-    for name in string.gmatch(entities, "[^,]+") do
-      slot.bp[#slot.bp + 1] = { entity_number = #slot.bp + 1, name = name, position = { x = #slot.bp, y = 0 }, direction = 0 }
+    for token in string.gmatch(entities, "[^,]+") do
+      local name, rest = string.match(token, "^([^/]+)(.*)$")
+      local b = { entity_number = #slot.bp + 1, name = name, position = { x = #slot.bp, y = 0 }, direction = 0 }
+      for k, v in string.gmatch(rest, "/(%a)=([^/]+)") do
+        if k == "d" then
+          b.direction = tonumber(v)
+        elseif k == "q" then
+          b.quality = v
+        elseif k == "r" then
+          b.recipe = v
+        elseif k == "u" then
+          b.utype = v
+        elseif k == "m" then
+          b.mirror = true
+        end
+      end
+      slot.bp[#slot.bp + 1] = b
     end
   elseif item == "blueprint-book" then
     slot.pages = F.make_inventory(3)

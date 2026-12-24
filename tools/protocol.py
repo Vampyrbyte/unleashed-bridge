@@ -2638,7 +2638,7 @@ def problems(msg):
     elif t == "hist":
         need("h")
         need("what", check=lambda v: v in ("blueprint", "deconstruction", "cancel deconstruction", "upgrade", "cancel upgrade",
-                                           "settings", "rotation"))
+                                           "settings", "rotation", "build", "mining"))
     elif t == "quals":
         need("l", check=_list)
         for rec in _items(msg.get("l")):

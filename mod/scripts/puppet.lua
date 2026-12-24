@@ -13,6 +13,17 @@ local perf = require("scripts.perf")
 
 local M = {}
 
+-- What history.lua records for undo (it requires this module, so it sets these when it loads): the
+-- number of a command's `a`, what a build takes away, and what hand mining takes. Until then nothing is
+-- recorded.
+M.history = {
+  number = function() return nil end,
+  took = function() return nil end,
+  took_done = function() end,
+  mining_action = function() return nil end,
+  mined = function() end,
+}
+
 -- What a new freeplay player starts with.
 local STARTER_KIT = {
   { name = "iron-plate", count = 8 },
@@ -738,6 +749,8 @@ end
 
 function M.mine(cmd)
   local s = storage.f3d
+  -- UR1: the number of the key press this mining belongs to (nil: not recorded for undo), for what it finishes.
+  s.mine_a = M.history.number(cmd.a)
   local c = M.get()
   if not c then
     return
@@ -795,6 +808,7 @@ end
 function M.mine_stop()
   storage.f3d.mining = nil
   storage.f3d.mine_at = nil
+  storage.f3d.mine_a = nil
 end
 
 -- Like holding F: picks up items on the ground and on belts near the character while the client repeats it
@@ -964,7 +978,13 @@ end
 function finish_mining(c, e)
   local info = mined_info(e)
   local before = info and held(c)
+  -- UR1: what undo needs of it, read before it goes (only for a mine command with its number).
+  local a = storage.f3d.mine_a
+  local act = a and M.history.mining_action(c, e)
   local done, reason = finish_mining_now(c, e)
+  if done and act then
+    M.history.mined(c, a, act)
+  end
   if done and info then
     local ok, err = pcall(say_mined, c, info, before)
     if not ok then
@@ -984,8 +1004,10 @@ function M.mine_for_build(c, list)
     if e.valid then
       local info = mined_info(e)
       local before = info and held(c)
+      local act = M.history.took(e)
       if finish_mining_now(c, e, true) then
         n = n + 1
+        M.history.took_done(act)
         if info then
           local ok, msg = pcall(mined_message, c, info, before)
           if ok then
