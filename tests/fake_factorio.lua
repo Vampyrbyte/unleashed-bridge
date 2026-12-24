@@ -2435,9 +2435,12 @@ local function make_entity(surface, params)
   -- harness fills them (F.set_fluid, F.connect). 2.1 has no LuaEntity.fluidbox: storages are read
   -- by index with get_fluid / get_fluid_capacity up to fluids_count, and written with set_fluid.
   local boxes, capacities = {}, {}
-  -- A ghost of a pipe or a pipe to ground has the fluid box and connections its real one has; other ghosts none.
+  -- A ghost of a pipe, a pipe to ground, a storage tank or an offshore pump has the fluid box and connections its real
+  -- one has (the fake has no "pump" prototype: the offshore pump is its fluid pump); other ghosts none.
   local kind = proto.type == "entity-ghost" and data.ghost_type or proto.type
-  local box_count = (kind == "pipe" or kind == "pipe-to-ground" or (proto.type ~= "entity-ghost" and kind == "storage-tank"))
+  local ghost_fluid = proto.type == "entity-ghost"
+      and (kind == "pipe" or kind == "pipe-to-ground" or kind == "storage-tank" or kind == "offshore-pump")
+  local box_count = (proto.type == "pipe" or proto.type == "pipe-to-ground" or proto.type == "storage-tank" or ghost_fluid)
       and 1 or 0
   local function storage_index(i)
     assert(type(i) == "number" and i >= 1 and i <= box_count, "fluid storage index out of range: " .. tostring(i))
@@ -2827,6 +2830,33 @@ local function make_entity(surface, params)
         { connection_type = "underground", flow_direction = "input-output", position = { x = p.x, y = p.y },
           target_position = { x = p.x - v[1], y = p.y - v[2] }, target = far },
       }
+    end
+  elseif proto.type == "entity-ghost" and (kind == "storage-tank" or kind == "offshore-pump") then
+    -- A ghost of one: each ordinary connection its prototype lists, turned by the ghost's direction, reaching the
+    -- tile beyond its edge. It is joined to a pipe there, or to a pipe to ground there facing back at it.
+    data.get_fluid_box_pipe_connections = function(i)
+      assert(i == 1, "get_fluid_box_pipe_connections: a ghost of one has one fluid box")
+      local p = data.position
+      local sb = entity_protos[data.ghost_name].selection_box
+      local out = {}
+      for _, pc in ipairs(entity_protos[data.ghost_name].fluidbox_prototypes[1].pipe_connections) do
+        if pc.connection_type == "normal" then
+          local v = F.dir_vector(pc.direction + data.direction)
+          local edge = v[1] ~= 0 and sb.right_bottom.x or sb.right_bottom.y
+          local tx, ty = p.x + v[1] * (edge + 0.5), p.y + v[2] * (edge + 0.5)
+          local target = nil
+          for _, other in ipairs(surface.entities) do
+            local ov = F.dir_vector(other.direction or 0)
+            if other.valid and other.position.x == tx and other.position.y == ty and (F.kind_of(other) == "pipe"
+                or (F.kind_of(other) == "pipe-to-ground" and ov[1] == -v[1] and ov[2] == -v[2])) then
+              target = other
+            end
+          end
+          out[#out + 1] = { connection_type = "normal", flow_direction = "input-output",
+            position = { x = p.x + v[1] * edge, y = p.y + v[2] * edge }, target_position = { x = tx, y = ty }, target = target }
+        end
+      end
+      return out
     end
   elseif t == "logistic-container" or t == "roboport" then
     data.logistic_network = F.network

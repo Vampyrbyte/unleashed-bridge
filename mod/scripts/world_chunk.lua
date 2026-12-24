@@ -227,11 +227,8 @@ local function extra_of_type(entity, t)
   end
   -- A ghost of such an entity says the same, as the real one would (its pipes and pipes-to-ground too, but not
   -- a plain pipe's: those have neither fk nor fo).
-  if t == "entity-ghost" then
-    local ft = entity.ghost_type
-    if registry.is_fluid(ft) and ft ~= "pipe" and ft ~= "infinity-pipe" then
-      x = with_ends(x, entity)
-    end
+  if t == "entity-ghost" and registry.ghost_has_ends(entity.ghost_type) then
+    x = with_ends(x, entity)
   end
   return x
 end

@@ -88,35 +88,45 @@ local function refresh_pipes_near(surface, box, except)
       send_entity("upd", pipe)
     end
   end
-  -- Ghosts of fluid entities (ghost_type is the fluid type): the same, with the same rules.
+  -- Ghosts with connections of their own (not a plain pipe's, which carry neither fk nor fo).
   for _, ghost in pairs(surface.find_entities_filtered({ area = area, type = "entity-ghost" })) do
-    if ghost ~= except and registry.is_fluid(ghost.ghost_type) and watched(ghost) then
+    if ghost ~= except and registry.ghost_has_ends(ghost.ghost_type) and watched(ghost) then
       send_entity("upd", ghost)
     end
   end
 end
 
--- Only with a client: tracker.tick, which empties `pipe_refresh`, runs only then, and the list is
--- saved with the game (on a server nobody plays through, it grew with every pipe removed).
-local function fluid_neighbours_changed(entity, later)
-  if not (storage.f3d.client and entity and entity.valid and registry.is_fluid(fluid_type_of(entity))) then
-    return
-  end
-  -- Only pipes the client watches are sent (watched: a client, its surface), and tick() only runs
-  -- with a client: without this every fluid entity removed on a server with no client connected
-  -- was queued in storage until the next handshake, and every one built anywhere searched its box.
+-- What a fluid entity's neighbours are looked at with, next tick (`pipe_refresh`): its surface and box. Nil when
+-- nothing is to be looked at. Only with a client: tick() empties `pipe_refresh` only then, and the list is saved
+-- with the game (on a server nobody plays through, it grew with every pipe removed). Only pipes the client watches
+-- are sent (watched: a client, its surface), so an entity elsewhere is left out too: without this, every fluid
+-- entity removed on a server with no client connected was queued until the next handshake.
+local function refresh_entry(entity)
   local s = storage.f3d
-  if not (s.client and entity.surface.index == s.surface_index) then
-    return
+  if not (s.client and entity and entity.valid and registry.is_fluid(fluid_type_of(entity))
+      and entity.surface.index == s.surface_index) then
+    return nil
   end
   local b = entity.bounding_box
+  return {
+    surface = entity.surface.index,
+    box = { left_top = { x = b.left_top.x, y = b.left_top.y }, right_bottom = { x = b.right_bottom.x, y = b.right_bottom.y } },
+  }
+end
+
+local function queue_refresh(entry)
+  local s = storage.f3d
+  s.pipe_refresh[#s.pipe_refresh + 1] = entry
+end
+
+local function fluid_neighbours_changed(entity, later)
   if later then
-    s.pipe_refresh[#s.pipe_refresh + 1] = {
-      surface = entity.surface.index,
-      box = { left_top = { x = b.left_top.x, y = b.left_top.y }, right_bottom = { x = b.right_bottom.x, y = b.right_bottom.y } },
-    }
-  else
-    refresh_pipes_near(entity.surface, b, entity)
+    local entry = refresh_entry(entity)
+    if entry then
+      queue_refresh(entry)
+    end
+  elseif refresh_entry(entity) then
+    refresh_pipes_near(entity.surface, entity.bounding_box, entity)
   end
 end
 
@@ -488,10 +498,13 @@ end
 -- Deconstructing an area (planner, shortcut, cut) deletes the ghosts in it at once and raises no
 -- event for them, so `act` runs between a look at the ghosts before and after: those gone get `del`.
 function M.deconstructing(surface, area, force, act)
-  local before = {}
+  local before, fluid = {}, {}
   for _, g in pairs(surface.find_entities_filtered({ area = area, type = { "entity-ghost", "tile-ghost" }, force = force })) do
-    -- A ghost of a fluid entity may be the pipe beside a pipe that stays: looked at next tick, as a real one is.
-    fluid_neighbours_changed(g, true)
+    -- A fluid ghost's neighbours are looked at next tick, if act removes it: its box is kept now, while it is valid.
+    local entry = refresh_entry(g)
+    if entry then
+      fluid[#fluid + 1] = { g, entry }
+    end
     local msg = M.removal_message(g)
     if msg then
       local p = g.position
@@ -502,6 +515,11 @@ function M.deconstructing(surface, area, force, act)
   for _, b in ipairs(before) do
     if not b[1].valid then
       transport.send_reliable_priority(b[2], b[3], b[4])
+    end
+  end
+  for _, f in ipairs(fluid) do
+    if not f[1].valid then
+      queue_refresh(f[2])
     end
   end
 end

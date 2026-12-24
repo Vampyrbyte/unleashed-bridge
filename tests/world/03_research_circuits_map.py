@@ -2398,3 +2398,79 @@ for e in (ghost_ptg, ghost_plain, ghost_chest):
 tick(2)
 take()
 
+# --- ghosts' upkeep: plain pipes' ghosts, a deconstruct that leaves a ghost, building over one, tanks and pumps ----
+# Twenty plain pipe ghosts in a row, built in one tick: they are sent as adds, and none is sent again (a plain pipe's
+# ghost has neither fk nor fo).
+row = [spawn("entity-ghost", 1.5 + i, 30.5, force="player", inner_name="pipe", direction=0) for i in range(20)]
+for e in row:
+    F["raise"]("script_raised_built", lua.table_from({"entity": e}))
+tick(2)
+msgs = take()
+row_adds = [m["e"] for m in of_type(msgs, "add") if len(m["e"]) > 5 and m["e"][1] == eid["entity-ghost"] and m["e"][5].get("gh") == eid["pipe"]]
+row_upds = [m["e"] for m in of_type(msgs, "upd") if m["e"][1] == eid["entity-ghost"]]
+check(len(row_adds) == 20 and not row_upds, f"GP1: 20 plain pipe ghosts built in one tick: {len(row_adds)} adds, upd {row_upds[:3]}")
+for e in row:
+    e.destroy()
+tick(2)
+take()
+
+# A deconstruct that leaves a fluid ghost standing queues nothing (its neighbours have no reason to be looked at). The
+# fake's deconstruct area removes every ghost in it, so this calls tracker.deconstructing directly, with an action that
+# removes nothing; with one that removes the ghost, one neighbour look is queued.
+stays = spawn("entity-ghost", 4.5, 16.5, force="player", inner_name="pipe-to-ground", direction=0)
+F["raise"]("script_raised_built", lua.table_from({"entity": stays}))
+tick(2)
+take()
+trk = g.package.loaded["scripts.tracker"]
+dec_area = lua.table_from([[4.0, 15.0], [5.0, 17.0]], recursive=True)
+trk.deconstructing(F.surface, dec_area, g.game.forces.player, lua.eval("function() end"))
+queued_standing = lua.eval("function() return #storage.f3d.pipe_refresh end")()
+check(queued_standing == 0 and stays.valid, f"GP1: a deconstruct that leaves a fluid ghost queues no neighbour look: {queued_standing}")
+trk.deconstructing(F.surface, dec_area, g.game.forces.player, lambda: stays.destroy())
+queued_removed = lua.eval("function() return #storage.f3d.pipe_refresh end")()
+check(not stays.valid and queued_removed == 1, f"GP1: the same deconstruct removing the ghost queues one look: {queued_removed}")
+tick(2)
+take()
+
+# Building a chest over the joined end of a pair of pipe-to-ground ghosts: the other ghost says fo again.
+joined_a = spawn("entity-ghost", 6.5, 1.5, force="player", inner_name="pipe-to-ground", direction=0)
+joined_b = spawn("entity-ghost", 6.5, 0.5, force="player", inner_name="pipe-to-ground", direction=8)
+for e in (joined_a, joined_b):
+    F["raise"]("script_raised_built", lua.table_from({"entity": e}))
+tick(2)
+take()
+puppet.insert(lua.table_from({"name": "wooden-chest", "count": 1}))
+send({"t": "build", "item": "wooden-chest", "x": 6 * 256 + 128, "y": 0 * 256 + 128, "d": 0})
+tick(2)
+msgs = take()
+joined_upd = ghost_recs(msgs, "upd", 6.5, 1.5)
+check(not joined_b.valid and joined_upd and ghost_ends(joined_upd[-1]).get("fo") == [0, fixed(-1)]
+      and "fk" not in ghost_ends(joined_upd[-1]),
+      f"GP1: a real build over a fluid ghost makes the ghost joined to it say fo again: {joined_upd}")
+for e in [x for x in F.surface.entities.values() if x.name == "wooden-chest" and x.position.x == 6.5 and x.position.y == 0.5]:
+    e.destroy()
+joined_a.destroy()
+tick(2)
+take()
+
+# A storage tank's and an offshore pump's ghosts carry fo for their open ends, as their prototypes list them: a tank
+# has four ordinary connections (2 tiles out from its centre), a pump one (1.5 tiles out, north).
+tank_ghost = spawn("entity-ghost", 16.5, 12.5, force="player", inner_name="storage-tank", direction=0)
+pump_ghost = spawn("entity-ghost", 24.5, 14.0, force="player", inner_name="offshore-pump", direction=0)
+for e in (tank_ghost, pump_ghost):
+    F["raise"]("script_raised_built", lua.table_from({"entity": e}))
+tick(2)
+msgs = take()
+tank_rec = ghost_recs(msgs, "add", 16.5, 12.5)
+pump_rec = ghost_recs(msgs, "add", 24.5, 14.0)
+tank_fo = ghost_ends(tank_rec[0]).get("fo", []) if tank_rec else []
+tank_ends = set(zip(tank_fo[0::2], tank_fo[1::2]))
+check(tank_ends == {(0, fixed(-2)), (fixed(2), 0), (0, fixed(2)), (fixed(-2), 0)} and "fk" not in ghost_ends(tank_rec[0]),
+      f"GP1: a storage tank's ghost has fo at its four connections: {tank_rec}")
+check(pump_rec and ghost_ends(pump_rec[0]).get("fo") == [0, fixed(-1.5)] and "fk" not in ghost_ends(pump_rec[0]),
+      f"GP1: an offshore pump's ghost has fo at its north connection: {pump_rec}")
+for e in (tank_ghost, pump_ghost):
+    e.destroy()
+tick(2)
+take()
+
