@@ -777,6 +777,40 @@ puppet.selected_gun_index = 1
 ammo_slots[1].name, ammo_slots[1].count = "firearm-magazine", 10
 tick(10)
 
+# Switching guns while shooting: fewer rounds in the other gun is no shot. A slow gun (60 ticks a shot) fires on
+# in `me` until its next shot is due, a fast one 20 ticks.
+gun_slots[2].name, gun_slots[2].count = "f3d-test-slow-gun", 1
+ammo_slots[2].name, ammo_slots[2].count, ammo_slots[2].ammo = "firearm-magazine", 2, 10
+
+
+def shoot_on(ticks):
+    for _ in range(ticks // 10):
+        send({"t": "shoot", "m": 0, "x": 0, "y": 0})
+        tick(10)
+
+
+shoot_on(10)
+take()
+send({"t": "gun", "i": 2})
+shoot_on(10)
+msgs = take()
+check(puppet.selected_gun_index == 2 and not of_type(msgs, "shot") and of_type(msgs, "me")[-1].get("sh") == 0,
+      f"switching to a gun with fewer rounds while shooting is no shot: {of_type(msgs, 'shot')}")
+ammo_slots[2].ammo = 9
+shoot_on(50)
+msgs = take()
+check(len(of_type(msgs, "shot")) == 1 and of_type(msgs, "me")[-1].get("sh") == 1,
+      "me.sh stays 1 between the shots of a slow gun")
+shoot_on(20)
+check(of_type(take(), "me")[-1].get("sh") == 0, "and goes back to 0 when its next shot doesn't come")
+send({"t": "gun", "i": 1})
+shoot_on(10)
+send({"t": "shoot", "m": -1})
+tick(2)
+for slot in (gun_slots[2], ammo_slots[2]):
+    slot.name = None
+take()
+
 # --- what weapons fire (shots.lua) -------------------------------------------------------------
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
 take()

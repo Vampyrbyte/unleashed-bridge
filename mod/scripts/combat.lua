@@ -15,7 +15,7 @@ local world_chunk = require("scripts.world_chunk")
 local M = {}
 
 local HOLD_TICKS = 30      -- a shoot command lasts this long unless the client repeats it
-local FIRING_TICKS = 20    -- `me.sh` stays 1 this long after the ammo last went down
+local FIRING_TICKS = 20    -- `me.sh` stays 1 this long after the ammo last went down, or the gun's cooldown when longer
 local HEALTH_INTERVAL = 10
 local HURT_CHUNK = 32      -- world.lua's chunk size: the keys of storage.f3d.hurt
 local GUNS_INTERVAL = 10
@@ -201,7 +201,7 @@ end
 ---------------------------------------------------------------------------------------------
 -- Commands
 
--- m = 0 shoots at enemies near the character (Factorio's Space), 1 at the aim point (C), -1 stops.
+-- m = 0 shoots at enemies near the character (Factorio's Space), 1 at the aim point (Shift + Space), -1 stops.
 function M.shoot(cmd)
   local s = storage.f3d
   local m = tonumber(cmd.m) or -1
@@ -211,7 +211,7 @@ function M.shoot(cmd)
     s.shooting = nil
     return
   end
-  local sh = s.shooting or { fired_tick = -FIRING_TICKS }
+  local sh = s.shooting or {}
   sh.selected = m == 1
   sh.x, sh.y = x / 256, y / 256
   sh.until_tick = game.tick + HOLD_TICKS
@@ -611,7 +611,7 @@ local function selected_gun_params(c)
   end
   if gun_params[name] == nil then
     local ok, ap = pcall(function() return prototypes.item[name].attack_parameters end)
-    gun_params[name] = ok and ap and { type = ap.type, range = ap.range or 15 } or false
+    gun_params[name] = ok and ap and { type = ap.type, range = ap.range or 15, cooldown = ap.cooldown or 0 } or false
   end
   return name, gun_params[name]
 end
@@ -678,6 +678,12 @@ local function tick_shooting(c, s)
   end
   c.shooting_state = { state = state, position = { x = sh.x, y = sh.y } }
   s.shot = true
+  -- Another gun's ammo is another count: fewer rounds there is no shot fired.
+  local _, slot, gun = weapon(c)
+  if sh.slot ~= slot or sh.gun ~= gun then
+    sh.slot, sh.gun = slot, gun
+    sh.ammo, sh.fired_tick = nil, nil
+  end
   local left = ammo_left(c)
   if left == 0 and not sh.warned then
     sh.warned = true
@@ -689,7 +695,11 @@ local function tick_shooting(c, s)
   end
   sh.ammo = left
   sh.ammo_name = ammo_name(c)
-  sh.firing = game.tick - sh.fired_tick <= FIRING_TICKS
+  -- A slow gun (rocket launcher, a shot a second) keeps the character slowed between its shots, so
+  -- `me.sh` has to last from one to the next: the client walks by it.
+  local _, params = selected_gun_params(c)
+  sh.firing = sh.fired_tick ~= nil
+    and game.tick - sh.fired_tick <= math.max(FIRING_TICKS, params and params.cooldown or 0)
 end
 
 -- Rounds left in the magazine in use and the magazine's size (LuaItemStack.ammo,

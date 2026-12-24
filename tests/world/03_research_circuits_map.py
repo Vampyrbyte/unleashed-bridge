@@ -499,7 +499,8 @@ tick(40)
 msgs = held + take()
 ci = [i for i, m in enumerate(msgs) if m["t"] == "chunk" and (m.get("cx"), m.get("cy")) == (1, 0)]
 ti = [i for i, m in enumerate(msgs) if m["t"] == "tiles" and m["l"][:2] == [40, 4]]
-check(ci and ti and ci[-1] < ti[0],
+# (a chunk's regular refresh may follow: it was read after the change, so its tiles are no longer the waiting one's)
+check(ci and ti and ci[0] < ti[0] and all(msgs[i]["tiles"] != msgs[ci[0]]["tiles"] for i in ci if i > ti[0]),
       f"TL1: a tiles message for a chunk whose snapshot waits comes after that chunk message: chunk {ci}, tiles {ti}")
 lua.execute('settings.global["f3d-bytes-per-tick"].value = 131072')
 tick(30)

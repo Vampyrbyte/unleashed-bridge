@@ -788,6 +788,8 @@ end
 item_protos["space-platform-starter-pack"].type = "space-platform-starter-pack"
 item_protos["pistol"].type = "gun"
 item_protos["pistol"].attack_parameters = { type = "projectile", range = 15, cooldown = 15 }
+item_protos["f3d-test-slow-gun"] = { name = "f3d-test-slow-gun", type = "gun",
+  attack_parameters = { type = "projectile", range = 36, cooldown = 60 } }
 item_protos["firearm-magazine"].type = "ammo"
 item_protos["firearm-magazine"].ammo_category = { name = "bullet" }
 item_protos["firearm-magazine"].magazine_size = 10
