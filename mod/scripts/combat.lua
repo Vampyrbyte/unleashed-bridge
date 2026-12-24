@@ -616,6 +616,19 @@ local function selected_gun_params(c)
   return name, gun_params[name]
 end
 
+-- How much longer than the gun's own the wait after a round of this ammo is (cached as gun_params).
+local ammo_cooldowns = {}
+local function ammo_cooldown(name)
+  if not name then
+    return 1
+  end
+  if not ammo_cooldowns[name] then
+    local ok, m = pcall(function() return prototypes.item[name].get_ammo_type().cooldown_modifier end)
+    ammo_cooldowns[name] = ok and m or 1
+  end
+  return ammo_cooldowns[name]
+end
+
 local function ammo_name(c)
   local stack = ammo_stack(c)
   return stack and stack.name or nil
@@ -698,8 +711,9 @@ local function tick_shooting(c, s)
   -- A slow gun (rocket launcher, a shot a second) keeps the character slowed between its shots, so
   -- `me.sh` has to last from one to the next: the client walks by it.
   local _, params = selected_gun_params(c)
+  local cooldown = (params and params.cooldown or 0) * ammo_cooldown(sh.ammo_name)
   sh.firing = sh.fired_tick ~= nil
-    and game.tick - sh.fired_tick <= math.max(FIRING_TICKS, params and params.cooldown or 0)
+    and game.tick - sh.fired_tick <= math.max(FIRING_TICKS, cooldown)
 end
 
 -- Rounds left in the magazine in use and the magazine's size (LuaItemStack.ammo,
