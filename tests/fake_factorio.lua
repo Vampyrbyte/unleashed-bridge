@@ -700,6 +700,13 @@ entity_protos.character.collision_mask = { layers = { player = true, train = tru
 for _, n in pairs({ "wooden-chest", "assembling-machine-1", "burner-inserter" }) do
   entity_protos[n].collision_mask = { layers = { object = true, item = true, player = true, water_tile = true } }
 end
+-- The others collide with one another; a robot collides with nothing, as 2.1's.
+for _, p in pairs(entity_protos) do
+  if rawget(p, "collision_mask") == nil then
+    local robot = p.type == "construction-robot" or p.type == "logistic-robot"
+    p.collision_mask = { layers = robot and {} or { object = true } }
+  end
+end
 -- Like most real prototypes, the wall has no map colour of its own: the map uses its type's.
 entity_protos["stone-wall"].map_color = nil
 entity_protos["stone-wall"].repair_speed_modifier = 2 -- as 2.1's: a repair pack mends walls twice as fast

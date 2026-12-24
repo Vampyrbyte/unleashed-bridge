@@ -3193,7 +3193,15 @@ take()
 ur_press("undo", hid_h)
 check(ur_at(92.5, 104.5, "assembling-machine-1", True) is None and corner.valid,
       f"UR1: a put-back where another building now stands puts no ghost: {ur_at(92.5, 104.5, 'assembling-machine-1', True)}")
+# A robot over the spot is not in the way: the ghost comes back.
+ur_press("redo", hid_h)
 corner.destroy()
+bot_h = spawn("construction-robot", 92.5, 104.5, force="player")
+take()
+ur_press("undo", hid_h)
+check(ur_at(92.5, 104.5, "assembling-machine-1", True) is not None,
+      "UR1: a robot over the spot doesn't keep a ghost from coming back")
+bot_h.destroy()
 
 # One failing action doesn't stop the others: a broken action put last in an entry (undone first) fails, and the
 # chest before it is still marked.

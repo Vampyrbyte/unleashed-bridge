@@ -430,8 +430,29 @@ local function take_away(act, force)
   end
 end
 
+-- Whether two entity prototypes can't stand on one spot: their collision masks share a layer. A robot's shares none.
+-- Rails cross rails and gates, whatever their masks say.
+local function collide(a, b)
+  local rail_a, rail_b = a.type:find("rail", 1, true), b.type:find("rail", 1, true)
+  if (rail_a and (rail_b or b.type == "gate")) or (rail_b and a.type == "gate") then
+    return false
+  end
+  local ma, mb = a.collision_mask, b.collision_mask
+  if ma.colliding_with_tiles_only or mb.colliding_with_tiles_only
+      or (ma.not_colliding_with_itself and mb.not_colliding_with_itself) then
+    return false
+  end
+  for layer in pairs(ma.layers) do
+    if mb.layers[layer] then
+      return true
+    end
+  end
+  return false
+end
+
 -- UR1: whether a building that no deconstruction marks stands over the footprint a ghost of `act` would take (its
--- collision box turned to the direction, shrunk by 0.05), of any force. Only entities some item places count.
+-- collision box turned to the direction, shrunk by 0.05), of any force. Only entities some item
+-- places, that don't move and that collide with it count.
 local function blocked(surface, act)
   local proto = prototypes.entity[act.name]
   if not proto then
@@ -454,8 +475,8 @@ local function blocked(surface, act)
   })) do
     local kind = e.type
     if kind ~= "character" and kind ~= "item-entity" and kind ~= "entity-ghost" and kind ~= "tile-ghost"
-        and not e.to_be_deconstructed() and e.prototype.items_to_place_this
-        and #e.prototype.items_to_place_this > 0 then
+        and not M.VEHICLES[kind] and not e.to_be_deconstructed() and e.prototype.items_to_place_this
+        and #e.prototype.items_to_place_this > 0 and collide(proto, e.prototype) then
       return true
     end
   end

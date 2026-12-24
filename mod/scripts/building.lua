@@ -237,7 +237,7 @@ end
 
 -- Destroys the ghosts a build replaces. `c` and the `proto` built at `position` are given for a real build, whose
 -- replaced ghosts are recorded for undo (UR1; a ghost of the very thing built is filled, not recorded). Without
--- them (a ghost build) nothing is recorded.
+-- them (a ghost build) nothing is recorded here: record_build records the ones fill_spot listed.
 local function destroy_ghosts(ghosts, c, proto, position)
   for _, g in ipairs(ghosts) do
     if g.valid then
@@ -581,8 +581,8 @@ end
 -- the force under the footprint that an item places (each with its removal, read now), the ghosts of the force
 -- there (replaced by a real build), and whether the entity or a ghost of this one stands there already (`had`).
 -- An entity of this very name, quality and spot (only turned, if anything) is not read. An underground belt or
--- pipe-to-ground also reads the plain run on its line that the game may mine. Filled into `spot` by build_now.
-local function fill_spot(spot, c, proto, position, w, h, direction, quality)
+-- pipe-to-ground that isn't a ghost also reads the plain run on its line that the game may mine. Filled into `spot` by build_now.
+local function fill_spot(spot, c, proto, position, w, h, direction, quality, ghost)
   local surface = puppet.surface(c)
   spot.proto, spot.position = proto, position
   spot.before = {}
@@ -605,7 +605,7 @@ local function fill_spot(spot, c, proto, position, w, h, direction, quality)
       end
     end
   end
-  if proto.type == "underground-belt" or proto.type == "pipe-to-ground" then
+  if not ghost and (proto.type == "underground-belt" or proto.type == "pipe-to-ground") then
     local ok, list = pcall(line_candidates, surface, c, proto, position, direction)
     if ok then
       for _, x in ipairs(list) do
@@ -740,7 +740,7 @@ local function build_now(cmd, spot)
   end
   -- A real build out of reach is refused below, so it records nothing: the spot is read only for a ghost or in reach.
   if spot and (cmd.ghost == 1 or distance(c.position, position) <= c.build_distance + REACH_SLACK) then
-    local ok, err = pcall(fill_spot, spot, c, proto, position, w, h, direction, quality)
+    local ok, err = pcall(fill_spot, spot, c, proto, position, w, h, direction, quality, cmd.ghost == 1)
     if not ok then
       log("[unleashed-bridge] undo: " .. tostring(err))
     end
