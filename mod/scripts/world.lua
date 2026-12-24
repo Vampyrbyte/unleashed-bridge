@@ -1456,12 +1456,17 @@ end
 function M.touched(entity)
   if entity and entity.valid then
     M.bump(entity.surface.index, entity.position)
+    M.touched_at(entity.surface.index, entity.position)
   end
+end
+
+-- A change at `position` on surface `si`, which may be an entity that is gone now: if the chunk it is
+-- in is being read, that read is marked, so the chunk is read again once it is sent.
+function M.touched_at(si, position)
   local s = storage.f3d
   local job = s and s.snap
-  if job and entity and entity.valid and entity.surface.index == s.surface_index then
-    local p = entity.position
-    if math.floor(p.x / CHUNK) == job.cx and math.floor(p.y / CHUNK) == job.cy then
+  if job and si == s.surface_index then
+    if math.floor(position.x / CHUNK) == job.cx and math.floor(position.y / CHUNK) == job.cy then
       job.touched = true
     end
   end

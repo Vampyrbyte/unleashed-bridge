@@ -102,3 +102,27 @@ msgs = take()
 check(of_type(msgs, "del") == [] and of_type(msgs, "upd") == [],
       f"CL7: a cliff outside the subscribed chunks sends nothing: {msgs}")
 take()
+
+# A cliff alone in its chunk, gone while that chunk's snapshot is being read (after its strip was read): the
+# read is marked touched and read again, so the chunk's last sent count is without the cliff.
+lone = spawn("cliff", 150.5, 170.5, cliff_orientation="west-to-east")
+lone_rec = to_py(record_of(lone))
+lone_reg = reg_of(lone)
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1})  # keeps the test client alive (session.lua TIMEOUT)
+send({"t": "sub", "c": [[4, 5]]})
+tick(300)
+take()
+# The harness can't stop a snapshot part-way (a chunk this small is read in one step), so the job is a stand-in:
+# a job in storage.f3d.snap for the chunk, as world.lua keeps one while it reads it. No tick runs before it is cleared.
+stand_in = lua.table_from({"k": "4,5", "cx": 4, "cy": 5, "step": 1, "touched": False})
+g.storage.f3d.snap = stand_in
+lone.destroy()
+tracker.on_object_destroyed(lua.table_from({"registration_number": lone_reg}))
+marked = bool(stand_in.touched)
+g.storage.f3d.snap = None
+tick(2)
+msgs = take()
+check(marked, "CL7: a cliff gone while its chunk's snapshot is read marks that read touched")
+check(any(m["p"] == lone_rec[1] for m in of_type(msgs, "del")),
+      f"CL7: the lone cliff's del goes out: {of_type(msgs, 'del')}")
+take()
