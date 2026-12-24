@@ -2027,6 +2027,18 @@ hp = hp_last(20)
 check(hurt_units("-1,1") is None and dead_unit not in hp,
       f"a chest that died while away is gone from its chunk, and the chunk's table with it: {hp} {hurt_units('-1,1')}")
 
+# Damaged away from the focus, then gone with no event (a script took it): its chunk drops it when the focus is there.
+gone = spawn("wooden-chest", -20.5, 40.5, force="player")
+gone_unit = gone.unit_number
+gone.health = 50
+F["raise"]("on_entity_damaged", lua.table_from({"entity": gone}))
+tick(1)
+kept = hurt_units("-1,1")
+gone.destroy()
+hp = hp_last(20)
+check(kept == [gone_unit] and hurt_units("-1,1") is None and gone_unit not in hp,
+      f"a chest gone with no event is dropped from its chunk: {kept} {hp} {hurt_units('-1,1')}")
+
 # A biter is not kept: it moves, so the chunk would have it in the wrong place.
 runner = spawn("small-biter", -20.5, 42.5, force="enemy")
 runner.health = 6

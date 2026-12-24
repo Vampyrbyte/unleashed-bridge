@@ -48,15 +48,18 @@ end
 -- that is whole.
 function M.note_hurt(e)
   local s = storage.f3d
-  if not s.client or not e.valid or e.type == "entity-ghost" then
+  if not s.client or not e.valid then
+    return
+  end
+  -- Called for everything a chunk is read for: the cheap tests first, and the surface (an object made for the
+  -- question) only for the few that are damaged.
+  local kind = e.type
+  if kind == "entity-ghost" or not registry.is_static(kind) then
     return
   end
   local unit = e.unit_number
-  if not unit or e.surface.index ~= s.surface_index or not registry.is_static(e.type) then
-    return
-  end
-  local ratio = e.get_health_ratio()
-  if ratio >= 1 then
+  local ratio = unit and e.get_health_ratio()
+  if not ratio or ratio >= 1 or e.surface.index ~= s.surface_index then
     return
   end
   local hurt = s.hurt or {}
