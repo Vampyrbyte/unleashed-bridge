@@ -310,7 +310,7 @@ local RECOLOURED = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] 
 function M.changed(entity, look)
   tell(entity)
   local pending, need = take_pending(entity)
-  changed_work(entity, pending, look ~= false or need)
+  changed_work(entity, pending, look ~= false or need == true)
 end
 
 -- `pending`: what was still queued for it ("add": the client hasn't had it yet). `look` false: its neighbours are not

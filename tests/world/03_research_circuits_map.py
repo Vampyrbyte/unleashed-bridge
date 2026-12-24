@@ -2678,6 +2678,17 @@ pipe_upds = [u for x in range(16, 21) for u in upds_of(msgs, "pipe", x + 0.5, 31
 check(len(pipe_upds) == 1 and pipe_upds[0][2] == fixed(18.5) and pipe_upds[0][5].get("d") == 1,
       f"JS1 costs: a mark on a pipe in a line sends one upd, its own: {pipe_upds}")
 
+# The same for a mark handled at once rather than queued.
+row_p[1].order_deconstruction(g.game.forces.player)
+tick(2)
+take()  # the order's own event, so that nothing is queued for the pipe
+lua.eval('package.loaded["scripts.tracker"]').changed(row_p[1], False)
+tick(2)
+msgs = take()
+pipe_upds = [u for x in range(16, 21) for u in upds_of(msgs, "pipe", x + 0.5, 31.5)]
+check(len(pipe_upds) == 1 and pipe_upds[0][2] == fixed(17.5),
+      f"JS1 costs: a mark handled at once sends one upd too: {pipe_upds}")
+
 # A gate rotated: the walls beside it that were or are in its line (north, south, and east now) are sent again.
 gate_r = spawn("gate", 24.5, 22.5, force="player", direction=0)
 walls_r = [spawn("stone-wall", 24.5, 21.5, force="player"), spawn("stone-wall", 24.5, 23.5, force="player"),
