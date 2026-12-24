@@ -435,6 +435,25 @@ local function entity_proto(name, type, w, h, extra)
   return p
 end
 
+-- The 12 heat connections of a 5x5 reactor, three to a side: north, east, south, west, each on the edge tile facing
+-- out. The south and west ones have their positions as {x, y} arrays, the others as {x = , y = } tables.
+local function reactor_connections()
+  local out = {}
+  for _, x in ipairs({ -2, 0, 2 }) do
+    out[#out + 1] = { position = { x = x, y = -2 }, direction = defines.direction.north }
+  end
+  for _, y in ipairs({ -2, 0, 2 }) do
+    out[#out + 1] = { position = { x = 2, y = y }, direction = defines.direction.east }
+  end
+  for _, x in ipairs({ 2, 0, -2 }) do
+    out[#out + 1] = { position = { x, 2 }, direction = defines.direction.south }
+  end
+  for _, y in ipairs({ 2, 0, -2 }) do
+    out[#out + 1] = { position = { -2, y }, direction = defines.direction.west }
+  end
+  return out
+end
+
 local entity_protos = {
   character = entity_proto("character", "character", 0.4, 0.4, { mining_speed = 0.5, crafting_categories = { crafting = true } }),
   ["transport-belt"] = entity_proto("transport-belt", "transport-belt", 1, 1, { rotatable = true, fast_replaceable_group = "transport-belt" }),
@@ -608,7 +627,8 @@ local entity_protos = {
   ["gleba-spawner"] = entity_proto("gleba-spawner", "unit-spawner", 5, 5),
   fish = entity_proto("fish", "fish", 1, 1, { unit_numbered = false }),
   ["heating-tower"] = entity_proto("heating-tower", "reactor", 3, 3, { heating_radius = 12 }),
-  ["nuclear-reactor"] = entity_proto("nuclear-reactor", "reactor", 5, 5),
+  ["nuclear-reactor"] = entity_proto("nuclear-reactor", "reactor", 5, 5,
+    { heat_buffer_prototype = { connections = reactor_connections() } }),
   ["cargo-pod"] = entity_proto("cargo-pod", "cargo-pod", 2, 2),
   ["train-stop"] = entity_proto("train-stop", "train-stop", 2, 2, { rotatable = true }),
   cliff = entity_proto("cliff", "cliff", 3, 3, { unit_numbered = false }),

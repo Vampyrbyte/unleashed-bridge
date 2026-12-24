@@ -457,6 +457,9 @@ infinity pipes and pipes-to-ground, and on ghosts of them, the sides they connec
 north, east, south or west side, and 16, 32, 64, 128 for a gate on that side (16 times the side's bit). Both kinds of
 bit can appear on either kind of entity. On a heat pipe (real or ghost): 1, 2, 4, 8 for a heat pipe, reactor or heat
 interface on that side.
+`"hc"`: on a reactor (real or ghost), omitted when 0: bit i - 1 is set when heat connection i of its prototype (the
+`heat_buffer_prototype.connections` order, at most 32) is joined, the tile beyond it being a heat pipe, reactor or heat
+interface (a reactor there must have a connection back to it).
 Re-sends (`upd`): a wall or gate built, changed or removed re-sends the walls and gates sharing an edge with it; a pipe,
 heat pipe or other fluid entity re-sends the joined entities beside it, as above. A mark for deconstruction or upgrade,
 or its cancelling, re-sends only the marked entity. A ghost's neighbours are re-sent on the next tick, at most once each
