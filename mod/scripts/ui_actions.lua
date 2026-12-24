@@ -290,7 +290,7 @@ end
 local BELTS = { ["transport-belt"] = true, ["underground-belt"] = true, splitter = true }
 
 -- Ctrl+click on a belt: its items into the character (half of each with `half`), or the held
--- stack onto it, as many as its lanes take.
+-- stack onto it, as many as its lanes take. Returns how many went onto the belt (FT1).
 local function belt_transfer(c, e, main, item, n, quality, hs)
   local lines = e.get_max_transport_line_index()
   if item ~= "" then
@@ -305,10 +305,11 @@ local function belt_transfer(c, e, main, item, n, quality, hs)
       end
     end
     if moved == 0 then
-      return puppet.message("No room on the belt")
+      puppet.message("No room on the belt")
+      return 0
     end
     remove_held(main, hs, item, moved, quality)
-    return
+    return moved
   end
   local moved = 0
   for i = 1, lines do
@@ -326,15 +327,56 @@ local function belt_transfer(c, e, main, item, n, quality, hs)
   if moved == 0 then
     puppet.message("Nothing to take")
   end
+  return moved
 end
 
--- {u, p, x, y, item?, n?, q?, hs?, half}: with `item`, the held stack (`n` of it, else a full stack;
+-- FT1: a drag spends one stack. `g` names the drag; with `n` it starts one, and its record (the item,
+-- its quality and what the stack has left, `left`) is kept in storage.f3d.fast_hand before anything
+-- else is checked, so a drag that starts out of reach still goes on with the next entity. Without `n`
+-- it goes on only with the record of the same drag and item. nil when nothing is left to put in.
+local function fast_drag(c, cmd, item, g)
+  local s = storage.f3d
+  local rec = s.fast_hand
+  if tonumber(cmd.n) then
+    local main = c.get_main_inventory()
+    local hs = math.floor(tonumber(cmd.hs) or 0)
+    local quality = (type(cmd.q) == "string" and prototypes.quality[cmd.q] and cmd.q)
+      or (main and puppet.held_quality(main, hs, item)) or "normal"
+    rec = { g = g, item = item, q = quality, left = math.max(0, math.floor(tonumber(cmd.n))) }
+    s.fast_hand = rec
+  elseif not (rec and rec.g == g and rec.item == item) then
+    return nil
+  end
+  return rec.left > 0 and rec or nil
+end
+
+-- FT1: what a drag's entity took comes off the drag's count. The client is told the count when
+-- anything went in, before the slots, so its hand empties with them.
+local function fast_went_in(drag, moved)
+  if not drag or moved <= 0 then
+    return
+  end
+  drag.left = drag.left - moved
+  transport.send_reliable_priority({ t = "fst", g = drag.g, left = drag.left })
+end
+
+-- {u, p, x, y, item?, n?, q?, hs?, half, g?}: with `item`, the held stack (`n` of it, else a full stack;
 -- half of that with half = 1, in quality `q`; `hs` the main inventory slot it is in, emptied first)
 -- from the main inventory into the entity wherever an inserter would put it; without, everything
 -- (half of each) out of its output or chest. On a belt the items go on or come off its lanes. The
--- slots are sent at once, as the client's hand and sound follow them.
+-- slots are sent at once, as the client's hand and sound follow them. With `g` (FT1, a drag) the
+-- stack goes on over entities: see fast_drag, and `fst` says what is left.
 function M.fast(cmd)
   local c = puppet.get()
+  local item = cmd.item and tostring(cmd.item) or ""
+  local g = math.floor(tonumber(cmd.g) or 0)
+  local drag = nil
+  if c and item ~= "" and g > 0 then
+    drag = fast_drag(c, cmd, item, g)
+    if not drag then
+      return
+    end
+  end
   local e = c and target(c, cmd)
   if not e then
     return
@@ -347,8 +389,10 @@ function M.fast(cmd)
   if not main then
     return
   end
-  local item = cmd.item and tostring(cmd.item) or ""
   local quality = type(cmd.q) == "string" and prototypes.quality[cmd.q] and cmd.q or "normal"
+  if drag then
+    quality = drag.q
+  end
   local hs = math.floor(tonumber(cmd.hs) or 0)
   if item ~= "" and not prototypes.item[item] then
     return
@@ -356,7 +400,8 @@ function M.fast(cmd)
   if BELTS[e.type] then
     local n = 0
     if item ~= "" then
-      n = math.min(main.get_item_count({ name = item, quality = quality }), tonumber(cmd.n) or stack_size(item))
+      n = math.min(main.get_item_count({ name = item, quality = quality }),
+        drag and drag.left or tonumber(cmd.n) or stack_size(item))
       n = half and math.ceil(n / 2) or n
       if n <= 0 then
         return puppet.message("You have no " .. item)
@@ -364,10 +409,12 @@ function M.fast(cmd)
     else
       n = half and 1 or 0
     end
-    local ok, err = pcall(belt_transfer, c, e, main, item, n, quality, hs)
+    local ok, moved = pcall(belt_transfer, c, e, main, item, n, quality, hs)
     if not ok then
-      log("[unleashed-bridge] belt fast transfer: " .. tostring(err))
+      log("[unleashed-bridge] belt fast transfer: " .. tostring(moved))
+      moved = 0
     end
+    fast_went_in(drag, moved)
     belt_lanes_changed({ e })
     puppet.send_inventory_now()
     inventory.send_slots_now()
@@ -375,7 +422,7 @@ function M.fast(cmd)
   end
   if item ~= "" then
     local have = main.get_item_count({ name = item, quality = quality })
-    local n = math.min(have, math.max(1, math.floor(tonumber(cmd.n) or stack_size(item))))
+    local n = math.min(have, math.max(1, math.floor(drag and drag.left or tonumber(cmd.n) or stack_size(item))))
     if half then
       n = math.ceil(n / 2)
     end
@@ -387,6 +434,7 @@ function M.fast(cmd)
       return puppet.message("Can't put " .. item .. " in there")
     end
     remove_held(main, hs, item, inserted, quality)
+    fast_went_in(drag, inserted)
   else
     local moved = 0
     for _, inv in ipairs(take_inventories(e)) do

@@ -460,6 +460,86 @@ for e in list(F.surface.entities.values()):
     if e.type == "tile-ghost":
         e.destroy()
 
+# TL1: a tile change is sent as one `tiles` message per chunk, each with that chunk's tiles only, and it goes with
+# its chunk: after a snapshot of that chunk already on its way, so the snapshot can't put the old tile back.
+def lay_tiles(points, name):
+    F.surface.set_tiles(lua.table_from([lua.table_from({"name": name, "position": {"x": x, "y": y}}, recursive=True)
+                                        for x, y in points]), True, False, True, True)
+
+
+def chunk_tiles(m, grid):
+    """Writes a chunk message's run-length tiles into grid (row by row, 32 tiles a row, as read_tiles)."""
+    i = 0
+    for k in range(0, len(m["tiles"]), 2):
+        for _ in range(m["tiles"][k + 1]):
+            grid[(m["cx"] * 32 + i % 32, m["cy"] * 32 + i // 32)] = m["tiles"][k]
+            i += 1
+
+
+send({"t": "resync", "full": 0, "c": [[0, 0], [1, 0]]})
+tick(60)
+take()
+lay_tiles([(31, 3), (32, 3)], "concrete")
+tick(2)
+per = sorted(m["l"] for m in of_type(take(), "tiles"))
+check(per == [[31, 3, tid["concrete"]], [32, 3, tid["concrete"]]],
+      f"TL1: a tile change in two chunks is one tiles message for each, with that chunk's tile: {per}")
+
+lua.execute('settings.global["f3d-bytes-per-tick"].value = 1')
+send({"t": "resync", "full": 0, "c": [[0, 0], [1, 0]]})
+held = []
+for _ in range(60):
+    tick(1)
+    held += take()
+    if g.storage.f3d.outbox_chunks["1,0"]:
+        break
+check(g.storage.f3d.outbox_chunks["1,0"], "TL1: the snapshot of chunk 1,0 waits in the outbox (one byte a tick)")
+lay_tiles([(40, 4)], "concrete")
+tick(40)
+msgs = held + take()
+ci = [i for i, m in enumerate(msgs) if m["t"] == "chunk" and (m.get("cx"), m.get("cy")) == (1, 0)]
+ti = [i for i, m in enumerate(msgs) if m["t"] == "tiles" and m["l"][:2] == [40, 4]]
+check(ci and ti and ci[-1] < ti[0],
+      f"TL1: a tiles message for a chunk whose snapshot waits comes after that chunk message: chunk {ci}, tiles {ti}")
+lua.execute('settings.global["f3d-bytes-per-tick"].value = 131072')
+tick(30)
+take()
+
+# TL1: a tile changed while its chunk is being read (over several ticks) still ends with the new tile on the client,
+# when every chunk and tiles message is applied in the order received.
+snap_step = lua.eval("function() local s = storage.f3d.snap return s and s.step or -1 end")
+old_tile = F.surface.get_tile(41, 5).name
+send({"t": "budget", "u": 50})
+send({"t": "resync", "full": 0, "c": [[1, 0]]})
+got = []
+for _ in range(200):
+    tick(1)
+    got += take()
+    if snap_step() >= 1:
+        break
+check(snap_step() >= 1, f"TL1: the chunk 1,0 is being read over several ticks: step {snap_step()}")
+lay_tiles([(41, 5)], "concrete")
+tick(60)
+got += take()
+send({"t": "budget", "u": 300})
+world_mod = g.package.loaded["scripts.world"]
+for _ in range(2000):
+    if world_mod.queue_length() == 0:
+        break
+    tick(1)
+    got += take()
+tick(30)
+got += take()
+grid = {}
+for m in got:
+    if m["t"] == "chunk" and "tiles" in m:
+        chunk_tiles(m, grid)
+    elif m["t"] == "tiles":
+        for i in range(0, len(m["l"]), 3):
+            grid[(m["l"][i], m["l"][i + 1])] = m["l"][i + 2]
+check(old_tile != "concrete" and grid.get((41, 5)) == tid["concrete"],
+      f"TL1: a tile changed while its chunk is read ends as the new tile on the client: {old_tile} -> {grid.get((41, 5))}")
+
 puppet.insert(lua.table_from({"name": "grenade", "count": 2}))
 send({"t": "throw", "item": "grenade", "x": fixed(puppet.position.x + 5), "y": fixed(puppet.position.y)})
 send({"t": "throw", "item": "grenade", "x": fixed(puppet.position.x + 30), "y": fixed(puppet.position.y)})
@@ -771,6 +851,238 @@ tick(2)
 msgs = take()
 sf = [m["e"] for m in of_type(msgs, "add") if m["e"][1] == eid["entity-ghost"] and m["e"][5].get("gh") == eid["wooden-chest"]]
 check(sf and sf[0][2:4] == [fixed(10.5), fixed(26.5)] and of_type(msgs, "hist"), f"super-forced build places a ghost there, undoably: {sf}")
+# UR1: a build or a mining with its number `a` (the client's key press) is undone as the game undoes it: what it
+# built is marked for deconstruction (a ghost of it is taken away), what it removed comes back as a ghost with its
+# settings, and redo does the reverse. Without `a` nothing is remembered; a restarted client's numbers start an entry.
+lua.execute("""
+function F_at(surface, x, y, name, ghost, quality)
+  for _, e in pairs(surface.find_entities_filtered({ area = { { x - 0.1, y - 0.1 }, { x + 0.1, y + 0.1 } } })) do
+    if e.position.x == x and e.position.y == y then
+      local is_ghost = e.type == "entity-ghost"
+      if is_ghost == ghost and (is_ghost and e.ghost_name or e.name) == name and (quality == nil or e.quality.name == quality) then
+        return e
+      end
+    end
+  end
+  return nil
+end
+function F_clear_area(surface, x1, y1, x2, y2)
+  for _, e in pairs(surface.find_entities_filtered({ area = { { x1, y1 }, { x2, y2 } } })) do
+    if e.type ~= "character" then
+      e.destroy()
+    end
+  end
+end
+""")
+ur_home = (puppet.position.x, puppet.position.y)
+puppet.teleport(lua.table_from({"x": 80.5, "y": 80.5}))
+ur_inv = puppet.get_main_inventory()
+UR_ITEMS = ("wooden-chest", "transport-belt", "fast-transport-belt", "underground-belt", "assembling-machine-1", "car",
+            "wood", "iron-ore")
+ur_start = {n: ur_inv.get_item_count(n) for n in UR_ITEMS}
+puppet.insert(lua.table_from({"name": "wooden-chest", "count": 12}))
+puppet.insert(lua.table_from({"name": "transport-belt", "count": 4}))
+puppet.insert(lua.table_from({"name": "fast-transport-belt", "count": 1}))
+puppet.insert(lua.table_from({"name": "underground-belt", "count": 2}))
+take()
+
+
+def ur_at(x, y, name, ghost=False, quality=None):
+    return g.F_at(F.surface, x, y, name, ghost, quality)
+
+
+def ur_build(item, x, y, a, **extra):
+    msg = {"t": "build", "item": item, "x": fixed(x), "y": fixed(y), "d": extra.pop("d", 0), **extra}
+    if a is not None:
+        msg["a"] = a
+    send(msg)
+
+
+def ur_press(t, h):
+    send({"t": t, "h": h})
+    tick(2)
+    return take()
+
+
+def ur_marked(e):
+    return e is not None and F.decon_marks[e] is True
+
+
+# One build with a number: one entry; undo marks the chest, redo takes the mark off.
+ur_build("wooden-chest", 80.5, 80.5, 1)
+tick(2)
+h = of_type(take(), "hist")
+c_a = ur_at(80.5, 80.5, "wooden-chest")
+check(len(h) == 1 and h[0]["what"] == "build" and c_a is not None, f"UR1: a build with a number is remembered in one hist: {h}")
+hid_a = h[0]["h"] if h else 0
+ur_press("undo", hid_a)
+check(ur_marked(c_a), "UR1: undo marks the chest the build made for deconstruction")
+ur_press("redo", hid_a)
+check(c_a is not None and c_a.valid and F.decon_marks[c_a] is None, "UR1: redo takes the mark off again")
+# Three builds with one number: one entry; undo marks all three.
+row_b = [(80.5, 81.5), (81.5, 81.5), (82.5, 81.5)]
+for x, y in row_b:
+    ur_build("wooden-chest", x, y, 2)
+tick(2)
+h = of_type(take(), "hist")
+chests_b = [ur_at(x, y, "wooden-chest") for x, y in row_b]
+check(len(h) == 1 and all(c is not None for c in chests_b), f"UR1: three builds with one number are one hist: {h}")
+hid_b = h[0]["h"] if h else 0
+ur_press("undo", hid_b)
+check(all(ur_marked(c) for c in chests_b), "UR1: undo marks all three")
+ur_press("redo", hid_b)
+check(all(c is not None and c.valid and F.decon_marks[c] is None for c in chests_b), "UR1: redo takes all three marks off")
+# Another number is another entry, and no number is none.
+ur_build("wooden-chest", 80.5, 82.5, 3)
+tick(2)
+h = of_type(take(), "hist")
+check(len(h) == 1 and h[0]["h"] != hid_b, f"UR1: a build with another number is a second entry: {h}")
+ur_build("wooden-chest", 80.5, 83.5, None)
+tick(2)
+check(not of_type(take(), "hist") and ur_at(80.5, 83.5, "wooden-chest") is not None,
+      "UR1: a build without a number is not remembered")
+# Refused: out of reach, and blocked by a chest the belt can't replace.
+ur_build("wooden-chest", 95.5, 80.5, 4)
+tick(2)
+msgs = take()
+check(not of_type(msgs, "hist") and any(m.get("text") == "Out of reach" for m in of_type(msgs, "msg")),
+      "UR1: a build out of reach is refused and remembered as nothing")
+spawn("wooden-chest", 80.5, 85.5, force="player")
+ur_build("transport-belt", 80.5, 85.5, 5)
+tick(2)
+msgs = take()
+check(not of_type(msgs, "hist") and any(m.get("text") == "Can't place that there" for m in of_type(msgs, "msg")),
+      "UR1: a build on something in the way is refused and remembered as nothing")
+# Turning a belt: no entry.
+turn_belt = spawn("transport-belt", 81.5, 85.5, force="player", direction=0)
+ur_build("transport-belt", 81.5, 85.5, 6, d=4)
+tick(2)
+msgs = take()
+check(turn_belt.valid and turn_belt.direction == 4 and not of_type(msgs, "hist"),
+      f"UR1: turning a belt makes no entry: direction {turn_belt.direction}")
+# A fast replace: one entry of two actions; undo marks the fast belt and leaves a ghost of the old one.
+belt_f = spawn("transport-belt", 82.5, 85.5, force="player", direction=0)
+ur_build("fast-transport-belt", 82.5, 85.5, 7)
+tick(2)
+h = of_type(take(), "hist")
+fast = ur_at(82.5, 85.5, "fast-transport-belt")
+check(len(h) == 1 and fast is not None and not belt_f.valid, f"UR1: a fast replace is one entry: {h}")
+hid_f = h[0]["h"] if h else 0
+ur_press("undo", hid_f)
+check(ur_marked(fast) and ur_at(82.5, 85.5, "transport-belt", True) is not None,
+      "UR1: undo marks the fast belt and leaves a ghost of the belt it replaced")
+ur_press("redo", hid_f)
+check(not ur_marked(fast) and ur_at(82.5, 85.5, "transport-belt", True) is None,
+      "UR1: redo takes the mark off and the ghost goes")
+# A placed ghost: undo takes it away, redo puts it back.
+ur_build("wooden-chest", 80.5, 87.5, 8, ghost=1)
+tick(2)
+h = of_type(take(), "hist")
+hid_g = h[0]["h"] if h else 0
+check(len(h) == 1 and ur_at(80.5, 87.5, "wooden-chest", True) is not None, f"UR1: a placed ghost is one entry: {h}")
+ur_press("undo", hid_g)
+check(ur_at(80.5, 87.5, "wooden-chest", True) is None, "UR1: undo takes the placed ghost away")
+ur_press("redo", hid_g)
+check(ur_at(80.5, 87.5, "wooden-chest", True) is not None, "UR1: redo puts the ghost back")
+# A belt, then a fast belt over it, under one number: one entry of three actions. Undo runs them last to first, so
+# both go: the fast belt is marked and no ghost of the first belt is left; redo takes the mark off and leaves none.
+puppet.insert(lua.table_from({"name": "fast-transport-belt", "count": 1}))
+ur_build("transport-belt", 78.5, 86.5, 21, d=0)
+ur_build("fast-transport-belt", 78.5, 86.5, 21, d=0)
+tick(2)
+h = of_type(take(), "hist")
+fast_r = ur_at(78.5, 86.5, "fast-transport-belt")
+check(len(h) == 1 and fast_r is not None, f"UR1: a belt and the fast belt over it, under one number, are one entry: {h}")
+hid_r = h[0]["h"] if h else 0
+ur_press("undo", hid_r)
+check(ur_marked(fast_r) and ur_at(78.5, 86.5, "transport-belt", True) is None,
+      "UR1: undo takes the first belt away too: the fast belt is marked and no ghost of the first belt is left")
+ur_press("redo", hid_r)
+check(not ur_marked(fast_r) and ur_at(78.5, 86.5, "transport-belt", True) is None,
+      "UR1: redo takes the mark off the fast belt, and leaves no ghost")
+# An underground pair over two belts: the belts between are mined in the same build, and come back as ghosts in its undo.
+belt_i1 = spawn("transport-belt", 81.5, 91.5, force="player", direction=4)
+belt_i2 = spawn("transport-belt", 82.5, 91.5, force="player", direction=4)
+ur_build("underground-belt", 80.5, 91.5, 10, d=4, ex=0)
+ur_build("underground-belt", 83.5, 91.5, 10, d=4, ex=1)
+tick(2)
+h = of_type(take(), "hist")
+ug_in = ur_at(80.5, 91.5, "underground-belt")
+ug_out = ur_at(83.5, 91.5, "underground-belt")
+check(len(h) == 1 and ug_in is not None and ug_out is not None and not belt_i1.valid and not belt_i2.valid,
+      f"UR1: an underground pair over belts is one entry, the belts between are mined: {h}")
+hid_i = h[0]["h"] if h else 0
+ur_press("undo", hid_i)
+check(ur_marked(ug_in) and ur_marked(ug_out) and ur_at(81.5, 91.5, "transport-belt", True) is not None
+      and ur_at(82.5, 91.5, "transport-belt", True) is not None,
+      "UR1: undo marks the pair and puts the belts between back as ghosts")
+ur_press("redo", hid_i)
+check(not ur_marked(ug_in) and not ur_marked(ug_out) and ur_at(81.5, 91.5, "transport-belt", True) is None
+      and ur_at(82.5, 91.5, "transport-belt", True) is None, "UR1: redo unmarks the pair and takes the belt ghosts away")
+# Hand mining a machine with a number: one mining entry; undo puts a ghost with its recipe, redo removes it.
+asm = spawn("assembling-machine-1", 85.5, 81.5, force="player")
+asm.set_recipe("iron-gear-wheel")
+asm_u = asm.unit_number
+take()
+for _ in range(80):
+    if not asm.valid:
+        break
+    send({"t": "mine", "u": asm_u, "p": eid["assembling-machine-1"], "x": fixed(85.5), "y": fixed(81.5), "a": 12})
+    tick(5)
+h = of_type(take(), "hist")
+check(not asm.valid and len(h) == 1 and h[0]["what"] == "mining", f"UR1: a machine mined with a number is one mining entry: {h}")
+hid_m = h[0]["h"] if h else 0
+ur_press("undo", hid_m)
+check(ur_at(85.5, 81.5, "assembling-machine-1", True) is not None, "UR1: undo puts a ghost where the machine stood")
+ur_press("redo", hid_m)
+check(ur_at(85.5, 81.5, "assembling-machine-1", True) is None, "UR1: redo removes the ghost")
+ur_press("undo", hid_m)
+ghost_m = ur_at(85.5, 81.5, "assembling-machine-1", True)
+revived = ghost_m.revive()
+recipe_m = revived[1].get_recipe()
+check(recipe_m[0] is not None and recipe_m[0].name == "iron-gear-wheel",
+      "UR1: the ghost keeps the machine's recipe (read by reviving it)")
+# Trees and ore: mined with a number, nothing is remembered.
+tree_u = spawn("tree-01", 78.5, 80.5)
+take()
+for _ in range(20):
+    if not tree_u.valid:
+        break
+    send({"t": "mine", "u": 0, "p": eid["tree-01"], "x": fixed(78.5), "y": fixed(80.5), "a": 11})
+    tick(15)
+msgs = take()
+check(not tree_u.valid and not of_type(msgs, "hist"), "UR1: a tree mined with a number is not remembered")
+ore_u = spawn("iron-ore", 78.5, 81.5, amount=50)
+take()
+for _ in range(40):
+    if ore_u.amount < 50:
+        break
+    send({"t": "mine", "u": 0, "p": eid["iron-ore"], "x": fixed(78.5), "y": fixed(81.5), "a": 13})
+    tick(15)
+msgs = take()
+check(not of_type(msgs, "hist") and ore_u.valid and ore_u.amount < 50 and ur_inv.get_item_count("iron-ore") > 0,
+      f"UR1: ore mined with a number is not remembered: {ore_u.amount}")
+car_u = spawn("car", 78.5, 84.5, force="player")
+take()
+for _ in range(20):
+    if not car_u.valid:
+        break
+    send({"t": "mine", "u": car_u.unit_number, "p": eid["car"], "x": fixed(78.5), "y": fixed(84.5), "a": 14})
+    tick(15)
+msgs = take()
+check(not car_u.valid and not of_type(msgs, "hist"), "UR1: a car mined with a number is not remembered")
+# Back to where the character was, the slice's own entities and items taken away.
+g.F_clear_area(F.surface, 77.0, 78.0, 98.0, 97.0)
+for n in UR_ITEMS:
+    cur = ur_inv.get_item_count(n)
+    if cur > ur_start[n]:
+        ur_inv.remove(lua.table_from({"name": n, "count": cur - ur_start[n]}))
+    elif cur < ur_start[n]:
+        ur_inv.insert(lua.table_from({"name": n, "count": ur_start[n] - cur}))
+puppet.teleport(lua.table_from({"x": ur_home[0], "y": ur_home[1]}))
+tick(2)
+take()
+
 # The game's and an offline player's libraries
 F.game_blueprints[1] = F.make_record("blueprint", "Smelting", "0FAKE|blueprint|Smelting|stone-furnace")
 F.game_blueprints[2] = F.make_record("blueprint-book", "Trains", "0FAKE|blueprint-book|Trains|")
@@ -2823,5 +3135,215 @@ gr = joined_recs(take(), ("add", "upd"), "nuclear-reactor", 62.5, 62.5, ghost=Tr
 check(gr and hc_of(gr[-1]) == 2, f"JS1 hc: a ghost reactor with a heat pipe beyond its middle north connection has 2: {gr}")
 # Back to the chunks subscribed before this section, for the slices after it.
 send({"t": "sub", "c": subscribed_before})
+tick(2)
+take()
+
+# UR1 (more cases): the script's builds first, then the player's (the player is made last and taken away again).
+g.F_clear_area(F.surface, 77.0, 100.0, 96.0, 112.0)
+puppet.teleport(lua.table_from({"x": 84.5, "y": 104.5}))
+puppet.insert(lua.table_from({"name": "wooden-chest", "count": 8}))
+take()
+
+
+# A build onto another force's chest is refused, and records nothing.
+other_box = spawn("wooden-chest", 80.5, 100.5, force="neutral")
+take()
+ur_build("wooden-chest", 80.5, 100.5, 40)
+tick(2)
+check(other_box.valid and not of_type(take(), "hist") and not ur_marked(other_box),
+      "UR1: a build onto another force's chest records nothing")
+other_box.destroy()
+
+# A chest built over an assembler ghost with a recipe: the ghost is recorded as removed with its recipe; undo puts
+# the ghost back with the recipe, and the chest is marked.
+asm_g = F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "assembling-machine-1",
+                                                 "position": lua.table_from({"x": 88.5, "y": 104.5}), "force": "player",
+                                                 "ghost_recipe": "iron-gear-wheel"}))
+take()
+ur_build("wooden-chest", 88.5, 104.5, 41)
+tick(2)
+h = of_type(take(), "hist")
+chest_g = ur_at(88.5, 104.5, "wooden-chest")
+check(len(h) == 1 and chest_g is not None and not asm_g.valid,
+      f"UR1: a chest built over an assembler ghost is one entry, the ghost goes: {h}")
+hid_g = h[0]["h"] if h else 0
+ur_press("undo", hid_g)
+ghost_back = ur_at(88.5, 104.5, "assembling-machine-1", True)
+check(ur_marked(chest_g) and ghost_back is not None,
+      "UR1: undo marks the chest and puts the assembler ghost back")
+if ghost_back is not None:
+    revived_g = ghost_back.revive()
+    check(revived_g[1] is not None and revived_g[1].get_recipe()[0].name == "iron-gear-wheel",
+          "UR1: the assembler ghost comes back with its recipe")
+ur_press("redo", hid_g)
+check(not ur_marked(chest_g) and ur_at(88.5, 104.5, "assembling-machine-1", True) is None,
+      "UR1: redo takes the mark off the chest and the ghost goes again")
+
+# Undo puts no ghost where another building now stands (one that isn't marked): the corner chest blocks it.
+asm_h = F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "assembling-machine-1",
+                                                 "position": lua.table_from({"x": 92.5, "y": 104.5}), "force": "player",
+                                                 "ghost_recipe": "iron-gear-wheel"}))
+take()
+ur_build("wooden-chest", 92.5, 104.5, 42)
+tick(2)
+h = of_type(take(), "hist")
+hid_h = h[0]["h"] if h else 0
+corner = spawn("wooden-chest", 91.5, 103.5, force="player")
+take()
+ur_press("undo", hid_h)
+check(ur_at(92.5, 104.5, "assembling-machine-1", True) is None and corner.valid,
+      f"UR1: a put-back where another building now stands puts no ghost: {ur_at(92.5, 104.5, 'assembling-machine-1', True)}")
+# A robot over the spot is not in the way: the ghost comes back.
+ur_press("redo", hid_h)
+corner.destroy()
+bot_h = spawn("construction-robot", 92.5, 104.5, force="player")
+take()
+ur_press("undo", hid_h)
+check(ur_at(92.5, 104.5, "assembling-machine-1", True) is not None,
+      "UR1: a robot over the spot doesn't keep a ghost from coming back")
+bot_h.destroy()
+
+# One failing action doesn't stop the others: a broken action put last in an entry (undone first) fails, and the
+# chest before it is still marked.
+ur_build("wooden-chest", 80.5, 110.5, 43)
+tick(2)
+h = of_type(take(), "hist")
+hid_e = h[0]["h"] if h else 0
+chest_e = ur_at(80.5, 110.5, "wooden-chest")
+lua.execute("function F_break_entry(id) local e = storage.f3d.hist.entries[id]; "
+            "e.list[#e.list + 1] = { kind = 'built', name = 'wooden-chest', quality = 'normal', surface = 1, "
+            "direction = 0, ghost = false } end")
+lua.eval("F_break_entry")(hid_e)
+ur_press("undo", hid_e)
+check(ur_marked(chest_e), "UR1: one action that fails doesn't stop the others in an undo")
+
+# Two builds with one number, an undo between them: the second starts an entry of its own.
+ur_build("wooden-chest", 84.5, 110.5, 44)
+tick(2)
+h1 = of_type(take(), "hist")
+ur_press("undo", h1[0]["h"] if h1 else 0)
+ur_build("wooden-chest", 85.5, 110.5, 44)
+tick(2)
+h2 = of_type(take(), "hist")
+check(len(h1) == 1 and len(h2) == 1 and h2[0]["h"] != h1[0]["h"],
+      f"UR1: two builds with one number and an undo between give two entries: {h1} {h2}")
+
+# A chest built over a chest ghost of its own fills the ghost: the entry holds only the built chest, so undo leaves no
+# ghost behind.
+F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "wooden-chest",
+                                         "position": lua.table_from({"x": 82.5, "y": 102.5}), "force": "player"}))
+take()
+ur_build("wooden-chest", 82.5, 102.5, 46)
+tick(2)
+h = of_type(take(), "hist")
+chest_s = ur_at(82.5, 102.5, "wooden-chest")
+check(len(h) == 1 and chest_s is not None, f"UR1: a chest built over its own ghost is one entry: {h}")
+hid_s = h[0]["h"] if h else 0
+ur_press("undo", hid_s)
+check(ur_marked(chest_s) and ur_at(82.5, 102.5, "wooden-chest", True) is None,
+      "UR1: undo marks the chest and leaves no ghost (the ghost it filled is not remembered)")
+
+# --- the player's builds (as_player.lua): a player connected to the puppet, so the builds go through its cursor. ---
+g.F_clear_area(F.surface, 77.0, 100.0, 96.0, 112.0)
+player_u = F.make_player(puppet)
+puppet.insert(lua.table_from({"name": "fast-transport-belt", "count": 2}))
+puppet.insert(lua.table_from({"name": "pipe-to-ground", "count": 2}))
+puppet.insert(lua.table_from({"name": "pipe", "count": 3}))
+take()
+ur_build("wooden-chest", 80.5, 108.5, 50)
+tick(2)
+h = of_type(take(), "hist")
+chest_p = ur_at(80.5, 108.5, "wooden-chest")
+check(len(h) == 1 and chest_p is not None, f"UR1 player: a plain build through the player is one entry: {h}")
+hid_p = h[0]["h"] if h else 0
+ur_press("undo", hid_p)
+check(ur_marked(chest_p), "UR1 player: undo marks the chest built through the player")
+ur_press("redo", hid_p)
+check(chest_p is not None and chest_p.valid and not ur_marked(chest_p), "UR1 player: redo takes the mark off")
+
+# A fast replace through the player: the belt goes, the fast belt stands; undo leaves a ghost of the belt.
+belt_p = spawn("transport-belt", 82.5, 108.5, force="player", direction=4)
+take()
+ur_build("fast-transport-belt", 82.5, 108.5, 51, d=4)
+tick(2)
+h = of_type(take(), "hist")
+fast_p = ur_at(82.5, 108.5, "fast-transport-belt")
+check(len(h) == 1 and fast_p is not None and not belt_p.valid,
+      f"UR1 player: a fast replace through the player is one entry: {h}")
+hid_fp = h[0]["h"] if h else 0
+ur_press("undo", hid_fp)
+check(ur_marked(fast_p) and ur_at(82.5, 108.5, "transport-belt", True) is not None,
+      "UR1 player: undo marks the fast belt and leaves a ghost of the belt it replaced")
+ur_press("redo", hid_fp)
+check(fast_p is not None and fast_p.valid and not ur_marked(fast_p),
+      "UR1 player: redo takes the mark off the fast belt")
+
+# A pair of pipe-to-grounds through the player, with three pipes between: the game mines the pipes (the fake does as
+# the game does). The second build joins the first one's entry, under the same number.
+pa = (88.5, 100.5)
+pb = (88.5, 104.5)
+for y_ in (101.5, 102.5, 103.5):
+    spawn("pipe", 88.5, y_, force="player")
+take()
+ur_build("pipe-to-ground", pa[0], pa[1], 52, d=0)
+tick(2)
+h = of_type(take(), "hist")
+ur_build("pipe-to-ground", pb[0], pb[1], 52, d=8)
+tick(2)
+check(not of_type(take(), "hist") and len(h) == 1, f"UR1 player: the second of a pair joins the entry: {h}")
+pipes_left = [y_ for y_ in (101.5, 102.5, 103.5) if ur_at(88.5, y_, "pipe") is not None]
+check(not pipes_left and ur_at(88.5, pa[1], "pipe-to-ground") is not None
+      and ur_at(88.5, pb[1], "pipe-to-ground") is not None,
+      f"UR1 player: a pipe pair through the player mines the pipes between: {pipes_left}")
+hid_pp = h[0]["h"] if h else 0
+ur_press("undo", hid_pp)
+check(ur_marked(ur_at(88.5, pa[1], "pipe-to-ground")) and ur_marked(ur_at(88.5, pb[1], "pipe-to-ground"))
+      and all(ur_at(88.5, y_, "pipe", True) is not None for y_ in (101.5, 102.5, 103.5)),
+      "UR1 player: undo marks the pair and puts the pipes between back as ghosts")
+ur_press("redo", hid_pp)
+check(not ur_marked(ur_at(88.5, pa[1], "pipe-to-ground")) and not ur_marked(ur_at(88.5, pb[1], "pipe-to-ground"))
+      and all(ur_at(88.5, y_, "pipe", True) is None for y_ in (101.5, 102.5, 103.5)),
+      "UR1 player: redo unmarks the pair and takes the pipe ghosts away")
+
+# Back to a player-less puppet, the cleared area left for the slices after.
+lua.execute("function F_drop_player(c) c.player = nil end")
+lua.eval("F_drop_player")(puppet)
+F.player = None
+g.F_clear_area(F.surface, 77.0, 100.0, 96.0, 112.0)
+take()
+
+# UR1: a restarted client's build with the same number starts an entry; the next one with that number joins it. The
+# new client starts with no chunks subscribed and no focus, so both are put back after it, for the slices after.
+ur_subs = [[int(c[1]), int(c[2])] for c in lua.eval("function() local t = {} for _, c in pairs(storage.f3d.subs) do t[#t + 1] = {c[1], c[2]} end return t end")().values()]
+ur_focus = (g.storage.f3d.focus.x, g.storage.f3d.focus.y, g.storage.f3d.focus.r)
+puppet.teleport(lua.table_from({"x": 80.5, "y": 80.5}))
+ur_inv = puppet.get_main_inventory()
+ur_wood = ur_inv.get_item_count("wooden-chest")
+puppet.insert(lua.table_from({"name": "wooden-chest", "count": 3}))
+take()
+ur_build("wooden-chest", 84.5, 78.5, 20)
+tick(2)
+h = of_type(take(), "hist")
+send({"t": "hello", "v": 1, "sid": "ur-restart", "w": 1})
+tick(2)
+take()
+ur_build("wooden-chest", 85.5, 78.5, 20)
+tick(2)
+h2 = of_type(take(), "hist")
+check(len(h) == 1 and len(h2) == 1 and h2[0]["h"] != h[0]["h"],
+      f"UR1: a restarted client's build with the same number starts a new entry: {h} {h2}")
+ur_build("wooden-chest", 86.5, 78.5, 20)
+tick(2)
+check(not of_type(take(), "hist"), "UR1: the next build with that number joins the entry")
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
+send({"t": "sub", "c": ur_subs})
+send({"t": "focus", "x": fixed(ur_focus[0]), "y": fixed(ur_focus[1]), "r": ur_focus[2]})
+tick(2)
+take()
+g.F_clear_area(F.surface, 77.0, 78.0, 98.0, 97.0)
+cur = ur_inv.get_item_count("wooden-chest")
+if cur > ur_wood:
+    ur_inv.remove(lua.table_from({"name": "wooden-chest", "count": cur - ur_wood}))
+puppet.teleport(lua.table_from({"x": ur_home[0], "y": ur_home[1]}))
 tick(2)
 take()
