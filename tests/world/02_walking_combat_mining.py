@@ -1959,3 +1959,97 @@ check(flowed()[-2:] == [("item", "iron-gear-wheel", 2), ("item", "iron-plate", -
 tick(5)
 check(len(flowed()) == 7, "nothing more once the queue is empty")
 
+# --- damaged buildings away from the focus (combat.lua's storage.f3d.hurt) ------------------------
+# A building damaged off the focus, or before its client came, keeps its bar in storage.f3d.hurt by chunk until
+# the focus reaches it again. Chunks (-1, -1), (-1, 0) and (-1, 1) are the ones round the focus (0, 0), radius 32.
+def hurt_units(key):
+    h = g.storage.f3d.hurt
+    t = h[key] if h is not None else None
+    return None if t is None else sorted(k for k, _ in t.items())
+
+
+def hp_last(ticks):
+    tick(ticks)
+    hp = of_type(take(), "hp")
+    return dict(zip(hp[-1]["l"][::2], hp[-1]["l"][1::2])) if hp else {}
+
+
+old_subs = [[int(v) for v in k.split(",")] for k in g.storage.f3d.subs.keys()]
+old_focus = {"x": int(g.storage.f3d.focus.x * 256), "y": int(g.storage.f3d.focus.y * 256), "r": int(g.storage.f3d.focus.r)}
+# A chest damaged with no event (the bridge is not told) before a new client's hello: its chunk is read for that client,
+# so it is in hp once the chunk is sent.
+early = spawn("wooden-chest", -20.5, -20.5, force="player")
+early.health = 40
+send({"t": "hello", "v": 1, "sid": "s2", "w": 1})
+send({"t": "focus", "x": 0, "y": 0, "r": 32})
+tick(2)
+take()
+send({"t": "sub", "c": [[-1, -1]]})
+hp = hp_last(30)
+check(hp.get(early.unit_number) == 400, f"a chest damaged before the client's hello is in hp once its chunk is sent: {hp}")
+
+# Damaged in focus, then the focus moves off: it waits in its chunk; the focus back brings it to hp again.
+left = spawn("wooden-chest", -20.5, 2.5, force="player")
+left.health = 50
+F["raise"]("on_entity_damaged", lua.table_from({"entity": left}))
+hp = hp_last(10)
+check(hp.get(left.unit_number) == 500, f"a chest damaged near the focus is in hp: {hp}")
+send({"t": "focus", "x": 200 * 256, "y": 200 * 256, "r": 32})  # the focus is in 1/256 tiles
+hp = hp_last(20)
+check(left.unit_number not in hp and hurt_units("-1,0") == [left.unit_number],
+      f"a damaged chest the focus left is kept in its chunk and out of hp: {hp} {hurt_units('-1,0')}")
+send({"t": "focus", "x": 0, "y": 0, "r": 32})
+hp = hp_last(20)
+check(hp.get(left.unit_number) == 500 and hurt_units("-1,0") is None,
+      f"the focus back brings a chest it left back into hp, and its chunk's table goes: {hp} {hurt_units('-1,0')}")
+
+# Damaged away from the focus, then mended with no event: its chunk drops it when the focus next looks there.
+mended = spawn("wooden-chest", -10.5, 40.5, force="player")
+mended.health = 50
+F["raise"]("on_entity_damaged", lua.table_from({"entity": mended}))
+tick(10)
+check(hurt_units("-1,1") == [mended.unit_number], f"a chest damaged away from the focus is kept by its chunk: {hurt_units('-1,1')}")
+mended.health = 100
+hp = hp_last(20)
+check(mended.unit_number not in hp and hurt_units("-1,1") is None,
+      f"a chest mended while away is not in hp, and its chunk's table goes: {hp} {hurt_units('-1,1')}")
+
+# Damaged away from the focus, then destroyed: it leaves its chunk, and the chunk's table with it.
+dead = spawn("wooden-chest", -20.5, 40.5, force="player")
+dead_unit = dead.unit_number
+dead.health = 50
+F["raise"]("on_entity_damaged", lua.table_from({"entity": dead}))
+tick(10)
+check(hurt_units("-1,1") == [dead_unit], f"a chest hurt away from the focus is kept again: {hurt_units('-1,1')}")
+F["raise"]("on_entity_died", lua.table_from({"entity": dead}))
+dead.destroy()
+hp = hp_last(20)
+check(hurt_units("-1,1") is None and dead_unit not in hp,
+      f"a chest that died while away is gone from its chunk, and the chunk's table with it: {hp} {hurt_units('-1,1')}")
+
+# Damaged away from the focus, then gone with no event (a script took it): its chunk drops it when the focus is there.
+gone = spawn("wooden-chest", -20.5, 40.5, force="player")
+gone_unit = gone.unit_number
+gone.health = 50
+F["raise"]("on_entity_damaged", lua.table_from({"entity": gone}))
+tick(1)
+kept = hurt_units("-1,1")
+gone.destroy()
+hp = hp_last(20)
+check(kept == [gone_unit] and hurt_units("-1,1") is None and gone_unit not in hp,
+      f"a chest gone with no event is dropped from its chunk: {kept} {hp} {hurt_units('-1,1')}")
+
+# A biter is not kept: it moves, so the chunk would have it in the wrong place.
+runner = spawn("small-biter", -20.5, 42.5, force="enemy")
+runner.health = 6
+F["raise"]("on_entity_damaged", lua.table_from({"entity": runner}))
+tick(10)
+check(runner.unit_number not in (hurt_units("-1,1") or []), f"a biter hurt away from the focus is not kept: {hurt_units('-1,1')}")
+runner.destroy()
+# Back to the client the later slices expect: its subscriptions and focus as they were before this block.
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
+send({"t": "focus", "x": old_focus["x"], "y": old_focus["y"], "r": old_focus["r"]})
+send({"t": "sub", "c": old_subs})
+tick(300)  # the handshake's messages leave the outbox first (the next slice's tech list waits for it)
+take()
+

@@ -5,7 +5,7 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 """
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
-            "guns", "slots", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "surfs", "planet",
+            "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "surfs", "planet",
             "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
@@ -2514,6 +2514,8 @@ def problems(msg):
             out.append(f"rdone: at most 100 named, n counts the rest: {len(msg['l'])}")
         if "n" in msg and not (_int(msg["n"]) and msg["n"] > 0):
             out.append(f"rdone: n is how many more finished than l names: {msg['n']!r}")
+    elif t == "fst":
+        need("g", "left")
     elif t == "slots":
         lists = msg.get("l")
         if not isinstance(lists, dict) or not lists:
@@ -2636,7 +2638,7 @@ def problems(msg):
     elif t == "hist":
         need("h")
         need("what", check=lambda v: v in ("blueprint", "deconstruction", "cancel deconstruction", "upgrade", "cancel upgrade",
-                                           "settings", "rotation"))
+                                           "settings", "rotation", "build", "mining"))
     elif t == "quals":
         need("l", check=_list)
         for rec in _items(msg.get("l")):

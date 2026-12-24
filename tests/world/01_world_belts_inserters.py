@@ -353,7 +353,7 @@ belt = [rec for rec in ents.get((1, 0), []) if rec[1] == eid["transport-belt"]]
 check(belt and belt[0][2:5] == [40 * 256 + 128, 3 * 256 + 128, 4] and belt[0][5] == {"s": "s"},
       "belt record: fixed-point position, direction, shape")
 cliff = [rec for rec in ents.get((1, 0), []) if rec[1] == eid["cliff"]]
-check(cliff and cliff[0][0] == 0 and cliff[0][5] == {"co": "north-to-west"}, f"a cliff carries its orientation: {cliff}")
+check(cliff and cliff[0][0] == 0 and cliff[0][5] == {"co": "north-to-west", "tv": 1}, f"a cliff carries its orientation: {cliff}")
 ore = [rec for rec in ents.get((0, 0), []) if rec[1] == eid["iron-ore"]]
 check(ore and ore[0][0] == 0 and ore[0][5] == {"a": 2}, "ore has no unit number and carries its amount")
 movers = [rec for m in of_type(msgs, "mv") for rec in m["l"]]

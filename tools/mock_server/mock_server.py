@@ -741,6 +741,10 @@ for _name, (_ids, _isq) in ALT_LAYOUT.items():
 next(r for r in EPROPS if r[0] == EID["stone-wall"])[4]["rsd"] = "base/sound/manual-repair-simple"
 ETYPE = {p[0]: p[1] for p in ENTITY_PROTOS}
 ESIZE = {p[0]: (p[2], p[3]) for p in ENTITY_PROTOS}
+NAME_OF = {i: n for n, i in EID.items()}  # UR1: a ghost's name from its `gh` id
+# UR1: what a hand mining or a build's removal doesn't undo (vehicles, trees, ore and items on the ground).
+NOT_UNDONE = {"resource", "tree", "simple-entity", "item-entity", "character", "car", "spider-vehicle", "locomotive",
+              "cargo-wagon", "fluid-wagon", "artillery-wagon"}
 TID = {p[0]: i + 1 for i, p in enumerate(TILE_PROTOS)}
 # Nauvis decoratives the mock scatters on grass and dirt (sent only to clients with `dc`).
 DECORATIVE_PROTOS = ["green-carpet-grass", "green-hairy-grass", "green-small-grass", "brown-asterisk",
@@ -2841,10 +2845,13 @@ class MockGame(mock_info.InfoMixin):
         if target.type in ("entity-ghost", "tile-ghost"):
             # Removed at once, as the mod does (no mining time, nothing to the inventory).
             p["mining"] = None
+            if msg.get("a") is not None and target.type == "entity-ghost":
+                self.record_history({"what": "mining", "a": msg.get("a"), "list": [self.action_of(target, "removed")]})
             self.remove(target)
             return
         seconds = MINING_SECONDS.get(target.type, 0.5)
-        p["mining"] = {"entity": target, "progress": 0, "time": int(seconds * TICKS_PER_SECOND), "until": self.tick + HOLD_TICKS}
+        p["mining"] = {"entity": target, "progress": 0, "time": int(seconds * TICKS_PER_SECOND), "until": self.tick + HOLD_TICKS,
+                       "a": msg.get("a")}
 
     def sweep_point(self):
         p = self.player
@@ -2914,11 +2921,15 @@ class MockGame(mock_info.InfoMixin):
             l.append([name, n, fixed(ix), fixed(iy), key, uid, 0, IID[name]])
         self.send_now({"t": "pku", "k": self.tick, "l": l[:32]})
 
-    def finish_mining(self, target):
+    def finish_mining(self, target, a=None):
         """Mines `target` (returns whether to keep mining it), and says so at once as the mod's
-        puppet.lua does (`mnd`, J20): where it was, whether it is gone, the items it gave."""
+        puppet.lua does (`mnd`, J20): where it was, whether it is gone, the items it gave. `a`: the number of
+        the key press, when it is remembered for undo (UR1)."""
         before = dict(self.player["inventory"])
+        act = self.action_of(target, "removed") if a is not None and target.type not in NOT_UNDONE else None
         keep = self._mine_one(target)
+        if act is not None and not keep:
+            self.record_history({"what": "mining", "a": a, "list": [act]})
         inv = self.player["inventory"]
         gained = sorted(([k, v - before.get(k, 0)] for k, v in inv.items() if v > before.get(k, 0)), key=lambda r: -r[1])
         self.send_now({"t": "mnd", "u": target.unit, "p": EID[target.name], "x": fixed(target.x), "y": fixed(target.y),
@@ -3092,6 +3103,7 @@ class MockGame(mock_info.InfoMixin):
         p, inv = self.player, self.player["inventory"]
         item = str(msg.get("item", ""))
         name = PLACE_RESULT.get(item, item)
+        a, actions = msg.get("a"), []  # UR1: a build with its number is remembered for undo
         if name not in EID:
             return self.message(f"Can't build {item}")
         if inv.get(item, 0) < 1:
@@ -3142,6 +3154,7 @@ class MockGame(mock_info.InfoMixin):
                     self.send_reliable({"t": "upd", "e": old.record()})
                 return
             if FAST_GROUP.get(old.name) and FAST_GROUP.get(old.name) == FAST_GROUP.get(name):
+                actions.append(self.action_of(old, "removed"))
                 self.remove(old)
                 inv[old.name] = inv.get(old.name, 0) + 1
                 blocking = []
@@ -3149,6 +3162,9 @@ class MockGame(mock_info.InfoMixin):
             return self.message("Can't place that there")
         inv[item] -= 1
         self.add(new, announce=True)
+        if a is not None:
+            actions.append(self.action_of(new, "built"))
+            self.record_build(a, actions)
 
     def planner(self, t, msg):
         """blueprint: ghosts of BLUEPRINT at the cursor; decon / upgrade: mark (or unmark) an area."""
@@ -3230,6 +3246,53 @@ class MockGame(mock_info.InfoMixin):
         for k in range(n):
             self.send_reliable({"t": "bp", "q": q, "part": k + 1, "parts": n, "s": data[k * BP_PART:(k + 1) * BP_PART],
                                 "item": item, "i": i, **extra})
+
+    def record_build(self, a, actions):
+        """UR1: a build's actions for undo, grouped by its number as the bridge does (history.lua): on the newest
+        entry when it is a build with the same number, else a new entry."""
+        if not actions:
+            return
+        newest = self.history.get(self.next_hist)
+        if newest and newest["what"] == "build" and newest["a"] == a:
+            newest["list"].extend(actions)
+            return
+        self.record_history({"what": "build", "a": a, "list": actions})
+
+    def action_of(self, e, kind):
+        """UR1: an entity or a ghost as an undo action: its name, place and direction."""
+        ghost = e.type == "entity-ghost"
+        return {"kind": kind, "name": NAME_OF[e.extra["gh"]] if ghost else e.name, "x": e.x, "y": e.y, "dir": e.dir,
+                "ghost": ghost}
+
+    def spot_entity(self, name, x, y, ghost):
+        """UR1: the ghost (or the real entity) of this name exactly at (x, y), or None."""
+        for e in self.entities.values():
+            if (e.x, e.y) == (x, y) and (e.type == "entity-ghost") == ghost:
+                if (NAME_OF[e.extra["gh"]] if ghost else e.name) == name:
+                    return e
+        return None
+
+    def undo_action(self, act, back):
+        """UR1: one action of a build or a mining, undone (back) or redone (history.lua's reverse_actions): what was
+        built is marked for deconstruction, or its ghost removed; what was removed gets a ghost back, or its mark taken off."""
+        if (act["kind"] == "built") == back:
+            g = self.spot_entity(act["name"], act["x"], act["y"], True)
+            if g is not None:
+                self.remove(g)
+                return
+            e = self.spot_entity(act["name"], act["x"], act["y"], False)
+            if e is not None:
+                e.extra["d"] = 1
+                if self.watched(e):
+                    self.send_reliable({"t": "upd", "e": e.record()})
+        else:
+            e = self.spot_entity(act["name"], act["x"], act["y"], False)
+            if e is not None:
+                if e.extra.pop("d", None) and self.watched(e):
+                    self.send_reliable({"t": "upd", "e": e.record()})
+            elif self.spot_entity(act["name"], act["x"], act["y"], True) is None:
+                self.add(Entity(self._unit(), "entity-ghost", act["x"], act["y"], act["dir"], {"gh": EID[act["name"]]}),
+                         announce=True)
 
     def record_history(self, entry):
         self.next_hist += 1
@@ -3359,6 +3422,10 @@ class MockGame(mock_info.InfoMixin):
                 e = entry["e"]
                 e.dir = (e.dir + (4 if entry["rev"] == back else 12)) % 16
                 self.send_reliable({"t": "upd", "e": e.record()})
+            elif entry["what"] in ("build", "mining"):
+                # Undo goes last to first; redo as they stand (history.lua's reverse_actions).
+                for act in (reversed(entry["list"]) if back else entry["list"]):
+                    self.undo_action(act, back)
             else:
                 key, add = entry["key"], entry["cancel"] == back
                 for e, value in entry["list"]:
@@ -3930,22 +3997,36 @@ class MockGame(mock_info.InfoMixin):
             self.ground.append([item, x, y])
             self.send_inventory()
         elif t == "fast":
+            # FT1: a drag (`g`) spends one stack, as the bridge counts it. `fast_hand` is the drag's record:
+            # written by a command with `n`, before the target is looked at; without `n` the drag goes on
+            # only with the record of the same `g` and item, and nothing is done when none is left.
+            item = msg.get("item")
+            g = int(msg.get("g") or 0) if item else 0
+            if g > 0 and "n" in msg:
+                self.fast_hand = {"g": g, "item": str(item), "left": int(msg["n"])}
+            drag = getattr(self, "fast_hand", None) if g > 0 else None
+            if drag is not None and (drag["g"] != g or drag["item"] != str(item)):
+                drag = None
+            if g > 0 and (drag is None or drag["left"] <= 0):
+                return
             target = self.find(msg)
             m = self.machine(target) if target is not None and target.unit else None
             if m is None:
                 return
             if not self.in_reach(target):
                 return self.message("Out of reach")
-            item = msg.get("item")
             half = msg.get("half") == 1
             if item:
-                n = min(inv.get(item, 0), int(msg.get("n", 0)) or stack_size(item))
+                n = min(inv.get(item, 0), drag["left"] if drag else (int(msg.get("n", 0)) or stack_size(item)))
                 n = math.ceil(n / 2) if half else n
                 role = "chest" if "chest" in m["inv"] else ("fuel" if item in FUELS and "fuel" in m["inv"] else "input")
                 if n <= 0 or role not in m["inv"]:
                     return self.message(f"Can't put {item} in there")
                 inv[item] -= n
                 m["inv"][role][item] = m["inv"][role].get(item, 0) + n
+                if drag:
+                    drag["left"] -= n
+                    self.send_reliable({"t": "fst", "g": g, "left": drag["left"]})  # before the slots, as the mod
             else:
                 for role in ("output", "chest"):
                     for k, v in list(m["inv"].get(role, {}).items()):
@@ -4731,7 +4812,7 @@ class MockGame(mock_info.InfoMixin):
             else:
                 m["progress"] += 1
                 if m["progress"] >= m["time"]:
-                    keep = self.finish_mining(m["entity"])
+                    keep = self.finish_mining(m["entity"], m.get("a"))
                     m["progress"] = 0
                     if not keep:
                         p["mining"] = None
