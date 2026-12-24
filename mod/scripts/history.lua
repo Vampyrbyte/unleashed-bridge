@@ -431,9 +431,9 @@ local function take_away(act, force)
 end
 
 -- Whether two entity prototypes can't stand on one spot: their collision masks share a layer. A robot's shares none.
--- Rails cross rails and gates, whatever their masks say.
+-- Track ("straight-rail" and so on, not signals) crosses track and gates, whatever their masks say.
 local function collide(a, b)
-  local rail_a, rail_b = a.type:find("rail", 1, true), b.type:find("rail", 1, true)
+  local rail_a, rail_b = a.type:find("-rail", 1, true), b.type:find("-rail", 1, true)
   if (rail_a and (rail_b or b.type == "gate")) or (rail_b and a.type == "gate") then
     return false
   end
