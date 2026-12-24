@@ -112,9 +112,10 @@ end
 -- in a heat neighbour's box.
 local function heat_sides(entity)
   local p = entity.position
+  local neighbours = entity.heat_neighbours  -- read once: each read builds a new list
   local bits = 0
   for _, side in ipairs(SIDES) do
-    for _, n in ipairs(entity.heat_neighbours) do
+    for _, n in ipairs(neighbours) do
       if in_heat_box(n, p.x + side.dx, p.y + side.dy) then
         bits = bit32.bor(bits, side.bit)
         break
@@ -172,6 +173,10 @@ end
 -- prototype's heat_buffer_prototype. A connection is joined when the tile beyond it is joined (heat_joined_at).
 local function heat_mask(entity)
   local p = entity.position
+  local neighbours = entity.heat_neighbours  -- read once: each read builds a new list
+  if #neighbours == 0 then
+    return 0
+  end
   local mask = 0
   local conns = heat_connections(entity)
   for i = 1, math.min(#conns, HEAT_CONNECTIONS_MAX) do
@@ -180,7 +185,7 @@ local function heat_mask(entity)
     if step then
       local ox, oy = xy(c.position)
       local tx, ty = p.x + ox + step[1], p.y + oy + step[2]
-      if heat_joined_at(entity.heat_neighbours, tx, ty, c.direction) then
+      if heat_joined_at(neighbours, tx, ty, c.direction) then
         mask = bit32.bor(mask, bit32.lshift(1, i - 1))
       end
     end
