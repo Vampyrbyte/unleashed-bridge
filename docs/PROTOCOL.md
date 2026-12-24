@@ -372,7 +372,7 @@ Messages marked **R** are reliable.
 | `ts` | | `l`: `[[unit, orientation, shots, gun, target x?, target y?], ...]`, every 6 ticks (turrets.lua): turrets (ammo, electric, fluid, artillery) and armed vehicles (car, tank, spidertron, artillery wagon) near the focus that have a target, fired or turned since the last report, and every one of them every 120 ticks. `orientation` in thousandths of a turn (0 north, 250 east): the weapon's (`LuaEntity.orientation`; an artillery turret's `relative_turret_orientation`), a vehicle's turret relative to its body (`relative_turret_orientation`), a spidertron's torso (`torso_orientation`). `shots` since the last report, from the ammo inventory going down (turret, car, spider and artillery ammo) or, for electric and fluid turrets, 1 when they hit something. `gun` a vehicle's `selected_gun_index` (0 for turrets). Target x, y (1/256 tiles): the turret's `shooting_target`, or where a vehicle's gunner shoots (`shooting_state`); left out without one. A turret missing from reports has no target |
 | `afx` | | `fx` (`blood` or `burn`), `u` damaged character/unit number (0 for player character without one), `x,y` hit position in 1/256 tiles, `cx,cy`? attacker/cause position (1/256 tiles), `dt`? damage type name, `dmg`? damage in thousandths of `max_health` (>= 0), `hp`? remaining health in thousandths (0..1000), `src`? weapon or projectile name; immediate, for local creature/player hit effects |
 | `atk` | | `u` attacker unit, `p` its prototype, `x,y` its position (1/256 tiles): an enemy unit's melee attack landed (cause and source the unit; a biter's bite on a building, wall or the character) near the focus, at most once per 20 ticks per attacker; the client plays its attack roar. Optional: old clients ignore it |
-| `shot` | | `u`, `g` (gun), `a` (ammo), `x`, `y` (the target): one round from the character; see "What weapons fire" |
+| `shot` | | `u`, `g` (gun), `a` (ammo), `x`, `y` (the target; for ammo fired in a direction or at a position, as shotgun shells, the aim point): one round from the character; see "What weapons fire" |
 | `pj` | | `p` projectiles and streams, `b` beams, `x` explosions, `e` those that ended, flat lists, every other tick while anything flies within 48 tiles of the focus (`/f3d-perf shots_radius` widens it to 256, no message changes); see "What weapons fire" |
 | `gf` | | `l`: `[id, name, x, y, ticks to live, ...]`, the fires and clouds near the focus four times a second; see "What weapons fire" |
 | `en` | | `l`: `[unit, target x, target y, ...]` flat: enemies near the focus that are attacking, every 10 ticks: units (biters, spitters) in range of the target of their attack command or distraction, and worms (`turret`) with a shooting target; target positions in 1/256 tiles. Not sent while none attack; the client lets an attack lapse when its unit stops being listed (0.5 s). Old clients ignore it |
@@ -583,7 +583,8 @@ the client hears (the stream's `begin_sound`, a worm's `starting_attack_sound`).
 `shot` `{u, g, a, x, y}` is one round from the character (`u`): its gun `g` and ammo `a`, sent
 on the tick the selected gun's ammo went down (so at the gun's own cooldown). `x, y` is the target:
 the selected enemy, else the enemy nearest the character within the gun's range
-(`find_nearest_enemy`, as the game picks for `shooting_enemies`), else the aim point. Stream guns
+(`find_nearest_enemy`, as the game picks for `shooting_enemies`), else the aim point. Ammo whose
+`target_type` isn't `entity` (shotgun shells) always goes to the aim point. Stream guns
 (the flamethrower) send none: their streams are in `pj`.
 
 `pj` `{p, b, x, e}` comes every other tick while anything flies near the focus (and once empty

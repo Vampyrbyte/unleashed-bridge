@@ -629,6 +629,19 @@ local function ammo_cooldown(name)
   return ammo_cooldowns[name]
 end
 
+-- What this ammo is fired at: "entity" (an enemy), "position" or "direction" (cached as gun_params).
+local ammo_targets = {}
+local function ammo_target(name)
+  if not name then
+    return "entity"
+  end
+  if not ammo_targets[name] then
+    local ok, t = pcall(function() return prototypes.item[name].get_ammo_type().target_type end)
+    ammo_targets[name] = ok and t or "entity"
+  end
+  return ammo_targets[name]
+end
+
 local function ammo_name(c)
   local stack = ammo_stack(c)
   return stack and stack.name or nil
@@ -637,8 +650,9 @@ end
 -- Each shot the character fires (its ammo went down this tick), so the client can draw the
 -- muzzle flash, casing and hit Factorio would: a headless server makes none of them (only when
 -- visible). The target is the selected enemy, or the one nearest the character within the gun's
--- range, as the game picks for shooting_enemies. Flamethrowers fire every tick: their streams
--- come in `pj` instead.
+-- range, as the game picks for shooting_enemies. Ammo fired in a direction or at a position (shotgun
+-- shells) goes to the aim point in either mode, however near an enemy is (measured in 2.1).
+-- Flamethrowers fire every tick: their streams come in `pj` instead.
 local function send_shot(c, sh, state)
   local gun, params = selected_gun_params(c)
   if not gun or (params and params.type == "stream") then
@@ -650,17 +664,19 @@ local function send_shot(c, sh, state)
   if vehicle then
     return
   end
+  local ammo = sh.ammo_name or ammo_name(c)
+  local at_enemy = ammo_target(ammo) == "entity"
   local target
-  if state == defines.shooting.shooting_selected then
+  if at_enemy and state == defines.shooting.shooting_selected then
     local ok, sel = pcall(function() return c.selected end)
     target = ok and sel and sel.valid and sel.position
   end
-  if not target then
+  if at_enemy and not target then
     local enemy = c.surface.find_nearest_enemy({ position = c.position, max_distance = params and params.range or 15, force = c.force })
     target = enemy and enemy.position
   end
   target = target or { x = sh.x, y = sh.y }
-  transport.send_now({ t = "shot", u = c.unit_number, g = gun, a = sh.ammo_name or ammo_name(c) or "",
+  transport.send_now({ t = "shot", u = c.unit_number, g = gun, a = ammo or "",
     x = world.fixed(target.x), y = world.fixed(target.y) })
 end
 
