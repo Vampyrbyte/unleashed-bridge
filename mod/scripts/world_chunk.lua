@@ -563,6 +563,19 @@ local function stock_ghost(entity, rec)
   end
 end
 
+-- A cliff has no unit number, so it is registered for on_object_destroyed when its record is made, as
+-- the stock ghosts are: its going sends `del`, and the cliffs beside it `upd` (tracker.on_object_destroyed).
+-- The game gives an entity the same number each time, so a chunk sent again adds nothing. Kept per
+-- client, in storage.f3d.cliffs.
+local function cliff_seen(entity, rec)
+  local s = storage.f3d
+  local ok_reg, reg = pcall(script.register_on_object_destroyed, entity)
+  if s and ok_reg and reg then
+    s.cliffs = s.cliffs or {}
+    s.cliffs[reg] = { u = rec[1], p = rec[2], x = rec[3], y = rec[4], s = entity.surface.index }
+  end
+end
+
 -- records_by_prototype (perf.lua): what a record needs of its entity's prototype, read once a name
 -- ({type, id, natural}; from prototypes alone, so module-local is fine), not entity.type five or six
 -- times a record. Natural entities (trees, rocks, ore, cliffs, fish: most of a chunk away from a base)
@@ -585,6 +598,9 @@ local function natural_record(entity, info)
   local p = entity.position
   local t = info[1]
   local rec = { entity.unit_number or 0, info[2], fixed(p.x), fixed(p.y), entity.direction or 0 }
+  if t == "cliff" then
+    cliff_seen(entity, rec)
+  end
   local x = extra_of_type(entity, t)
   x = u2d_variants.add(entity, t, x) -- unleashed: tree and rock variants
   local ok, marked = pcall(entity.to_be_deconstructed)
@@ -617,6 +633,8 @@ record_of = function(entity, t, id)
   local rec = { entity.unit_number or 0, id, fixed(p.x), fixed(p.y), entity.direction or 0 }
   if t == "entity-ghost" and STOCK[entity.ghost_type] then
     stock_ghost(entity, rec)
+  elseif t == "cliff" then
+    cliff_seen(entity, rec)
   end
   local x = extra(entity, t)
   x = u2d_variants.add(entity, t, x) -- unleashed: tree and rock variants

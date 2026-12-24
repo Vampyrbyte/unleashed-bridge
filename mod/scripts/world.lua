@@ -1456,12 +1456,17 @@ end
 function M.touched(entity)
   if entity and entity.valid then
     M.bump(entity.surface.index, entity.position)
+    M.touched_at(entity.surface.index, entity.position)
   end
+end
+
+-- A change at `position` on surface `si`, which may be an entity that is gone now: if the chunk it is
+-- in is being read, that read is marked, so the chunk is read again once it is sent.
+function M.touched_at(si, position)
   local s = storage.f3d
   local job = s and s.snap
-  if job and entity and entity.valid and entity.surface.index == s.surface_index then
-    local p = entity.position
-    if math.floor(p.x / CHUNK) == job.cx and math.floor(p.y / CHUNK) == job.cy then
+  if job and si == s.surface_index then
+    if math.floor(position.x / CHUNK) == job.cx and math.floor(position.y / CHUNK) == job.cy then
       job.touched = true
     end
   end
@@ -1718,23 +1723,38 @@ function M.tiles_changed(surface, positions)
   if not s.client or surface.index ~= s.surface_index then
     return
   end
-  -- Flat [x, y, tile id, ...], split so a big landfill job doesn't make one huge packet.
-  local list = {}
+  -- One flat [x, y, tile id, ...] list per chunk, in the order the chunks first come up. Each is sent with its
+  -- chunk, so it waits behind a snapshot of that chunk still in the outbox (queue_priority), and that snapshot
+  -- can't put the old tiles back. Split at 1500 numbers so a big landfill job doesn't make one huge packet.
+  local lists, order = {}, {}
   for _, p in pairs(positions) do
+    local x, y = math.floor(p.x), math.floor(p.y)
+    M.touched_at(surface.index, { x = x, y = y })
     if M.is_subscribed(surface, p) then
       M.decoratives_changed(surface, p)
-      local x, y = math.floor(p.x), math.floor(p.y)
-      list[#list + 1] = x
-      list[#list + 1] = y
-      list[#list + 1] = registry.tile_id(surface.get_tile(x, y).name)
-      if #list >= 1500 then
-        transport.send_reliable_priority({ t = "tiles", l = list })
-        list = {}
+      local cx, cy = math.floor(x / CHUNK), math.floor(y / CHUNK)
+      local k = cx .. "," .. cy
+      local e = lists[k]
+      if not e then
+        e = { cx = cx, cy = cy, l = {} }
+        lists[k] = e
+        order[#order + 1] = k
+      end
+      local l = e.l
+      l[#l + 1] = x
+      l[#l + 1] = y
+      l[#l + 1] = registry.tile_id(surface.get_tile(x, y).name)
+      if #l >= 1500 then
+        transport.send_reliable_priority({ t = "tiles", l = l }, cx, cy)
+        e.l = {}
       end
     end
   end
-  if #list > 0 then
-    transport.send_reliable_priority({ t = "tiles", l = list })
+  for _, k in ipairs(order) do
+    local e = lists[k]
+    if #e.l > 0 then
+      transport.send_reliable_priority({ t = "tiles", l = e.l }, e.cx, e.cy)
+    end
   end
 end
 
