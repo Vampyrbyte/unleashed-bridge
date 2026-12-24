@@ -104,7 +104,7 @@ check(of_type(msgs, "del") == [] and of_type(msgs, "upd") == [],
 take()
 
 # A cliff alone in its chunk, gone while that chunk's snapshot is being read (after its strip was read): the
-# read is marked touched and read again, so the chunk's last sent count is without the cliff.
+# read is marked touched (which makes world.lua read the chunk again), and the cliff's del goes out.
 lone = spawn("cliff", 150.5, 170.5, cliff_orientation="west-to-east")
 lone_rec = to_py(record_of(lone))
 lone_reg = reg_of(lone)
