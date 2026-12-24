@@ -99,23 +99,93 @@ local function wall_sides(entity)
   return bits
 end
 
+-- Whether the tile centre (cx, cy) lies in the box of the heat neighbour `n`, rounded outwards to whole tiles. The one
+-- test heat_sides and heat_mask share.
+local function in_heat_box(n, cx, cy)
+  local b = n.bounding_box
+  local l, t = math.floor(b.left_top.x), math.floor(b.left_top.y)
+  local r, bt = math.ceil(b.right_bottom.x), math.ceil(b.right_bottom.y)
+  return cx >= l and cx <= r and cy >= t and cy <= bt
+end
+
 -- Which sides a heat pipe (or a ghost of one) joins, as bits (jn): the sides whose neighbouring tile's centre lies
--- in a heat neighbour's box, rounded outwards to whole tiles.
+-- in a heat neighbour's box.
 local function heat_sides(entity)
   local p = entity.position
   local bits = 0
-  for _, n in ipairs(entity.heat_neighbours) do
-    local b = n.bounding_box
-    local l, t = math.floor(b.left_top.x), math.floor(b.left_top.y)
-    local r, bt = math.ceil(b.right_bottom.x), math.ceil(b.right_bottom.y)
-    for _, side in ipairs(SIDES) do
-      local cx, cy = p.x + side.dx, p.y + side.dy
-      if cx >= l and cx <= r and cy >= t and cy <= bt then
+  for _, side in ipairs(SIDES) do
+    for _, n in ipairs(entity.heat_neighbours) do
+      if in_heat_box(n, p.x + side.dx, p.y + side.dy) then
         bits = bit32.bor(bits, side.bit)
+        break
       end
     end
   end
   return bits
+end
+
+-- A prototype position as x and y: `{x = , y = }` or `{[1] = , [2] = }`.
+local function xy(v)
+  return v.x or v[1], v.y or v[2]
+end
+
+-- The tile step of each cardinal direction (defines.direction: north 0, east 4, south 8, west 12).
+local STEP = {
+  [0] = { 0, -1 }, [4] = { 1, 0 }, [8] = { 0, 1 }, [12] = { -1, 0 },
+}
+-- How many heat connections a reactor's bits (hc) can name.
+local HEAT_CONNECTIONS_MAX = 32
+
+-- The heat connections of an entity's prototype (a ghost's ghost_prototype), or none.
+local function heat_connections(entity)
+  local proto = entity.type == "entity-ghost" and entity.ghost_prototype or entity.prototype
+  local hb = proto.heat_buffer_prototype
+  return hb and hb.connections or {}
+end
+
+-- Whether the reactor `n` (a neighbour) has a connection on the tile (tx, ty) that faces back along `dir`.
+local function leads_back(n, tx, ty, dir)
+  local back = (dir + 8) % 16
+  local np = n.position
+  for _, c in ipairs(heat_connections(n)) do
+    local ox, oy = xy(c.position)
+    if c.direction == back and math.floor(np.x + ox) == math.floor(tx) and math.floor(np.y + oy) == math.floor(ty) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Whether the tile (tx, ty), beyond a reactor's connection facing `dir`, is joined: a heat neighbour's box holds it,
+-- and a neighbour that is a reactor too leads back to it with a connection of its own.
+local function heat_joined_at(neighbours, tx, ty, dir)
+  for _, n in ipairs(neighbours) do
+    local kind = n.type == "entity-ghost" and n.ghost_type or n.type
+    if in_heat_box(n, tx, ty) and (kind ~= "reactor" or leads_back(n, tx, ty, dir)) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Which heat connections of a reactor (or a ghost of one) are joined, as bits (hc): bit i - 1 for connection i of its
+-- prototype's heat_buffer_prototype. A connection is joined when the tile beyond it is joined (heat_joined_at).
+local function heat_mask(entity)
+  local p = entity.position
+  local mask = 0
+  local conns = heat_connections(entity)
+  for i = 1, math.min(#conns, HEAT_CONNECTIONS_MAX) do
+    local c = conns[i]
+    local step = STEP[c.direction]
+    if step then
+      local ox, oy = xy(c.position)
+      local tx, ty = p.x + ox + step[1], p.y + oy + step[2]
+      if heat_joined_at(entity.heat_neighbours, tx, ty, c.direction) then
+        mask = bit32.bor(mask, bit32.lshift(1, i - 1))
+      end
+    end
+  end
+  return mask
 end
 
 -- Which pipe connections of a fluid entity are joined to something (fk) and which are open (fo), as
@@ -183,6 +253,20 @@ local function with_joins(x, entity, t)
   if ok and bits and bits ~= 0 then
     x = x or {}
     x.jn = bits
+  end
+  return x
+end
+
+-- Adds the heat connections a reactor (or a ghost of one) has joined (hc, heat_mask) to `x`, when there are any.
+local function with_heat(x, entity, t)
+  local kind = t == "entity-ghost" and entity.ghost_type or t
+  if kind ~= "reactor" then
+    return x
+  end
+  local ok, mask = pcall(heat_mask, entity)
+  if ok and mask and mask ~= 0 then
+    x = x or {}
+    x.hc = mask
   end
   return x
 end
@@ -347,7 +431,8 @@ local function extra_of_type(entity, t)
       x = with_mask(x, entity)
     end
   end
-  return with_joins(x, entity, t)
+  x = with_joins(x, entity, t)
+  return with_heat(x, entity, t)
 end
 
 local function quality_of(entity)

@@ -2729,3 +2729,99 @@ s.pipe_refresh[#s.pipe_refresh + 1] = { surface = s.surface_index,
 tick(2)
 check(upds_of(take(), "pipe", 21.5, 12.5), "JS1 costs: an entry without `wall` re-sends the pipe beside it")
 
+# --- joined heat connections (hc): a reactor's connections whose tile beyond is joined ---------------------------
+# The region x 40..90, y 40..70 is cleared first. A 5x5 reactor has 12 connections, three to a side (north 1-3,
+# east 4-6, south 7-9, west 10-12), each on its edge tile; the tile beyond a connection is one step outside it.
+for e in list(F.surface.entities.values()):
+    if e.valid and e.type != "character" and 40 <= e.position.x < 90 and 40 <= e.position.y < 70:
+        e.destroy()
+# The client subscribes to the chunks this section is in, (1, 1) and (2, 1). A subscription replaces the last one, so
+# the chunks subscribed before are sent again at the end.
+list_subs = lua.eval("function() local t = {} for _, c in pairs(storage.f3d.subs) do t[#t + 1] = {c[1], c[2]} end return t end")
+subscribed_before = [[int(c[1]), int(c[2])] for c in list_subs().values()]
+send({"t": "sub", "c": [[1, 1], [2, 1]]})
+tick(2)
+take()
+
+
+def hc_of(rec):
+    return rec[5].get("hc", 0) if len(rec) > 5 else 0
+
+
+# A lone reactor has no hc. A heat pipe beyond its middle north connection (connection 2) gives 2; removing it re-sends
+# the reactor without hc; a heat pipe one tile east, beyond no connection, gives nothing; one beyond the middle south
+# connection (connection 8, whose position is an array) gives 128.
+reactor_a = spawn("nuclear-reactor", 42.5, 52.5, force="player")
+raise_built(reactor_a)
+tick(2)
+lone_a = joined_recs(take(), ("add",), "nuclear-reactor", 42.5, 52.5)
+check(lone_a and hc_of(lone_a[-1]) == 0, f"JS1 hc: a lone reactor has no hc: {lone_a}")
+pipe_n = spawn("heat-pipe", 42.5, 49.5, force="player")
+raise_built(pipe_n)
+tick(2)
+ra = joined_recs(take(), ("upd",), "nuclear-reactor", 42.5, 52.5)
+check(ra and hc_of(ra[-1]) == 2, f"JS1 hc: a heat pipe beyond the middle north connection gives 2: {ra}")
+F["raise"]("script_raised_destroy", lua.table_from({"entity": pipe_n}))
+pipe_n.destroy()
+tick(2)
+ra = joined_recs(take(), ("upd",), "nuclear-reactor", 42.5, 52.5)
+check(ra and hc_of(ra[-1]) == 0, f"JS1 hc: removing that heat pipe re-sends the reactor without hc: {ra}")
+pipe_e = spawn("heat-pipe", 43.5, 49.5, force="player")
+raise_built(pipe_e)
+tick(2)
+ra = joined_recs(take(), ("upd",), "nuclear-reactor", 42.5, 52.5)
+check(ra and hc_of(ra[-1]) == 0, f"JS1 hc: a heat pipe one tile east, beyond no connection, gives nothing: {ra}")
+pipe_s = spawn("heat-pipe", 42.5, 55.5, force="player")
+raise_built(pipe_s)
+tick(2)
+ra = joined_recs(take(), ("upd",), "nuclear-reactor", 42.5, 52.5)
+check(ra and hc_of(ra[-1]) == 128, f"JS1 hc: a heat pipe beyond the middle south connection gives 128: {ra}")
+
+# Two reactors side by side, aligned: each has its three connections facing the other joined (east on the west one:
+# 8 + 16 + 32; west on the east one: 512 + 1024 + 2048). Set off by one tile, neither has any.
+pair_w = spawn("nuclear-reactor", 62.5, 52.5, force="player")
+pair_e = spawn("nuclear-reactor", 67.5, 52.5, force="player")
+raise_built(pair_w)
+raise_built(pair_e)
+tick(2)
+msgs = take()
+pw = joined_recs(msgs, ("add", "upd"), "nuclear-reactor", 62.5, 52.5)
+pe = joined_recs(msgs, ("add", "upd"), "nuclear-reactor", 67.5, 52.5)
+check(pw and hc_of(pw[-1]) == 8 + 16 + 32 and pe and hc_of(pe[-1]) == 512 + 1024 + 2048,
+      f"JS1 hc: two aligned reactors touching have three bits each: {pw} {pe}")
+set_w = spawn("nuclear-reactor", 82.5, 52.5, force="player")
+set_e = spawn("nuclear-reactor", 88.5, 52.5, force="player")
+raise_built(set_w)
+raise_built(set_e)
+tick(2)
+msgs = take()
+sw = joined_recs(msgs, ("add", "upd"), "nuclear-reactor", 82.5, 52.5)
+se = joined_recs(msgs, ("add", "upd"), "nuclear-reactor", 88.5, 52.5)
+check(sw and hc_of(sw[-1]) == 0 and se and hc_of(se[-1]) == 0,
+      f"JS1 hc: two reactors set off by one tile have no hc: {sw} {se}")
+
+# A ghost heat pipe beyond a real reactor's middle north connection counts (2). A real heat pipe beyond a ghost
+# reactor's middle north connection counts for the ghost (2).
+reactor_g = spawn("nuclear-reactor", 42.5, 62.5, force="player")
+raise_built(reactor_g)
+tick(2)
+take()
+ghost_pipe = spawn("entity-ghost", 42.5, 59.5, force="player", inner_name="heat-pipe", direction=0)
+raise_built(ghost_pipe)
+tick(2)
+rg = joined_recs(take(), ("upd",), "nuclear-reactor", 42.5, 62.5)
+check(rg and hc_of(rg[-1]) == 2, f"JS1 hc: a ghost heat pipe beyond the middle north connection counts (2): {rg}")
+# (The heat pipe is built first: a ghost built beside a real pipe is sent with its connections as they are.)
+real_pipe_g = spawn("heat-pipe", 62.5, 59.5, force="player")
+raise_built(real_pipe_g)
+tick(2)
+take()
+ghost_r = spawn("entity-ghost", 62.5, 62.5, force="player", inner_name="nuclear-reactor", direction=0)
+raise_built(ghost_r)
+tick(2)
+gr = joined_recs(take(), ("add", "upd"), "nuclear-reactor", 62.5, 62.5, ghost=True)
+check(gr and hc_of(gr[-1]) == 2, f"JS1 hc: a ghost reactor with a heat pipe beyond its middle north connection has 2: {gr}")
+# Back to the chunks subscribed before this section, for the slices after it.
+send({"t": "sub", "c": subscribed_before})
+tick(2)
+take()
