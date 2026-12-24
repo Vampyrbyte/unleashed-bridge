@@ -5,18 +5,23 @@ record_of = lua.eval('function(e) return package.loaded["scripts.world_chunk"].r
 tree_v = spawn("tree-01", 120.5, 120.5, graphics_variation=3, tree_color_index=2)
 rock_v = spawn("rock-big", 124.5, 120.5, graphics_variation=4)
 belt_v = spawn("transport-belt", 128.5, 120.5, force="player")
+cliff_v = spawn("cliff", 132.5, 120.5, graphics_variation=7, cliff_orientation="north-to-south")
 tree_rec = to_py(record_of(tree_v))
 rock_rec = to_py(record_of(rock_v))
 belt_rec = to_py(record_of(belt_v))
+cliff_rec = to_py(record_of(cliff_v))
 tree_x = tree_rec[5] if len(tree_rec) > 5 else {}
 rock_x = rock_rec[5] if len(rock_rec) > 5 else {}
 belt_x = belt_rec[5] if len(belt_rec) > 5 else {}
+cliff_x = cliff_rec[5] if len(cliff_rec) > 5 else {}
 check(tree_x == {"tv": 3, "tc": 2}, f"a tree's record has its variation and colour, 1-based: {tree_rec}")
 check(rock_x == {"tv": 4}, f"a rock's record has its variation and no colour: {rock_rec}")
 check("tv" not in belt_x and "tc" not in belt_x, f"a belt's record has neither: {belt_rec}")
+check(cliff_x == {"co": "north-to-south", "tv": 7}, f"a cliff's record has its piece and its variation, 1-based: {cliff_rec}")
 tree_v.destroy()
 rock_v.destroy()
 belt_v.destroy()
+cliff_v.destroy()
 take()
 
 # --- u.wd: the wind ------------------------------------------------------------------------------------

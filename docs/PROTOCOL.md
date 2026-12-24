@@ -474,7 +474,7 @@ a fluid entity, or a fluid ghost built or removed, re-sends the neighbours (`upd
 `"mr": 1`: on an entity flipped (H / V, `LuaEntity.mirroring`), real or ghost; omitted otherwise. The client mirrors
 its fluid connections' picture with it. A flip sends the entity's `upd`, and a flipped entity's `add` carries it.
 `"col"`: on locomotives, wagons, train stops and characters' corpses, the colour the player gave it, `[r, g, b]` 0-255 (a train stop nobody painted has its prototype's). A repaint sends `upd`.
-`"tv"`, `"tc"` (unleashed): on a tree, `tv` its picture variation and `tc` its colour index; on a rock (a simple entity), `tv` its picture variation. Both are 1-based, as the game counts them (`graphics_variation`, `tree_color_index`); a belt or anything else has neither. Old clients ignore them.
+`"tv"`, `"tc"` (unleashed): on a tree, `tv` its picture variation and `tc` its colour index; on a rock (a simple entity), `tv` its picture variation; on a cliff, `tv` too (not `tc`), to be taken modulo the number of pictures its piece has. Each is 1-based, as the game counts them (`graphics_variation`, `tree_color_index`); a belt or anything else has neither. Old clients ignore them.
 `"n"`: a train stop's name. `"co"`: a cliff's `cliff_orientation` (`"west-to-east"`, `"north-to-west"`,
 `"none-to-south"`, ...): the edges of its 4x4-tile cell it runs between, the high ground on its left;
 the client picks and turns the matching cliff piece. Old clients ignore it.

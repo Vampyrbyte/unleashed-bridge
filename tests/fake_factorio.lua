@@ -2332,7 +2332,7 @@ local function make_entity(surface, params)
   if proto.type == "rail-chain-signal" then
     data.chain_signal_state = 3 -- defines.chain_signal_state.none_open
   end
-  if proto.type == "tree" or proto.type == "simple-entity" then
+  if proto.type == "tree" or proto.type == "simple-entity" or proto.type == "cliff" then
     data.graphics_variation = params.graphics_variation or 1
   end
   if proto.type == "tree" then
