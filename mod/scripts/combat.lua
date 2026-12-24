@@ -10,12 +10,14 @@ local puppet = require("scripts.puppet")
 local alerts = require("scripts.alerts")
 local turrets = require("scripts.turrets")
 local perf = require("scripts.perf")
+local world_chunk = require("scripts.world_chunk")
 
 local M = {}
 
 local HOLD_TICKS = 30      -- a shoot command lasts this long unless the client repeats it
-local FIRING_TICKS = 20    -- `me.sh` stays 1 this long after the ammo last went down
+local FIRING_TICKS = 20    -- `me.sh` stays 1 this long after the ammo last went down, or the gun's cooldown when longer
 local HEALTH_INTERVAL = 10
+local HURT_CHUNK = 32      -- world.lua's chunk size: the keys of storage.f3d.hurt
 local GUNS_INTERVAL = 10
 local PAIRS_PER_MESSAGE = 400
 local HIT_FX_TICKS = 3     -- at most one `afx` per unit this often
@@ -31,6 +33,88 @@ local function near_focus(entity)
   end
   local f, p = s.focus, entity.position
   return math.abs(p.x - f.x) <= f.r and math.abs(p.y - f.y) <= f.r
+end
+
+-- storage.f3d.hurt: damaged buildings away from the focus, by chunk (`hurt[key][unit] = entity`, the key the
+-- chunk's x and y as text, as world.lua's), so their bars come back when the focus does. Kept while no client
+-- is there too: a chunk the client has cached is answered `same` and not read again.
+local function hurt_key(p)
+  return math.floor(p.x / HURT_CHUNK) .. "," .. math.floor(p.y / HURT_CHUNK)
+end
+
+-- Keeps a damaged building in storage.f3d.hurt. Called for each one a chunk is read for (world_chunk.record) and for
+-- one that is damaged away from the focus. Only with a client, on its surface, for a building that doesn't move
+-- (not a ghost, which has no health) and has a unit number; the health is read once, and no table is made for one
+-- that is whole.
+function M.note_hurt(e)
+  local s = storage.f3d
+  if not s.client or not e.valid then
+    return
+  end
+  -- Called for everything a chunk is read for: the cheap tests first, and the surface (an object made for the
+  -- question) only for the few that are damaged.
+  local kind = e.type
+  if kind == "entity-ghost" or not registry.is_static(kind) then
+    return
+  end
+  local unit = e.unit_number
+  local ratio = unit and e.get_health_ratio()
+  if not ratio or ratio >= 1 or e.surface.index ~= s.surface_index then
+    return
+  end
+  local hurt = s.hurt or {}
+  s.hurt = hurt
+  local key = hurt_key(e.position)
+  local t = hurt[key]
+  if not t then
+    t = {}
+    hurt[key] = t
+  end
+  t[unit] = e
+end
+world_chunk.note_hurt = M.note_hurt
+
+-- Takes an entity out of storage.f3d.hurt, and its chunk's table when that empties.
+local function forget_hurt(e)
+  local hurt = storage.f3d.hurt
+  local key = hurt and hurt_key(e.position)
+  local t = key and hurt[key]
+  if t then
+    t[e.unit_number] = nil
+    if next(t) == nil then
+      hurt[key] = nil
+    end
+  end
+end
+
+-- The entities of storage.f3d.hurt in the chunks the focus's square touches: those near the focus move to
+-- storage.f3d.damaged, those whole or gone are dropped (and an empty chunk's table). Other chunks are not looked at.
+local function take_hurt_near(s)
+  local hurt = s.hurt
+  if not (hurt and s.client) then
+    return
+  end
+  local f = s.focus
+  for cy = math.floor((f.y - f.r) / HURT_CHUNK), math.floor((f.y + f.r) / HURT_CHUNK) do
+    for cx = math.floor((f.x - f.r) / HURT_CHUNK), math.floor((f.x + f.r) / HURT_CHUNK) do
+      local key = cx .. "," .. cy
+      local t = hurt[key]
+      if t then
+        for unit, e in pairs(t) do
+          local ratio = e.valid and e.get_health_ratio()
+          if not (ratio and ratio < 1) then
+            t[unit] = nil
+          elseif near_focus(e) then
+            t[unit] = nil
+            s.damaged[unit] = e
+          end
+        end
+        if next(t) == nil then
+          hurt[key] = nil
+        end
+      end
+    end
+  end
 end
 
 local function inventories(c)
@@ -117,7 +201,7 @@ end
 ---------------------------------------------------------------------------------------------
 -- Commands
 
--- m = 0 shoots at enemies near the character (Factorio's Space), 1 at the aim point (C), -1 stops.
+-- m = 0 shoots at enemies near the character (Factorio's Space), 1 at the aim point (Shift + Space), -1 stops.
 function M.shoot(cmd)
   local s = storage.f3d
   local m = tonumber(cmd.m) or -1
@@ -127,7 +211,7 @@ function M.shoot(cmd)
     s.shooting = nil
     return
   end
-  local sh = s.shooting or { fired_tick = -FIRING_TICKS }
+  local sh = s.shooting or {}
   sh.selected = m == 1
   sh.x, sh.y = x / 256, y / 256
   sh.until_tick = game.tick + HOLD_TICKS
@@ -427,8 +511,12 @@ function M.on_damaged(event)
       transport.send_now(msg)
     end
   end
-  if e.valid and e.unit_number and near_focus(e) then
-    storage.f3d.damaged[e.unit_number] = e
+  if e.valid and e.unit_number then
+    if near_focus(e) then
+      storage.f3d.damaged[e.unit_number] = e
+    else
+      M.note_hurt(e)
+    end
   end
 end
 
@@ -442,6 +530,7 @@ function M.on_died(event)
   local lh = nil
   if e.unit_number then
     storage.f3d.damaged[e.unit_number] = nil
+    forget_hurt(e)
     if storage.f3d.hit_fx_ticks then
       storage.f3d.hit_fx_ticks[e.unit_number] = nil
     end
@@ -522,9 +611,22 @@ local function selected_gun_params(c)
   end
   if gun_params[name] == nil then
     local ok, ap = pcall(function() return prototypes.item[name].attack_parameters end)
-    gun_params[name] = ok and ap and { type = ap.type, range = ap.range or 15 } or false
+    gun_params[name] = ok and ap and { type = ap.type, range = ap.range or 15, cooldown = ap.cooldown or 0 } or false
   end
   return name, gun_params[name]
+end
+
+-- How much longer than the gun's own the wait after a round of this ammo is (cached as gun_params).
+local ammo_cooldowns = {}
+local function ammo_cooldown(name)
+  if not name then
+    return 1
+  end
+  if not ammo_cooldowns[name] then
+    local ok, m = pcall(function() return prototypes.item[name].get_ammo_type().cooldown_modifier end)
+    ammo_cooldowns[name] = ok and m or 1
+  end
+  return ammo_cooldowns[name]
 end
 
 local function ammo_name(c)
@@ -589,6 +691,12 @@ local function tick_shooting(c, s)
   end
   c.shooting_state = { state = state, position = { x = sh.x, y = sh.y } }
   s.shot = true
+  -- Another gun's ammo is another count: fewer rounds there is no shot fired.
+  local _, slot, gun = weapon(c)
+  if sh.slot ~= slot or sh.gun ~= gun then
+    sh.slot, sh.gun = slot, gun
+    sh.ammo, sh.fired_tick = nil, nil
+  end
   local left = ammo_left(c)
   if left == 0 and not sh.warned then
     sh.warned = true
@@ -600,7 +708,12 @@ local function tick_shooting(c, s)
   end
   sh.ammo = left
   sh.ammo_name = ammo_name(c)
-  sh.firing = game.tick - sh.fired_tick <= FIRING_TICKS
+  -- A slow gun (rocket launcher, a shot a second) keeps the character slowed between its shots, so
+  -- `me.sh` has to last from one to the next: the client walks by it.
+  local _, params = selected_gun_params(c)
+  local cooldown = (params and params.cooldown or 0) * ammo_cooldown(sh.ammo_name)
+  sh.firing = sh.fired_tick ~= nil
+    and game.tick - sh.fired_tick <= math.max(FIRING_TICKS, cooldown)
 end
 
 -- Rounds left in the magazine in use and the magazine's size (LuaItemStack.ammo,
@@ -671,8 +784,9 @@ local function send_guns(c, s)
 end
 
 -- Every damaged entity near the camera with its health, as a full list each time; an entity
--- that healed, died or left the area drops out.
+-- that healed, died or left the area drops out (one that left waits in storage.f3d.hurt).
 local function send_health(s)
+  take_hurt_near(s)
   local flat = {}
   for unit, e in pairs(s.damaged) do
     local ratio = e.valid and near_focus(e) and e.get_health_ratio()
@@ -681,6 +795,10 @@ local function send_health(s)
       flat[#flat + 1] = math.floor(ratio * 1000 + 0.5)
     else
       s.damaged[unit] = nil
+      -- Still damaged and only left the area: kept by chunk. A mover, a whole one or a gone one is not (note_hurt).
+      if e.valid and not near_focus(e) then
+        M.note_hurt(e)
+      end
     end
   end
   local per = PAIRS_PER_MESSAGE * 2

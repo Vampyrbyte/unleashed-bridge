@@ -283,6 +283,7 @@ function M.change_surface(c)
   world.clear()
   screens.reset()
   combat.reset()
+  s.hurt = nil -- combat.lua's damaged buildings by chunk: the other surface's, and this one's chunks are read again
   repair.reset()
   turrets.reset()
   collectors.reset()
@@ -657,6 +658,7 @@ function handlers.hello(msg, port)
       ie = msg.ie == 1 or msg.ie == 2, ih_too = msg.ie == 2, ho = msg.ho == 1, so = msg.so == 1, cv = msg.cv == 1, rb = msg.rb == 1, v = tonumber(msg.v) or 0, mg = msg.mg ~= 0,
       dq = msg.dq == 1, lv = msg.lv == 1, dd = decorative_distance(msg.dd), pn = player_name(msg.pn),
       bin = binary_version(msg.bin), lod = msg.lod == 1 or msg.lod == true }
+    history.new_client()  -- UR1: a restarted client's numbers don't join the last build's entry
     if not rate.held() then
       s.rate = nil -- a new client starts at full rate; it sends `rate` if it wants another
     end

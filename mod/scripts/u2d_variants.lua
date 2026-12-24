@@ -29,13 +29,13 @@ local function put(x, k, v)
 end
 
 --- Adds the variation fields of `entity` (of type `t`) to `x`, made when nil, and returns it: a tree
---- has `tv` and `tc`, a rock (simple entity) has `tv`, anything else is left as it is. A field the game
---- doesn't give is left out.
+--- has `tv` and `tc`, a rock (simple entity) and a cliff have `tv`, anything else is left as it is. A field
+--- the game doesn't give is left out.
 function M.add(entity, t, x)
   if t == "tree" then
     x = put(x, "tv", field(entity, "graphics_variation"))
     x = put(x, "tc", field(entity, "tree_color_index"))
-  elseif t == "simple-entity" then
+  elseif t == "simple-entity" or t == "cliff" then
     x = put(x, "tv", field(entity, "graphics_variation"))
   end
   return x

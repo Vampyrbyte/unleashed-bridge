@@ -136,6 +136,158 @@ for k in (hs_a, hs_b, hs_c):
     set_slot(inv, k, None, 0, None)
 take()
 
+# FT1: a drag (`g`) spends one stack: the bridge counts the held stack down over the entities the cursor comes to,
+# and says `fst` with what is left. Grenades (stacks of 50 in the fake) are given by nothing else.
+ft_a = spawn("wooden-chest", -3.5, -3.5, force="player")
+ft_b = spawn("wooden-chest", -5.5, -3.5, force="player")
+ft_c = spawn("wooden-chest", 3.5, -3.5, force="player")
+ft_d = spawn("wooden-chest", -3.5, 3.5, force="player")
+ft_e = spawn("wooden-chest", -5.5, 3.5, force="player")
+ft_f = spawn("wooden-chest", -3.5, 5.5, force="player")
+ft_part = spawn("wooden-chest", -3.5, -5.5, force="player")
+ft_next = spawn("wooden-chest", -5.5, -5.5, force="player")
+ft_far = spawn("wooden-chest", 30.5, 0.5, force="player")
+ft_belt = spawn("transport-belt", 3.5, -5.5, force="player", direction=4)
+def ft_grenades(e, quality="normal"):
+    return F.inventories[e]["chest"].get_item_count(lua.table_from({"name": "grenade", "quality": quality}))
+def ft_stock(e, item, quality="normal"):
+    return F.inventories[e]["chest"].get_item_count(lua.table_from({"name": item, "quality": quality}))
+def ft(e, g, hs, n=None, half=0, item="grenade"):
+    # Sends one fast transfer (of grenades, unless `item`); returns the `fst` and `msg` messages it caused.
+    msg = {"t": "fast", **target_of(e), "item": item, "g": g, "hs": hs, "half": half}
+    if n is not None:
+        msg["n"] = n
+    send(msg)
+    tick(2)
+    return [m for m in take() if m.get("t") in ("fst", "msg")]
+def ft_fst(msgs):
+    return [(m["g"], m["left"]) for m in msgs if m.get("t") == "fst"]
+set_slot(inv, hs_a, "grenade", 3, None)
+set_slot(inv, hs_b, "grenade", 5, None)
+ft_have = inv.get_item_count("grenade")
+got = ft(ft_a, 1, hs_a, n=3)
+check(ft_grenades(ft_a) == 3 and inv.get_item_count("grenade") == ft_have - 3 and ft_fst(got) == [(1, 0)] and slot_now(inv, hs_a) == 0,
+      f"FT1: a drag with n 3 moves 3 into the first chest and says left 0: {ft_fst(got)}, chest {ft_grenades(ft_a)}")
+got = ft(ft_b, 1, hs_b)
+check(ft_grenades(ft_b) == 0 and ft_fst(got) == [] and inv.get_item_count("grenade") == ft_have - 3,
+      f"FT1: the drag on without n moves nothing, though 5 are still in the inventory: chest {ft_grenades(ft_b)}")
+got = ft(ft_b, 2, hs_b, n=5, half=1)
+check(ft_grenades(ft_b) == 3 and ft_fst(got) == [(2, 2)] and slot_now(inv, hs_b) == 2,
+      f"FT1: n 5 with half moves 3 and says left 2: chest {ft_grenades(ft_b)}, {ft_fst(got)}")
+got = ft(ft_c, 2, hs_b, half=1)
+check(ft_grenades(ft_c) == 1 and ft_fst(got) == [(2, 1)] and inv.get_item_count("grenade") == ft_have - 7,
+      f"FT1: going on with half moves 1 and says left 1: chest {ft_grenades(ft_c)}, {ft_fst(got)}")
+# A chest with room for 2 grenades in its last slot (15 full slots of plates, 48 grenades in the 16th).
+F.inventories[ft_part]["chest"].insert(lua.table_from({"name": "iron-plate", "count": 1500}))
+F.inventories[ft_part]["chest"].insert(lua.table_from({"name": "grenade", "count": 48}))
+set_slot(inv, hs_a, "grenade", 5, None)
+got = ft(ft_part, 3, hs_a, n=5)
+check(ft_grenades(ft_part) == 50 and ft_fst(got) == [(3, 3)] and slot_now(inv, hs_a) == 3,
+      f"FT1: a chest that takes 2 leaves 3 in the stack and says left 3: {ft_fst(got)}, {ft_grenades(ft_part)}")
+got = ft(ft_next, 3, hs_a)
+check(ft_grenades(ft_next) == 3 and ft_fst(got) == [(3, 0)],
+      f"FT1: the next chest gets exactly the 3 that are left: {ft_grenades(ft_next)}, {ft_fst(got)}")
+# Out of reach, the drag still starts: the next entity in reach gets the stack.
+set_slot(inv, hs_c, "grenade", 4, None)
+got = ft(ft_far, 4, hs_c, n=4)
+check(ft_fst(got) == [] and any(m.get("text") == "Out of reach" for m in got) and slot_now(inv, hs_c) == 4,
+      f"FT1: a drag that starts out of reach says so and leaves the stack alone: {got}")
+got = ft(ft_d, 4, hs_c)
+check(ft_grenades(ft_d) == 4 and ft_fst(got) == [(4, 0)] and slot_now(inv, hs_c) == 0,
+      f"FT1: the same g on a chest in reach gets the stack: {ft_grenades(ft_d)}, {ft_fst(got)}")
+# A g that is not the record's moves nothing; a new g with n starts afresh.
+set_slot(inv, hs_c, "grenade", 5, None)
+got = ft(ft_far, 6, hs_c, n=5)
+got = ft(ft_e, 7, hs_c)
+check(ft_grenades(ft_e) == 0 and ft_fst(got) == [] and slot_now(inv, hs_c) == 5,
+      f"FT1: a g that isn't the record's, without n, moves nothing: {ft_grenades(ft_e)}")
+got = ft(ft_e, 6, hs_c)
+check(ft_grenades(ft_e) == 5 and ft_fst(got) == [(6, 0)] and slot_now(inv, hs_c) == 0,
+      f"FT1: the record's g on another chest gets the stack: {ft_grenades(ft_e)}, {ft_fst(got)}")
+set_slot(inv, hs_c, "grenade", 5, None)
+got = ft(ft_f, 8, hs_c, n=2)
+check(ft_grenades(ft_f) == 2 and ft_fst(got) == [(8, 0)] and slot_now(inv, hs_c) == 3,
+      f"FT1: a new g with n starts afresh: {ft_grenades(ft_f)}, {ft_fst(got)}")
+# A rare stack goes in as rare when no q is sent.
+set_slot(inv, hs_c, "grenade", 2, "rare")
+got = ft(ft_d, 9, hs_c, n=2)
+check(ft_grenades(ft_d, "rare") == 2 and ft_fst(got) == [(9, 0)] and ft_grenades(ft_d) == 4,
+      f"FT1: a rare stack without q goes in as rare: rare {ft_grenades(ft_d, 'rare')}, {ft_fst(got)}")
+# A belt as the first entity: it takes what its lanes hold (some of the 20, not all), the chest after it gets the rest.
+set_slot(inv, hs_c, "grenade", 20, None)
+got = ft(ft_belt, 10, hs_c, n=20)
+belt_left = ft_fst(got)[-1][1] if ft_fst(got) else 20
+belt_took = 20 - belt_left
+c_before = ft_grenades(ft_c)
+got2 = ft(ft_c, 10, hs_c)
+after_belt = ft_fst(got2)[-1][1] if ft_fst(got2) else belt_left
+check(0 < belt_took < 20 and ft_grenades(ft_c) - c_before == 20 - belt_took and after_belt == 0 and slot_now(inv, hs_c) == 0,
+      f"FT1: a belt first takes {belt_took} of 20 and the chest after it the rest: chest {ft_grenades(ft_c) - c_before}, {ft_fst(got2)}")
+# Checks for the breakages the checks above missed: a drag keeps its quality, its item and its count; fst comes
+# before the slots; a belt as a continuation takes no more than `left`.
+ft_rp = spawn("wooden-chest", 5.5, -3.5, force="player")
+ft_rq = spawn("wooden-chest", 5.5, 3.5, force="player")
+ft_iron = spawn("wooden-chest", -1.5, -7.5, force="player")
+ft_ord = spawn("wooden-chest", 5.5, -5.5, force="player")
+ft_lim = spawn("wooden-chest", 1.5, -7.5, force="player")
+ft_bl2 = spawn("transport-belt", -5.5, 5.5, force="player", direction=4)
+set_slot(inv, hs_a, None, 0, None)
+set_slot(inv, hs_b, None, 0, None)
+# A rare drag whose chest takes 2 of its 10 (room in the 16th slot only) goes on as rare, though the hand's stack
+# has changed by then: the continuation's quality is the record's, not the held slot's.
+F.inventories[ft_rp]["chest"].insert(lua.table_from({"name": "iron-plate", "count": 1500}))
+F.inventories[ft_rp]["chest"].insert(lua.table_from({"name": "grenade", "count": 48, "quality": "rare"}))
+set_slot(inv, hs_c, "grenade", 10, "rare")
+got = ft(ft_rp, 20, hs_c, n=10)
+check(ft_fst(got) == [(20, 8)] and ft_stock(ft_rp, "grenade", "rare") == 50,
+      f"FT1: a rare drag's chest takes 2 of 10 and says left 8: {ft_fst(got)}")
+set_slot(inv, hs_c, "grenade", 8, None)
+set_slot(inv, hs_b, "grenade", 8, "rare")
+got = ft(ft_rq, 20, hs_c)
+check(ft_stock(ft_rq, "grenade", "rare") == 8 and ft_stock(ft_rq, "grenade") == 0 and ft_fst(got) == [(20, 0)],
+      f"FT1: a rare drag goes on as rare, not in the held slot's quality: rare {ft_stock(ft_rq, 'grenade', 'rare')}, normal {ft_stock(ft_rq, 'grenade')}, {ft_fst(got)}")
+set_slot(inv, hs_b, None, 0, None)
+# Same g, another item, no n: moves nothing. (The record's 4 grenades are left out of reach.)
+set_slot(inv, hs_c, "grenade", 4, None)
+got = ft(ft_far, 30, hs_c, n=4)
+set_slot(inv, hs_c, None, 0, None)
+set_slot(inv, hs_b, "iron-plate", 5, None)
+got = ft(ft_iron, 30, hs_b, item="iron-plate")
+check(ft_stock(ft_iron, "iron-plate") == 0 and ft_fst(got) == [] and slot_now(inv, hs_b) == 5,
+      f"FT1: the same g on another item, without n, moves nothing: iron {ft_stock(ft_iron, 'iron-plate')}, {ft_fst(got)}")
+set_slot(inv, hs_b, None, 0, None)
+# fst comes before the slots (the client's hand empties with them).
+set_slot(inv, hs_c, "grenade", 2, None)
+take()
+send({"t": "fast", **target_of(ft_ord), "item": "grenade", "g": 50, "n": 2, "hs": hs_c, "half": 0})
+tick(2)
+kinds = [m["t"] for m in take() if m.get("t") in ("fst", "slots")]
+check(kinds[:1] == ["fst"] and kinds.count("fst") == 1, f"FT1: fst goes before the slots: {kinds}")
+set_slot(inv, hs_c, None, 0, None)
+# A drag whose inventory holds less than `left`: it moves what there is and says what is left.
+set_slot(inv, hs_c, "grenade", 2, None)
+have_now = inv.get_item_count("grenade")
+got = ft(ft_part, 60, hs_c, n=have_now + 3)
+got = ft(ft_lim, 60, hs_c)
+check(ft_stock(ft_lim, "grenade") == have_now and ft_fst(got) == [(60, 3)] and inv.get_item_count("grenade") == 0,
+      f"FT1: a drag with less in the inventory than left moves what there is and says the rest: {ft_fst(got)}, chest {ft_stock(ft_lim, 'grenade')} of {have_now}")
+set_slot(inv, hs_c, None, 0, None)
+# A belt as a continuation takes no more than `left`, though more is in the inventory.
+set_slot(inv, hs_c, "grenade", 10, None)
+got = ft(ft_part, 61, hs_c, n=3)
+got = ft(ft_bl2, 61, hs_c)
+left_belt = ft_fst(got)[-1][1] if ft_fst(got) else 3
+took = 3 - left_belt
+check(0 < took <= 3 and slot_now(inv, hs_c) == 10 - took,
+      f"FT1: a belt as a continuation takes no more than left (3): took {took}, hand {slot_now(inv, hs_c)}")
+set_slot(inv, hs_c, None, 0, None)
+lua.execute("storage.f3d.fast_hand = nil")
+for e in (ft_a, ft_b, ft_c, ft_d, ft_e, ft_f, ft_part, ft_next, ft_far, ft_belt, ft_rp, ft_rq, ft_iron, ft_ord, ft_lim, ft_bl2):
+    e.destroy()
+for k in (hs_a, hs_b, hs_c):
+    set_slot(inv, k, None, 0, None)
+take()
+
 # N2: Ctrl+click on vehicles, as Factorio's fast transfer: a car takes fuel into its fuel slot, ammo
 # into its ammo slots and anything else into its trunk; a locomotive takes fuel; a full trunk refuses;
 # an empty hand takes the trunk out.

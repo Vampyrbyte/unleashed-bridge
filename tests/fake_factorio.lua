@@ -700,6 +700,13 @@ entity_protos.character.collision_mask = { layers = { player = true, train = tru
 for _, n in pairs({ "wooden-chest", "assembling-machine-1", "burner-inserter" }) do
   entity_protos[n].collision_mask = { layers = { object = true, item = true, player = true, water_tile = true } }
 end
+-- The others collide with one another; a robot collides with nothing, as 2.1's.
+for _, p in pairs(entity_protos) do
+  if rawget(p, "collision_mask") == nil then
+    local robot = p.type == "construction-robot" or p.type == "logistic-robot"
+    p.collision_mask = { layers = robot and {} or { object = true } }
+  end
+end
 -- Like most real prototypes, the wall has no map colour of its own: the map uses its type's.
 entity_protos["stone-wall"].map_color = nil
 entity_protos["stone-wall"].repair_speed_modifier = 2 -- as 2.1's: a repair pack mends walls twice as fast
@@ -781,6 +788,8 @@ end
 item_protos["space-platform-starter-pack"].type = "space-platform-starter-pack"
 item_protos["pistol"].type = "gun"
 item_protos["pistol"].attack_parameters = { type = "projectile", range = 15, cooldown = 15 }
+item_protos["f3d-test-slow-gun"] = { name = "f3d-test-slow-gun", type = "gun",
+  attack_parameters = { type = "projectile", range = 36, cooldown = 60 } }
 item_protos["firearm-magazine"].type = "ammo"
 item_protos["firearm-magazine"].ammo_category = { name = "bullet" }
 item_protos["firearm-magazine"].magazine_size = 10
@@ -2332,7 +2341,7 @@ local function make_entity(surface, params)
   if proto.type == "rail-chain-signal" then
     data.chain_signal_state = 3 -- defines.chain_signal_state.none_open
   end
-  if proto.type == "tree" or proto.type == "simple-entity" then
+  if proto.type == "tree" or proto.type == "simple-entity" or proto.type == "cliff" then
     data.graphics_variation = params.graphics_variation or 1
   end
   if proto.type == "tree" then
@@ -2380,6 +2389,9 @@ local function make_entity(surface, params)
     data.ghost_name = params.inner_name
     data.ghost_prototype = entity_protos[params.inner_name]
     data.ghost_type = entity_protos[params.inner_name].type
+    -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
+    -- it by reviving the ghost, as a real assembler's recipe reads.
+    data.ghost_recipe = params.ghost_recipe or false
     if data.ghost_type == "underground-belt" then
       data.belt_to_ground_type = params.type or "input"
     end
@@ -2414,6 +2426,9 @@ local function make_entity(surface, params)
       end
       data.destroy()
       local real = surface.create_entity(spec)
+      if real and data.ghost_recipe and real.type == "assembling-machine" then
+        real.set_recipe(data.ghost_recipe)
+      end
       if p and p.raise_revive then
         raise("script_raised_revive", { entity = real })
       end
@@ -2482,6 +2497,7 @@ local function make_entity(surface, params)
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
     crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
+    cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
     ignore_unprioritised_targets = true,
@@ -4434,10 +4450,11 @@ local function make_surface(index, name, default_tile)
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
     F.last_build_mode = p.build_mode
     local made = {}
+    local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
     for _, b in ipairs(F.blueprint) do
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = p.position[1] + b.x, y = p.position[2] + b.y },
+        position = { x = px + b.x, y = py + b.y },
       })
     end
     return made
@@ -4697,9 +4714,22 @@ F.stack_blueprint = {
       local q = e.position
       if q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] and e.type ~= "character"
           and e.type ~= "resource" and e.type ~= "tile-ghost" and e.unit_number and e.force == p.force then
-        -- Ghosts are copied as the entity they stand for (2.1.23).
-        slot.bp[#slot.bp + 1] = { entity_number = #slot.bp + 1, name = e.type == "entity-ghost" and e.ghost_name or e.name, position = { x = q.x, y = q.y },
-          direction = e.direction }
+        -- Ghosts are copied as the entity they stand for (2.1.23). Its direction, quality, mirroring, an
+        -- assembler's recipe and an underground's type come too (what the game's blueprint keeps).
+        local ghost = e.type == "entity-ghost"
+        local b = { entity_number = #slot.bp + 1, name = ghost and e.ghost_name or e.name, position = { x = q.x, y = q.y },
+          direction = e.direction, quality = e.quality.name ~= "normal" and e.quality.name or nil,
+          mirror = e.mirroring or nil }
+        if e.type == "assembling-machine" then
+          local r = e.get_recipe()
+          b.recipe = r and r.name or nil
+        elseif ghost then
+          b.recipe = e.ghost_recipe or nil
+        end
+        if (ghost and e.ghost_type or e.type) == "underground-belt" then
+          b.utype = e.belt_to_ground_type
+        end
+        slot.bp[#slot.bp + 1] = b
       end
     end
     return {}
@@ -4726,11 +4756,12 @@ F.stack_blueprint = {
       x1, y1, x2, y2 = math.min(x1, bx), math.min(y1, by), math.max(x2, bx), math.max(y2, by)
     end
     local cx, cy = math.floor((x1 + x2) / 2), math.floor((y1 + y2) / 2)
+    local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
     for _, b in ipairs(slot.bp) do
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = p.position[1] + (b.position.x or b.position[1]) - cx, y = p.position[2] + (b.position.y or b.position[2]) - cy },
-        direction = b.direction,
+        position = { x = px + (b.position.x or b.position[1]) - cx, y = py + (b.position.y or b.position[2]) - cy },
+        direction = b.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
       })
       if #made == 1 then F.last_built = {} end
       F.last_built[#made] = b
@@ -4741,10 +4772,32 @@ F.stack_blueprint = {
 
 -- Exchange strings in the fake's own format: "0FAKE|item|label|entity,entity,...". Real strings
 -- are base64 zlib JSON; the mod never looks inside them, so any format the fake can read back does.
+-- One entity of a blueprint in the fake's string: its name, then /key=value for what isn't the default
+-- (d direction, q quality, r recipe, u underground type, m=1 mirrored). Positions aren't kept, as before.
+local function export_entity(b)
+  local out = { b.name }
+  if (b.direction or 0) ~= 0 then
+    out[#out + 1] = "d=" .. b.direction
+  end
+  if b.quality then
+    out[#out + 1] = "q=" .. b.quality
+  end
+  if b.recipe then
+    out[#out + 1] = "r=" .. b.recipe
+  end
+  if b.utype then
+    out[#out + 1] = "u=" .. b.utype
+  end
+  if b.mirror then
+    out[#out + 1] = "m=1"
+  end
+  return table.concat(out, "/")
+end
+
 function F.export(slot)
   local names = {}
   for _, b in ipairs(slot.bp or {}) do
-    names[#names + 1] = b.name
+    names[#names + 1] = export_entity(b)
   end
   return "0FAKE|" .. slot.name .. "|" .. (slot.label or "") .. "|" .. table.concat(names, ",")
 end
@@ -4757,8 +4810,23 @@ function F.import(data)
   local slot = { name = item, count = 1, label = label ~= "" and label or nil }
   if item == "blueprint" then
     slot.bp = {}
-    for name in string.gmatch(entities, "[^,]+") do
-      slot.bp[#slot.bp + 1] = { entity_number = #slot.bp + 1, name = name, position = { x = #slot.bp, y = 0 }, direction = 0 }
+    for token in string.gmatch(entities, "[^,]+") do
+      local name, rest = string.match(token, "^([^/]+)(.*)$")
+      local b = { entity_number = #slot.bp + 1, name = name, position = { x = #slot.bp, y = 0 }, direction = 0 }
+      for k, v in string.gmatch(rest, "/(%a)=([^/]+)") do
+        if k == "d" then
+          b.direction = tonumber(v)
+        elseif k == "q" then
+          b.quality = v
+        elseif k == "r" then
+          b.recipe = v
+        elseif k == "u" then
+          b.utype = v
+        elseif k == "m" then
+          b.mirror = true
+        end
+      end
+      slot.bp[#slot.bp + 1] = b
     end
   elseif item == "blueprint-book" then
     slot.pages = F.make_inventory(3)
@@ -5185,6 +5253,40 @@ function F.gui_element(props, mod)
   return e
 end
 
+-- As the game's player build does when it completes a pair of undergrounds or pipe-to-grounds: the plain belts (pipes)
+-- of the force between its ends are mined into the character.
+local function mine_run_between(character, e)
+  if e.type ~= "underground-belt" and e.type ~= "pipe-to-ground" then
+    return
+  end
+  local v = F.dir_vector(e.direction)
+  local item = e.type == "underground-belt" and "transport-belt" or "pipe"
+  for _, sign in ipairs({ 1, -1 }) do
+    for k = 1, 10 do
+      local x, y = e.position.x + sign * v[1] * k, e.position.y + sign * v[2] * k
+      for _, other in ipairs(character.surface.entities) do
+        local paired = other.valid and other.name == e.name and other.position.x == x and other.position.y == y
+          and ((e.type == "underground-belt" and other.belt_to_ground_type ~= e.belt_to_ground_type
+              and other.direction == e.direction)
+            or (e.type == "pipe-to-ground" and other.direction == (e.direction + 8) % 16))
+        if paired then
+          for j = 1, k - 1 do
+            local bx, by = e.position.x + sign * v[1] * j, e.position.y + sign * v[2] * j
+            for _, run in ipairs(character.surface.entities) do
+              if run.valid and run.name == item and run.force == character.force and run.position.x == bx
+                  and run.position.y == by then
+                run.destroy()
+                character.get_main_inventory().insert({ name = item, count = 1 })
+              end
+            end
+          end
+          return
+        end
+      end
+    end
+  end
+end
+
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
   local selected = nil
@@ -5218,8 +5320,11 @@ function F.make_player(character)
       if not place then
         return false
       end
-      return character.surface.can_place_entity({ name = place.name, position = p.position, direction = p.direction,
+      local fits = character.surface.can_place_entity({ name = place.name, position = p.position, direction = p.direction,
         force = character.force, build_check_type = defines.build_check_type.manual })
+      -- A fast replace (a faster belt over a belt) is allowed from the cursor too.
+      return fits or character.surface.can_fast_replace({ name = place.name, position = p.position,
+        direction = p.direction, force = character.force })
     end,
     build_from_cursor = function(p)
       if not this.can_build_from_cursor({ position = p.position, direction = p.direction }) then
@@ -5227,12 +5332,18 @@ function F.make_player(character)
       end
       local place = prototypes.item[cursor.name].place_result
       raise("on_pre_build", { player_index = 1, position = p.position, direction = p.direction or 0 })
-      local built = character.surface.create_entity({ name = place.name, position = p.position,
-        direction = p.direction or 0, force = character.force })
+      local spec = { name = place.name, position = p.position, direction = p.direction or 0, force = character.force }
+      if #character.surface.find_entities_filtered({ position = p.position }) > 0 then
+        spec.fast_replace = true
+        spec.character = character
+      end
+      local built = character.surface.create_entity(spec)
       if built then
-        cursor.count = cursor.count - 1
-        if cursor.count == 0 then
+        mine_run_between(character, built)
+        if cursor.count <= 1 then
           cursor.clear()
+        else
+          cursor.count = cursor.count - 1
         end
         F.player_events[#F.player_events + 1] = "on_built_entity"
         raise("on_built_entity", { entity = built, player_index = 1 })
