@@ -2332,7 +2332,7 @@ local function make_entity(surface, params)
   if proto.type == "rail-chain-signal" then
     data.chain_signal_state = 3 -- defines.chain_signal_state.none_open
   end
-  if proto.type == "tree" or proto.type == "simple-entity" then
+  if proto.type == "tree" or proto.type == "simple-entity" or proto.type == "cliff" then
     data.graphics_variation = params.graphics_variation or 1
   end
   if proto.type == "tree" then
@@ -2482,6 +2482,7 @@ local function make_entity(surface, params)
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
     crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
+    cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
     ignore_unprioritised_targets = true,

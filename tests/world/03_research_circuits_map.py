@@ -460,6 +460,86 @@ for e in list(F.surface.entities.values()):
     if e.type == "tile-ghost":
         e.destroy()
 
+# TL1: a tile change is sent as one `tiles` message per chunk, each with that chunk's tiles only, and it goes with
+# its chunk: after a snapshot of that chunk already on its way, so the snapshot can't put the old tile back.
+def lay_tiles(points, name):
+    F.surface.set_tiles(lua.table_from([lua.table_from({"name": name, "position": {"x": x, "y": y}}, recursive=True)
+                                        for x, y in points]), True, False, True, True)
+
+
+def chunk_tiles(m, grid):
+    """Writes a chunk message's run-length tiles into grid (row by row, 32 tiles a row, as read_tiles)."""
+    i = 0
+    for k in range(0, len(m["tiles"]), 2):
+        for _ in range(m["tiles"][k + 1]):
+            grid[(m["cx"] * 32 + i % 32, m["cy"] * 32 + i // 32)] = m["tiles"][k]
+            i += 1
+
+
+send({"t": "resync", "full": 0, "c": [[0, 0], [1, 0]]})
+tick(60)
+take()
+lay_tiles([(31, 3), (32, 3)], "concrete")
+tick(2)
+per = sorted(m["l"] for m in of_type(take(), "tiles"))
+check(per == [[31, 3, tid["concrete"]], [32, 3, tid["concrete"]]],
+      f"TL1: a tile change in two chunks is one tiles message for each, with that chunk's tile: {per}")
+
+lua.execute('settings.global["f3d-bytes-per-tick"].value = 1')
+send({"t": "resync", "full": 0, "c": [[0, 0], [1, 0]]})
+held = []
+for _ in range(60):
+    tick(1)
+    held += take()
+    if g.storage.f3d.outbox_chunks["1,0"]:
+        break
+check(g.storage.f3d.outbox_chunks["1,0"], "TL1: the snapshot of chunk 1,0 waits in the outbox (one byte a tick)")
+lay_tiles([(40, 4)], "concrete")
+tick(40)
+msgs = held + take()
+ci = [i for i, m in enumerate(msgs) if m["t"] == "chunk" and (m.get("cx"), m.get("cy")) == (1, 0)]
+ti = [i for i, m in enumerate(msgs) if m["t"] == "tiles" and m["l"][:2] == [40, 4]]
+check(ci and ti and ci[-1] < ti[0],
+      f"TL1: a tiles message for a chunk whose snapshot waits comes after that chunk message: chunk {ci}, tiles {ti}")
+lua.execute('settings.global["f3d-bytes-per-tick"].value = 131072')
+tick(30)
+take()
+
+# TL1: a tile changed while its chunk is being read (over several ticks) still ends with the new tile on the client,
+# when every chunk and tiles message is applied in the order received.
+snap_step = lua.eval("function() local s = storage.f3d.snap return s and s.step or -1 end")
+old_tile = F.surface.get_tile(41, 5).name
+send({"t": "budget", "u": 50})
+send({"t": "resync", "full": 0, "c": [[1, 0]]})
+got = []
+for _ in range(200):
+    tick(1)
+    got += take()
+    if snap_step() >= 1:
+        break
+check(snap_step() >= 1, f"TL1: the chunk 1,0 is being read over several ticks: step {snap_step()}")
+lay_tiles([(41, 5)], "concrete")
+tick(60)
+got += take()
+send({"t": "budget", "u": 300})
+world_mod = g.package.loaded["scripts.world"]
+for _ in range(2000):
+    if world_mod.queue_length() == 0:
+        break
+    tick(1)
+    got += take()
+tick(30)
+got += take()
+grid = {}
+for m in got:
+    if m["t"] == "chunk" and "tiles" in m:
+        chunk_tiles(m, grid)
+    elif m["t"] == "tiles":
+        for i in range(0, len(m["l"]), 3):
+            grid[(m["l"][i], m["l"][i + 1])] = m["l"][i + 2]
+check(old_tile != "concrete" and grid.get((41, 5)) == tid["concrete"],
+      f"TL1: a tile changed while its chunk is read ends as the new tile on the client: {old_tile} -> {grid.get((41, 5))}")
+
 puppet.insert(lua.table_from({"name": "grenade", "count": 2}))
 send({"t": "throw", "item": "grenade", "x": fixed(puppet.position.x + 5), "y": fixed(puppet.position.y)})
 send({"t": "throw", "item": "grenade", "x": fixed(puppet.position.x + 30), "y": fixed(puppet.position.y)})

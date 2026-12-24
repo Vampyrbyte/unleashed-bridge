@@ -532,19 +532,46 @@ function M.removed(entity)
   end
 end
 
+-- A cliff the client was sent is gone (world_chunk.lua, cliff_seen): blown up, mined or levelled. The
+-- cliffs beside it may have changed piece (`co`: an end of a line now), so they are sent again.
+local function cliff_gone(c)
+  local surface = game.get_surface(c.s)
+  if not surface then
+    return
+  end
+  local spot = { x = c.x / 256, y = c.y / 256 }
+  world.bump(surface.index, spot)
+  -- A chunk being read may have had this cliff in a strip already: it is read again, so the client doesn't keep it.
+  world.touched_at(surface.index, spot)
+  if world.is_subscribed(surface, spot) then
+    transport.send_reliable_priority({ t = "del", u = c.u, p = c.p, x = c.x, y = c.y },
+      math.floor(c.x / 8192), math.floor(c.y / 8192))
+  end
+  for _, e in pairs(surface.find_entities_filtered({ position = spot, radius = 6, type = "cliff" })) do
+    world.touched(e)
+    if watched(e) then
+      send_entity("upd", e)
+    end
+  end
+end
+
 -- A rolling stock ghost the client was sent is gone (world.lua, stock_ghost): built by robots,
 -- mined or cancelled, none of which the client otherwise hears of for a ghost of a mover.
 function M.on_object_destroyed(event)
   local s = storage.f3d
   local g = s and s.stock_ghosts and s.stock_ghosts[event.registration_number]
-  if not g then
-    return
+  if g then
+    s.stock_ghosts[event.registration_number] = nil
+    local surface = game.get_surface(g.s)
+    if surface and world.is_subscribed(surface, { x = g.x / 256, y = g.y / 256 }) then
+      transport.send_reliable_priority({ t = "del", u = g.u, p = g.p, x = g.x, y = g.y },
+        math.floor(g.x / 8192), math.floor(g.y / 8192))
+    end
   end
-  s.stock_ghosts[event.registration_number] = nil
-  local surface = game.get_surface(g.s)
-  if surface and world.is_subscribed(surface, { x = g.x / 256, y = g.y / 256 }) then
-    transport.send_reliable_priority({ t = "del", u = g.u, p = g.p, x = g.x, y = g.y },
-      math.floor(g.x / 8192), math.floor(g.y / 8192))
+  local c = s and s.cliffs and s.cliffs[event.registration_number]
+  if c then
+    s.cliffs[event.registration_number] = nil
+    cliff_gone(c)
   end
 end
 

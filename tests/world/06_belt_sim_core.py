@@ -789,6 +789,8 @@ for k, e in enumerate(walk_field):
 
 def walk_loaded(units, ticks):
     """Belts loaded after each tick from a reset, with walk_load at `units`."""
+    while g.game.tick % 12:  # (the loads' pace depends on the tick they start on: only multiples of 12 pass)
+        tick()
     F.commands["f3d-bs"](lua.table_from({"name": "f3d-bs", "parameter": "walk_load %d" % units}))
     send({"t": "focus", "x": fixed(2000.5), "y": fixed(2000.5), "r": 48})
     bs_mod.reset()
