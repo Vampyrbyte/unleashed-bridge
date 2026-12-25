@@ -335,11 +335,13 @@ end
 
 -- Factorio's Shift and Ctrl clicks on a slot (LuaPlayer::stack_transfers' four actions): `k`
 -- "stack" (Shift+click: this stack), "half" (Shift+right click: half of it), "all" (Ctrl+click:
--- every stack of the item, or of everything from an empty slot) or "allhalf" (Ctrl+right click:
--- half of each). They go to "the other inventory": from the character to the open screen's entity
--- (wherever the game puts it, like an inserter: fuel to fuel, ingredients to the input), from the
--- screen to the character, or with no screen open between the main inventory and the guns, ammo
--- and armour. With a player playing the character (hybrid mode) the game does it itself.
+-- every stack of the item, or of everything from an empty slot with a screen open) or "allhalf"
+-- (Ctrl+right click: half of each). They go to "the other inventory": from the character to the
+-- open screen's entity (wherever the game puts it, like an inserter: fuel to fuel, ingredients to
+-- the input), from the screen to the character, or with no screen open from the main inventory to
+-- the gun, ammo and armour slots, and what those don't take, and everything else, to the trash.
+-- Back from them, and from the trash, to the main inventory. With a player playing the character
+-- (hybrid mode) the game does it itself, unless its answer is an empty list (nothing moved).
 local XFER_ACTIONS = { stack = "stack_transfer", half = "stack_split", all = "inventory_transfer", allhalf = "inventory_split" }
 local TOOLBELT = { gun = "guns", ammo = "ammo", armor = "armor" }
 
@@ -358,6 +360,24 @@ local function toolbelt_target(c, role, stack)
   local ok, kind = pcall(function() return stack.prototype.type end)
   local to = ok and TOOLBELT[kind]
   return to and character_inventory(c, to) or nil
+end
+
+-- Puts up to `n` of stack `st` into inventory `inv` (or entity `inv`), as much as fits; returns what
+-- went in. The source loses those items.
+local function put(inv, st, n)
+  local before = st.count
+  local ok, inserted = pcall(function()
+    return inv.insert(n == before and st or { name = st.name, count = n, quality = quality_of(st) })
+  end)
+  if not ok then
+    return 0
+  end
+  -- Inserting a LuaItemStack itself (to keep its spoilage and the like) already takes the
+  -- items out of it in 2.1.23; a table doesn't.
+  if st.valid_for_read and st.count == before then
+    take_from(st, inserted)
+  end
+  return inserted
 end
 
 function M.xfer(cmd)
@@ -379,11 +399,12 @@ function M.xfer(cmd)
   end
   local p = puppet.player_of(c)
   if p then
-    local ok, moved = pcall(function()
+    local ok, answer = pcall(function()
       return p.stack_transfers({ source_inventory = from, index = fi, target = (mine and e) or p,
         transfer_type = defines.inventory_actions[XFER_ACTIONS[kind]] })
     end)
-    if ok then
+    -- An empty list: the game moved nothing (a belt has no place in its slots), so the bridge does it below.
+    if ok and not (type(answer) == "table" and next(answer) == nil) then
       changed()
       return
     end
@@ -394,7 +415,8 @@ function M.xfer(cmd)
     if first.valid_for_read then
       slots[1] = fi
     end
-  else
+  elseif first.valid_for_read or e then
+    -- Ctrl+click on an empty slot takes everything, but only into an open screen (nothing otherwise).
     for i = 1, #from do
       local st = from[i]
       if st.valid_for_read and (not first.valid_for_read or same_item(st, first)) then
@@ -406,25 +428,22 @@ function M.xfer(cmd)
   for _, i in ipairs(slots) do
     local st = from[i]
     local n = (kind == "half" or kind == "allhalf") and half_of(st.count) or st.count
-    local dst = (mine and e) or (not mine and c) or nil
-    local inserted = 0
-    local before = st.count
-    local ok = pcall(function()
-      if dst then
-        inserted = dst.insert(n == st.count and st or { name = st.name, count = n, quality = quality_of(st) })
-      else
-        local inv = toolbelt_target(c, role, st)
-        inserted = inv and inv.insert(n == st.count and st or { name = st.name, count = n, quality = quality_of(st) }) or 0
+    local got = 0
+    if mine and e then
+      got = put(e, st, n)
+    elseif not mine then
+      got = put(c, st, n)
+    else
+      local to = toolbelt_target(c, role, st)
+      got = to and put(to, st, n) or 0
+      -- What the gun, ammo or armour slots didn't take goes to the trash (from the main inventory).
+      local rest = math.min(n - got, st.valid_for_read and st.count or 0)
+      local trash = role == "main" and rest > 0 and character_inventory(c, "trash")
+      if trash then
+        got = got + put(trash, st, rest)
       end
-    end)
-    if ok and inserted > 0 then
-      -- Inserting a LuaItemStack itself (to keep its spoilage and the like) already takes the
-      -- items out of it in 2.1.23; a table doesn't.
-      if st.valid_for_read and st.count == before then
-        take_from(st, inserted)
-      end
-      moved = moved + inserted
     end
+    moved = moved + got
   end
   if moved == 0 and #slots > 0 then
     puppet.message(mine and e and "Can't put that in there" or (mine and "Nowhere to put that" or "Inventory full"))

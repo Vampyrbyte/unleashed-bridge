@@ -208,6 +208,8 @@ defines = strict("defines", {
   build_check_type = strict("defines.build_check_type", { script = 0, manual = 1, manual_ghost = 2 }),
   build_mode = strict("defines.build_mode", { normal = 0, forced = 1, superforced = 2 }),
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
+  inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
+    inventory_split = 4 }),
   logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1 }),
   flow_precision_index = strict("defines.flow_precision_index", {
     five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4, fifty_hours = 5,
@@ -5494,6 +5496,17 @@ function F.make_player(character)
         return character.mine_entity(target, true)
       end
       return character.mine_entity(target)
+    end,
+    -- LuaPlayer::stack_transfers (2.1): the game's own Shift and Ctrl clicks, answered with the moves it
+    -- made. Nothing moves by default (an empty list: a belt has no place in the guns, say); a test sets
+    -- F.stack_transfers to answer another way, and F.stack_transfer_calls keeps the arguments.
+    stack_transfers = function(args)
+      F.stack_transfer_calls = F.stack_transfer_calls or {}
+      F.stack_transfer_calls[#F.stack_transfer_calls + 1] = args
+      if F.stack_transfers then
+        return F.stack_transfers(args)
+      end
+      return {}
     end,
   }
   local player = setmetatable({}, {
