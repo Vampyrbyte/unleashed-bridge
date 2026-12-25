@@ -329,12 +329,18 @@ changed_work = function(entity, pending, look)
 end
 
 -- An entity turned (the client's R, a player's in the game, undo): its record, and an underground
--- belt's other end's too. LuaEntity.rotate turns a connected pair together, both swapping entrance
--- and exit and facing the other way (measured in 2.1.24), and nothing tells of the other end (J23:
--- the client drew only the one turned).
+-- belt's other end's too. LuaEntity.rotate and flip turn a connected pair together, both swapping
+-- entrance and exit (measured in 2.1.24), and nothing tells of the other end (J23: the client drew
+-- only the one turned). A ghost underground pair does the same, and so does a ghost joined to a
+-- real one (measured), so the other end is sent for ghosts too.
 local function rotated(entity, changed)
   changed(entity)
-  if not (entity and entity.valid and entity.type == "underground-belt") then
+  if not (entity and entity.valid) then
+    return
+  end
+  local underground = entity.type == "underground-belt"
+    or (entity.type == "entity-ghost" and entity.ghost_type == "underground-belt")
+  if not underground then
     return
   end
   local ok, other = pcall(function() return entity.underground_belt_neighbour end)

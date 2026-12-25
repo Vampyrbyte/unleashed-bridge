@@ -466,9 +466,15 @@ local entity_protos = {
     crafting_categories = { crafting = true, ["basic-crafting"] = true, ["advanced-crafting"] = true },
   }),
   -- 2.1: the first assembler with fluid boxes (a fluid recipe in the crafting-with-fluid category).
+  -- Its fluid boxes are off without a fluid recipe (fluid_boxes_off_when_no_fluid_recipe): it flips only with one.
   ["assembling-machine-2"] = entity_proto("assembling-machine-2", "assembling-machine", 3, 3, { rotatable = true,
     crafting_categories = { crafting = true, ["basic-crafting"] = true, ["advanced-crafting"] = true, ["crafting-with-fluid"] = true },
-    fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} } } }),
+    fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} } },
+    fluid_boxes_off_when_no_fluid_recipe = true }),
+  -- A chemical plant (a fluid machine that mirrors, with no such rule): it flips with or without a recipe.
+  ["chemical-plant"] = entity_proto("chemical-plant", "assembling-machine", 3, 3, { rotatable = true, use_mirroring = true,
+    crafting_categories = { chemistry = true },
+    fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} } } }),
   ["stone-furnace"] = entity_proto("stone-furnace", "furnace", 2, 2, { crafting_categories = { smelting = true } }),
   ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1),
   lab = entity_proto("lab", "lab", 3, 3, { lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
@@ -2802,7 +2808,8 @@ local function make_entity(surface, params)
   end
   if t == "transport-belt" then
     data.belt_shape = "straight"
-  elseif t == "underground-belt" then
+  elseif t == "underground-belt" or (t == "entity-ghost" and data.ghost_type == "underground-belt") then
+    -- A ghost underground has the same neighbour (2.1 reads it on ghosts too, measured).
     data.belt_to_ground_type = params.type or "input"
     -- Its other end (2.1's `underground_belt_neighbour`; 2.0 called it `neighbours`), set by the
     -- harness (F.pair_undergrounds), nil when unpaired.
@@ -3706,10 +3713,12 @@ local function make_entity(surface, params)
   -- LuaEntity.flip{horizontal, by_player} as 2.1 does it (measured). The direction is reflected (flip_direction),
   -- and the mirroring toggles where the prototype's use_mirroring says so.
   -- - A storage tank (two_direction_only) swaps 0 and 4.
-  -- - An underground pair turns together when the direction changes: entrance and exit swapped, the other end
-  --   reflected too, from either end (an unconnected one alone). Nothing changes when the direction doesn't.
-  -- - An assembling machine flips only with a recipe that has a fluid, and only if its prototype has fluid
-  --   boxes (not assembling-machine-1); a ghost assembler never does, as measured. Other machines: by rotatable.
+  -- - An underground pair (ghosts too, and a ghost joined to a real one) turns together when the direction
+  --   changes: entrance and exit swapped, the other end reflected too, from either end (a lone one swaps
+  --   alone). Nothing changes when the direction doesn't.
+  -- - An assembling machine whose prototype has fluid_boxes_off_when_no_fluid_recipe flips only with a recipe
+  --   that has a fluid (assembling machine 1 has no fluid boxes: never). A ghost assembler never does, as
+  --   measured. Other machines (a chemical plant, with or without a recipe): by rotatable.
   -- - Anything not rotatable can't be flipped. A ghost flips as the entity it stands for.
   -- Raises on_player_flipped_entity once, for this end, when it returns true.
   data.flip = function(p)
@@ -3722,14 +3731,14 @@ local function make_entity(surface, params)
       if proto.type == "entity-ghost" or not inner.fluidbox_prototypes then
         return false
       end
-      if not has_fluid(data.get_recipe and data.get_recipe()) then
+      if inner.fluid_boxes_off_when_no_fluid_recipe and not has_fluid(data.get_recipe and data.get_recipe()) then
         return false
       end
     end
     local d = data.direction
     if inner.type == "storage-tank" then
       data.direction = d == 0 and 4 or (d == 4 and 0 or d)
-    elseif inner.type == "underground-belt" and proto.type ~= "entity-ghost" then
+    elseif inner.type == "underground-belt" then
       if flip_direction(d, p.horizontal) ~= d then
         local function turn(x)
           x.direction = flip_direction(x.direction, p.horizontal)
@@ -3755,7 +3764,7 @@ local function make_entity(surface, params)
   end
   data.rotate = function(p)
     local before = data.direction
-    if t == "underground-belt" then
+    if t == "underground-belt" or data.ghost_type == "underground-belt" then
       -- As 2.1.24 turns one: half way round as its other end (entrance <-> exit), and a connected
       -- pair together, with no event for the other end.
       local function flip(d)

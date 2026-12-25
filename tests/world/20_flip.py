@@ -62,6 +62,12 @@ msgs = flip(asm, True)
 check(asm.direction == 0 and asm.mirroring is False and not upds(msgs, asm) and "This can't be flipped" in [m["text"] for m in of_type(msgs, "msg")],
       f"V on an assembler without a recipe: nothing changes, the message: {[m['text'] for m in of_type(msgs, 'msg')]}")
 
+# A chemical plant without a recipe flips and mirrors (no fluid-recipe rule on its prototype): V, one upd with mr.
+chem = spawn("chemical-plant", 44.5, 20.5, force="player", direction=0)
+msgs = flip(chem, True)
+check(chem.direction == 8 and chem.mirroring is True and len(upds(msgs, chem)) == 1 and extra(upds(msgs, chem)[0]).get("mr") == 1,
+      f"V on a chemical plant without a recipe: south, mirrored, one upd with mr: dir {chem.direction}, {upds(msgs, chem)}")
+
 # A storage tank: 0 and 4 swap, for V and H alike, and it never mirrors.
 tank = spawn("storage-tank", 56.5, 30.5, force="player", direction=0)
 msgs = flip(tank, False)
@@ -84,8 +90,9 @@ F.pair_undergrounds(ug_in, ug_out)
 msgs = flip(ug_in, True)
 check(ug_in.direction == 8 and ug_out.direction == 8 and ug_in.belt_to_ground_type == "output"
       and ug_out.belt_to_ground_type == "input" and len(upds(msgs, ug_in)) == 1 and len(upds(msgs, ug_out)) == 1
-      and upds(msgs, ug_in)[0][4] == 8 and upds(msgs, ug_out)[0][4] == 8,
-      f"a connected pair flipped through the bridge: both ends turn, one upd each: {upds(msgs, ug_in)} {upds(msgs, ug_out)}")
+      and upds(msgs, ug_in)[0][4] == 8 and upds(msgs, ug_out)[0][4] == 8
+      and extra(upds(msgs, ug_in)[0]).get("u") == "o" and extra(upds(msgs, ug_out)[0]).get("u") == "i",
+      f"a connected pair flipped through the bridge: both ends turn, one upd each, u swapped: {upds(msgs, ug_in)} {upds(msgs, ug_out)}")
 
 # The same pair flipped in the game's window (the exit's end, by the player): its other end is sent too.
 # (The player is passed from Lua: a Python proxy of it isn't a player in the call's table.)
@@ -101,3 +108,53 @@ other = spawn("transport-belt", 30.5, 30.5, force="enemy", direction=0)
 msgs = flip(other, True)
 check(other.direction == 0 and not upds(msgs, other) and "That belongs to another force" in [m["text"] for m in of_type(msgs, "msg")],
       f"a building of another force is refused: {[m['text'] for m in of_type(msgs, 'msg')]}")
+
+
+# Ghosts have unit 0 on the wire, so their records are found by position.
+def at(msgs, x, y):
+    return [m["e"] for m in of_type(msgs, "upd") if m["e"][2] == fixed(x) and m["e"][3] == fixed(y)]
+
+
+def ghost_ug(x, y, kind):
+    return spawn("entity-ghost", x, y, force="player", inner_name="underground-belt", direction=0, type=kind)
+
+
+# A ghost pair (both ends ghosts) flipped in the game's window (the player's flip of the exit ghost): it turns
+# together, both ends sent once each, with the new direction, the entrance and exit swapped, and their u.
+gp_in = ghost_ug(20.5, 46.5, "input")
+gp_out = ghost_ug(20.5, 42.5, "output")
+F.pair_undergrounds(gp_in, gp_out)
+lua.eval("function(e) return e.flip({horizontal = false, by_player = F.player}) end")(gp_out)
+tick(2)
+msgs = take()
+a, b = at(msgs, 20.5, 46.5), at(msgs, 20.5, 42.5)
+check(gp_in.direction == 8 and gp_out.direction == 8 and gp_in.belt_to_ground_type == "output"
+      and gp_out.belt_to_ground_type == "input" and len(a) == 1 and len(b) == 1 and a[0][4] == 8 and b[0][4] == 8
+      and extra(a[0]).get("u") == "o" and extra(b[0]).get("u") == "i",
+      f"a ghost pair flipped in the game's window: both ends sent once, turned, u swapped: {a} {b}")
+
+# A ghost pair rotated in the game's window (the entrance ghost): the same turn, both ends sent once each.
+gr_in = ghost_ug(24.5, 46.5, "input")
+gr_out = ghost_ug(24.5, 42.5, "output")
+F.pair_undergrounds(gr_in, gr_out)
+lua.eval("function(e) return e.rotate({by_player = F.player}) end")(gr_in)
+tick(2)
+msgs = take()
+a, b = at(msgs, 24.5, 46.5), at(msgs, 24.5, 42.5)
+check(gr_in.direction == 8 and gr_out.direction == 8 and gr_in.belt_to_ground_type == "output"
+      and gr_out.belt_to_ground_type == "input" and len(a) == 1 and len(b) == 1 and a[0][4] == 8 and b[0][4] == 8
+      and extra(a[0]).get("u") == "o" and extra(b[0]).get("u") == "i",
+      f"a ghost pair rotated: both ends sent once, turned, u swapped: {a} {b}")
+
+# A ghost joined to a real underground, the ghost end flipped in the game's window: the real end is sent too.
+gm_out = ghost_ug(12.5, 42.5, "output")
+rm_in = spawn("underground-belt", 12.5, 46.5, force="player", direction=0, type="input")
+F.pair_undergrounds(gm_out, rm_in)
+lua.eval("function(e) return e.flip({horizontal = false, by_player = F.player}) end")(gm_out)
+tick(2)
+msgs = take()
+a, b = at(msgs, 12.5, 46.5), at(msgs, 12.5, 42.5)
+check(rm_in.direction == 8 and gm_out.direction == 8 and rm_in.belt_to_ground_type == "output"
+      and gm_out.belt_to_ground_type == "input" and len(a) == 1 and len(b) == 1 and a[0][4] == 8 and b[0][4] == 8
+      and extra(a[0]).get("u") == "o" and extra(b[0]).get("u") == "i",
+      f"a ghost joined to a real underground, the ghost end flipped: both ends sent once, u swapped: {a} {b}")
