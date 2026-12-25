@@ -479,6 +479,14 @@ tracker.bind_corpse_owner(M.own_corpse)
 -- player also comes back in a save opened without this mod, and after a while with nobody at the button.
 local FALLEN_TICKS = 36000
 
+-- Whether the player is down as a spectator (or in the ghost controller a countdown makes): the
+-- controllers the countdown and the respawn apply to. In any other (an editor, another mod's
+-- controller) they are left alone, and the record waits for the player to be down again.
+local function is_down(p)
+  local ok, kind = pcall(function() return p.controller_type end)
+  return ok and (kind == defines.controllers.spectator or kind == defines.controllers.ghost)
+end
+
 -- The spectator's ticks_to_respawn, or nil when none runs (or it can't be read).
 local function countdown_of(p)
   local ok, left = pcall(function() return p.ticks_to_respawn end)
@@ -502,7 +510,7 @@ local function ask_respawn()
     return
   end
   local p = game.get_player(fallen.index)
-  if not (p and p.valid) or p.character then
+  if not (p and p.valid) or p.character or not is_down(p) then
     return
   end
   local left = countdown_of(p)
@@ -524,6 +532,9 @@ function M.fallen_tick()
   if not (p and p.valid) or p.character then
     storage.f3d_fallen = nil
     return
+  end
+  if not is_down(p) then
+    return -- an editor or another controller: the record waits for the player to be down again
   end
   if countdown_of(p) == nil then
     set_countdown(fallen, p, FALLEN_TICKS)
@@ -562,7 +573,7 @@ function M.respawn_left()
   local fallen = storage.f3d_fallen
   if fallen then
     local p = game.get_player(fallen.index)
-    if p and p.valid and not p.character then
+    if p and p.valid and not p.character and is_down(p) then
       return 0 -- the game respawns the spectator when asked: the client's button
     end
   end

@@ -5327,6 +5327,10 @@ function F.make_player(character)
     character.player = this
     raise("on_player_respawned", { player_index = 1 })
   end
+  -- A test's hand on the controller (an editor, say, or a spectator again).
+  F.force_controller = function(kind)
+    controller = kind
+  end
   F.respawn_check = function()
     if respawn_at and controller ~= defines.controllers.character and game.tick >= respawn_at then
       respawn_now()

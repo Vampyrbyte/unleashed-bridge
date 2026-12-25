@@ -18,6 +18,8 @@ end
 """)
 CHARACTER = g.defines.controllers.character
 GHOST = g.defines.controllers.ghost
+SPECTATOR = g.defines.controllers.spectator
+EDITOR = g.defines.controllers.editor
 FALLEN_TICKS = 36000
 
 
@@ -88,18 +90,18 @@ check(g.storage.f3d_fallen is None and g.storage.f3d.puppet.unit_number == new.u
       "respawn: the spectator's record is cleared, and the client plays the new character")
 check(not of_type(msgs, "dead"), "respawn: nothing dead once the character is back")
 
-# --- a refused write is logged once, and the next press asks again and works -------------------------
-die(new)
-tick(1)
-take()
+# --- a refused write is logged once per death, however often it fails; the next press works ---------
+# Refused from before the death: the safety net's write fails on every tick, and two presses fail too.
 F.refuse_respawn_writes = True
-send({"t": "respawn"})
-tick(2)
-check(F.player.character is None and g.storage.f3d_fallen is not None and len(logged_refusals()) == 1,
-      f"a refused write: nothing happens, logged once: {len(logged_refusals())}")
-tick(5)
+die(new)
+tick(3)
 take()
-check(len(logged_refusals()) == 1, "a refused write is logged once per death, not on every tick")
+send({"t": "respawn"})
+send({"t": "respawn"})
+tick(3)
+take()
+check(F.player.character is None and g.storage.f3d_fallen is not None and len(logged_refusals()) == 1,
+      f"refused writes (the net on every tick, two presses): nothing happens, logged once: {len(logged_refusals())}")
 F.refuse_respawn_writes = False
 send({"t": "respawn"})
 tick(2)
@@ -107,6 +109,29 @@ take()
 check(F.player.character is not None and F.player.character.valid and g.storage.f3d_fallen is None,
       "the next press asks again, and the respawn works")
 new = F.player.character
+
+# --- another controller (an editor, say) while down: nothing is written, the countdown comes back as a
+# spectator again ---------------------------------------------------------------------------------
+die(new)
+F.force_controller(EDITOR)
+writes_before = F.respawn_asks or 0
+tick(3)
+send({"t": "respawn"})
+tick(2)
+take()
+check(F.player.ticks_to_respawn is None and (F.respawn_asks or 0) == writes_before and F.player.character is None
+      and g.storage.f3d_fallen is not None,
+      "in an editor: no countdown is written, a press writes nothing, and the record waits")
+F.force_controller(SPECTATOR)
+tick(1)
+take()
+check(F.player.ticks_to_respawn == FALLEN_TICKS and F.player.controller_type == GHOST,
+      f"back as a spectator: the countdown comes ({F.player.ticks_to_respawn}), the controller is ghost")
+send({"t": "respawn"})
+tick(2)
+take()
+new = F.player.character
+check(new is not None and new.valid and g.storage.f3d_fallen is None, "and the respawn works from there")
 
 # --- a second death: the corpse is the player's ----------------------------------------------------
 new.teleport(lua.table_from({"x": 20, "y": 20}))
@@ -238,3 +263,32 @@ send({"t": "hello", "v": 1, "sid": "s6", "w": 1, "pn": "player"})
 tick(3)
 check(g.storage.f3d.client.sid == "s6" and g.storage.f3d_fallen is None and F.player.character is not None
       and F.player.character.valid, "replaced by a client with no rs: the player respawns")
+
+# --- the client says goodbye between the death and its first tick: one respawn, none asked by a button -
+fresh_world(multiplayer=False)
+bye_char = spawn("character", 0.5, 0.5, force="player")
+F.make_player(bye_char)
+lua.execute("""
+function F_characters(surface)
+  local n = 0
+  for _, e in ipairs(surface.entities) do
+    if e.valid and e.type == "character" then n = n + 1 end
+  end
+  return n
+end
+""")
+send({"t": "hello", "v": 1, "sid": "s7", "w": 1, "pn": "player", "rs": 1})
+tick(4)
+take()
+bye_char.teleport(lua.table_from({"x": 30, "y": 30}))
+die(bye_char)
+send({"t": "bye"})
+tick(2)  # the first tick asks, and the game respawns on the next
+take()
+check(g.storage.f3d.client is None and g.storage.f3d_fallen is None, "goodbye before the first tick: the record is gone")
+new = F.player.character
+check(new is not None and new.valid and new.unit_number != bye_char.unit_number and g.F_characters(F.surface) == 1,
+      f"goodbye before the first tick: one respawn, one character: {g.F_characters(F.surface)}")
+tick(FALLEN_TICKS)  # with no client nothing else runs: the countdown has run out by now
+check(F.player.character.unit_number == new.unit_number and g.F_characters(F.surface) == 1,
+      "and no second respawn comes when the countdown would have run out")
