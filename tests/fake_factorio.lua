@@ -5553,7 +5553,7 @@ function F.make_player(character)
           quickbar[key(page, slot)] = filter
         end
       elseif k == "get_active_quick_bar_page" then
-        return function(i) return active[i] end
+        return function(i) return active[i] or i end
       elseif k == "set_active_quick_bar_page" then
         return function(i, page) active[i] = page end
       end
@@ -5646,7 +5646,8 @@ function F.make_offline_player(index, name, x, y)
   d.set_quick_bar_slot = function(page, slot, filter)
     quickbar[(page - 1) * 10 + slot] = type(filter) == "table" and filter.name or filter
   end
-  d.get_active_quick_bar_page = function(i) return active[i] end
+  -- Every row answers (2.1 measured), shown or not; row i starts on page i.
+  d.get_active_quick_bar_page = function(i) return active[i] or i end
   d.set_active_quick_bar_page = function(i, page) active[i] = page end
   local player
   -- LuaPlayer::set_controller: only the character controller (L13: a player takes the bridge's character);

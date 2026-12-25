@@ -1876,6 +1876,11 @@ tick(2)
 qb = of_type(take(), "qb")
 check(len(qb) == 3 and qb[-1]["l"][0] == "transport-belt" and qb[-1]["l"][1] == "" and qb[-1]["held"] == "transport-belt"
       and qb[-1]["sel"] == 1 and qb[-1]["p"] == 2, f"quickbar: set, select (held item), page; unknown items refused: {qb[-1:]}")
+# Without a quickbar player the rows follow the first row's page (pg: 2, 3, 4, 5); a row above the first is refused.
+check(qb[-1]["pg"] == [2, 3, 4, 5], f"quickbar: without a player each row follows the first row's page: {qb[-1].get('pg')}")
+send({"t": "qb_page", "p": 7, "r": 3})
+tick(2)
+check(not of_type(take(), "qb"), "quickbar: a row above the first changes nothing without a quickbar player")
 
 # --- recipe details, craftable counts, the crafting queue -------------------------------------------
 g.storage.f3d.rdet_sig = None
