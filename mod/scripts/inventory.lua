@@ -15,6 +15,7 @@ local M = {}
 
 local SLOTS_INTERVAL = 30
 local QUICKBAR_SIZE = 100 -- 10 pages of 10
+local QUICKBAR_ROWS = 4 -- the rows of the quickbar a client can show, each with its own page
 
 -- Character inventories by role, with the defines.inventory name of each.
 local ROLES = {
@@ -225,6 +226,20 @@ local function player_slot(p, i)
   return ok2 and name or ""
 end
 
+-- The page each of the quickbar's rows shows (`pg`, rows 1 to 4). With a quickbar player the game answers
+-- for every row, shown or not; without one, or where it doesn't answer, a row follows the first row's page.
+local function quickbar_pages(p, page)
+  local pages = {}
+  for row = 1, QUICKBAR_ROWS do
+    local ok, active = false, nil
+    if p then
+      ok, active = pcall(p.get_active_quick_bar_page, row)
+    end
+    pages[row] = (ok and active) or ((page + row - 2) % 10 + 1)
+  end
+  return pages
+end
+
 local function quickbar_state()
   local qb = quickbar()
   local p = quickbar_player()
@@ -237,14 +252,19 @@ local function quickbar_state()
     local ok, active = pcall(p.get_active_quick_bar_page, 1)
     page = ok and active or page
   end
-  return list, page
+  return list, page, quickbar_pages(p, page)
+end
+
+-- What the quickbar looks like to the client: when it changes, `qb` is sent again.
+local function quickbar_sig(list, pages, sel)
+  return table.concat(list, ",") .. "|" .. table.concat(pages, ",") .. "|" .. sel
 end
 
 local function send_quickbar()
   local qb = quickbar()
-  local list, page = quickbar_state()
-  qb.sig = table.concat(list, ",") .. "|" .. page .. "|" .. qb.sel
-  transport.send_reliable_priority({ t = "qb", p = page, sel = qb.sel, held = list[qb.sel] or "", l = list })
+  local list, page, pages = quickbar_state()
+  qb.sig = quickbar_sig(list, pages, qb.sel)
+  transport.send_reliable_priority({ t = "qb", p = page, pg = pages, sel = qb.sel, held = list[qb.sel] or "", l = list })
 end
 
 -- The slots now, if they changed (ui_actions.lua's Ctrl+clicks: the client's hand and its sound
@@ -477,15 +497,19 @@ function M.qb_sel(cmd)
   end
 end
 
--- Shows quickbar page p (1-10).
+-- Shows quickbar page p (1-10) on row r (1 to 4, the first when absent). Only the first row's page is
+-- the bridge's own; the other rows change with a quickbar player only, as the game's rows do.
 function M.qb_page(cmd)
   local qb = quickbar()
   local p = math.floor(tonumber(cmd.p) or 0)
-  if p >= 1 and p <= QUICKBAR_SIZE / 10 then
-    qb.page = p
-    local player = quickbar_player()
+  local row = math.floor(tonumber(cmd.r) or 1)
+  local player = quickbar_player()
+  if p >= 1 and p <= QUICKBAR_SIZE / 10 and row >= 1 and row <= QUICKBAR_ROWS and (row == 1 or player) then
+    if row == 1 then
+      qb.page = p
+    end
     if player then
-      pcall(player.set_active_quick_bar_page, 1, p)
+      pcall(player.set_active_quick_bar_page, row, p)
     end
     send_quickbar()
   end
@@ -499,9 +523,9 @@ function M.tick()
     send_slots(c, storage.f3d)
     -- In hybrid mode the player can change the quickbar in the Factorio window too.
     if quickbar_player() then
-      local list, page = quickbar_state()
+      local list, _, pages = quickbar_state()
       local qb = quickbar()
-      if table.concat(list, ",") .. "|" .. page .. "|" .. qb.sel ~= qb.sig then
+      if quickbar_sig(list, pages, qb.sel) ~= qb.sig then
         send_quickbar()
       end
     end
