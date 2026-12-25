@@ -91,6 +91,12 @@ function M.surface()
   if s.puppet and s.puppet.valid then
     return s.puppet.surface
   end
+  -- Dead: the planet it died on, so the client stays there until the respawn.
+  local death = s.death
+  local died_on = death and game.get_surface(death.surface)
+  if died_on and died_on.valid then
+    return died_on
+  end
   return game.get_surface(settings.global["f3d-surface"].value) or game.get_surface(1)
 end
 

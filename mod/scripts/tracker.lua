@@ -730,6 +730,13 @@ function M.tick()
   end
 end
 
+-- puppet.lua hands over the owner of a dead spectator's corpse (puppet.lua loads after this module,
+-- and requires it, so it can't be required back). Called first in the post-death handler.
+local corpse_owner
+function M.bind_corpse_owner(fn)
+  corpse_owner = fn
+end
+
 function M.register()
   local function on_added(event)
     M.event_added(event.entity or event.destination)
@@ -761,6 +768,12 @@ function M.register()
   -- What a building leaves when destroyed: its remnants, sent like a new entity.
   -- A character's corpse too (corpses.lua).
   script.on_event(defines.events.on_post_entity_died, function(event)
+    if corpse_owner then
+      local ok_owner, err_owner = pcall(corpse_owner, event)
+      if not ok_owner then
+        log("[unleashed-bridge] corpse owner: " .. tostring(err_owner))
+      end
+    end
     local ok, err = pcall(corpses.on_post_entity_died, event)
     if not ok then
       log("[unleashed-bridge] corpses: " .. tostring(err))

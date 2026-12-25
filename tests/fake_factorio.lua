@@ -162,7 +162,7 @@ local event_names = {
   "on_space_platform_changed_state", "on_tower_planted_seed", "on_tower_pre_mined_plant",
   "on_player_joined_game", "on_player_left_game", "on_player_respawned", "on_runtime_mod_setting_changed",
   "on_object_destroyed", "on_cargo_pod_started_ascending", "on_cargo_pod_finished_ascending",
-  "on_cargo_pod_finished_descending",
+  "on_cargo_pod_finished_descending", "on_pre_player_died",
 }
 local events = {}
 for i, n in ipairs(event_names) do
@@ -2333,6 +2333,7 @@ local function make_entity(surface, params)
   if proto.type == "character-corpse" then
     -- No player's (the bridge's own character's), as 2.1.24 says for one: 65536.
     data.character_corpse_player_index = params.character_corpse_player_index or 65536
+    data.character_corpse_tick_of_death = params.character_corpse_tick_of_death or game.tick
   end
   if proto.type == "rail-signal" or proto.type == "rail-chain-signal" then
     data.signal_state = 1 -- defines.signal_state.closed
@@ -2487,6 +2488,7 @@ local function make_entity(surface, params)
   }
   local writable = {
     amount = true, walking_state = true, direction = true, health = true, riding_state = true,
+    character_corpse_player_index = true, -- puppet.lua: a spectator's corpse is its player's
     shooting_state = true, selected_gun_index = true, selected = true, backer_name = true, trains_limit = true,
     train_stop_priority = true, always_on = true, combinator_description = true,
     entity_label = true, artillery_auto_targeting = true, insert_plan = true,
@@ -5054,6 +5056,10 @@ function F.tick()
   for _, n in ipairs(queue) do
     raise("on_object_destroyed", { registration_number = n, useful_id = 0, type = 1 })
   end
+  -- A spectator's game respawn falls due (make_player's ticks_to_respawn), before the tick's handlers.
+  if F.respawn_check then
+    F.respawn_check()
+  end
   raise("on_tick", {})
 end
 
@@ -5309,7 +5315,33 @@ function F.make_player(character)
   local function main_inventory()
     return character.get_main_inventory()
   end
+  -- The controller: the character's, or a spectator's once set_controller made it one (a death with
+  -- no window, measured in 2.1: no character until the game respawns the player). ticks_to_respawn N
+  -- starts the game's own respawn N ticks on: a new character at the force's spawn, its player again.
+  local controller = defines.controllers.character
+  local respawn_at = nil
+  local function respawn_now()
+    controller = defines.controllers.character
+    respawn_at = nil
+    character = F.spawn("character", 0, 0, { force = "player" })
+    character.player = this
+    raise("on_player_respawned", { player_index = 1 })
+  end
+  F.respawn_check = function()
+    if respawn_at and controller == defines.controllers.spectator and game.tick >= respawn_at then
+      respawn_now()
+    end
+  end
   local methods = {
+    set_controller = function(p)
+      assert(type(p) == "table" and p.type == defines.controllers.spectator, "set_controller: the fake makes spectators only")
+      assert(controller == defines.controllers.character, "set_controller: already a spectator")
+      if F.refuse_spectator then
+        error("set_controller refused (the harness)")
+      end
+      controller = defines.controllers.spectator
+      character.player = nil
+    end,
     can_build_from_cursor = function(p)
       assert(p.mirror == nil, "can_build_from_cursor has no mirror")
       if not cursor.valid_for_read then
@@ -5387,7 +5419,13 @@ function F.make_player(character)
       elseif k == "opened_gui_type" then
         return opened and defines.gui_type.entity or defines.gui_type.none
       elseif k == "character" then
-        return character
+        return controller == defines.controllers.character and character or nil
+      elseif k == "controller_type" then
+        return controller
+      elseif k == "force" then
+        return forces.player
+      elseif k == "ticks_to_respawn" then
+        return respawn_at and math.max(0, respawn_at - game.tick) or nil
       elseif k == "gui" then
         return gui
       elseif k == "index" then
@@ -5444,6 +5482,17 @@ function F.make_player(character)
           F.player_events[#F.player_events + 1] = "on_gui_opened"
           raise("on_gui_opened", { entity = v, player_index = 1, gui_type = defines.gui_type.entity })
         end
+        return
+      end
+      if k == "ticks_to_respawn" then
+        -- nil does nothing (measured); N >= 1 starts the game's respawn, only from a spectator.
+        if v == nil then
+          return
+        end
+        assert(controller == defines.controllers.spectator, "ticks_to_respawn: set from a spectator in the fake")
+        assert(type(v) == "number" and v >= 1, "ticks_to_respawn: 1 or more")
+        respawn_at = game.tick + v
+        F.respawn_asks = (F.respawn_asks or 0) + 1
         return
       end
       assert(k == "selected", "LuaPlayer: can't write " .. tostring(k))
