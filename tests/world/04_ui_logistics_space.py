@@ -389,9 +389,21 @@ send({"t": "flip", **target_of(flip_ins), "v": 0})
 tick(2)
 flip_upds = [m["e"] for m in of_type(take(), "upd") if m["e"][0] == flip_ins.unit_number]
 check(flip_ins.mirroring is True and len(flip_upds) == 1, f"flip mirrors the inserter and sends one upd: {flip_upds}")
+# An assembling-machine-2 with a fluid recipe (concrete) turns (vertical: north to south) and never mirrors.
+asm2 = spawn("assembling-machine-2", 28.5, 6.5, force="player", direction=0)
+asm2.set_recipe("concrete")
+send({"t": "flip", **target_of(asm2), "v": 1})
+tick(2)
+asm2_upds = [m["e"] for m in of_type(take(), "upd") if m["e"][0] == asm2.unit_number]
+check(asm2.direction == 8 and asm2.mirroring is False and len(asm2_upds) == 1
+      and "mr" not in (asm2_upds[0][5] if len(asm2_upds[0]) > 5 else {}),
+      f"V on an assembler with a fluid recipe: it turns, never mirrors, one upd with no mr: dir {asm2.direction}, {asm2_upds}")
+# An assembling-machine-1 with its gear recipe can't be flipped: nothing changes, and the message says so.
 send({"t": "flip", **target_of(asm_b), "v": 0})
 tick(2)
-check(asm_b.mirroring is False and asm_b.direction == 0, "a flipped assembler with a recipe doesn't mirror")
+asm_msgs = [m["text"] for m in of_type(take(), "msg")]
+check(asm_b.direction == 0 and asm_b.mirroring is False and "This can't be flipped" in asm_msgs,
+      f"H on an assembler without a fluid recipe: nothing changes, the message: {asm_msgs}")
 
 # Building a ghost (Shift+click) and a flipped entity.
 send({"t": "build", "item": "assembling-machine-1", "x": fixed(14.5), "y": fixed(14.5), "d": 0, "ghost": 1})

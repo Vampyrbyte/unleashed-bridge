@@ -1,7 +1,10 @@
 # Bridge test slice 20_flip.py: H and V flip an entity as the game does (LuaEntity.flip, FP1): the direction
 # reflected (V: 8 - d, H: 16 - d), the entity mirrored where its prototype mirrors (use_mirroring), a storage
 # tank's 0 and 4 swapped, and a machine without a recipe not flipped at all (the message). One upd a flip.
-fresh_world()
+# Single-player with a player: a flip through the bridge then has the player in it, as in the game (the game's
+# window raises on_player_flipped_entity for it, too).
+fresh_world(multiplayer=False)
+F.make_player(spawn("character", 0.5, 0.5, force="player"))
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
 send({"t": "focus", "x": fixed(45.5), "y": fixed(30.5), "r": 32})
 send({"t": "sub", "c": [[0, 0], [0, 1], [1, 0], [1, 1]]})
@@ -66,3 +69,35 @@ check(tank.direction == 4 and tank.mirroring is False and len(upds(msgs, tank)) 
       f"H on a north storage tank: east, not mirrored, one upd: dir {tank.direction}")
 msgs = flip(tank, True)
 check(tank.direction == 0 and tank.mirroring is False, f"V on it again: north again: dir {tank.direction}")
+
+# A ghost flips as the entity it stands for: an inserter ghost facing north turns south and mirrors (V).
+ghost = spawn("entity-ghost", 60.5, 30.5, force="player", inner_name="inserter", direction=0)
+ghost_ok = ghost.flip(lua.table_from({"horizontal": False}))
+check(ghost_ok is True and ghost.direction == 8 and ghost.mirroring is True,
+      f"V on an inserter's ghost: it turns south and mirrors: {ghost_ok}, dir {ghost.direction}")
+
+# A connected underground pair, flipped through the bridge (V): the pair turns together, so both ends are sent
+# once each, with the new direction, and the entrance is an exit now (and the exit an entrance).
+ug_in = spawn("underground-belt", 36.5, 46.5, force="player", direction=0, type="input")
+ug_out = spawn("underground-belt", 36.5, 42.5, force="player", direction=0, type="output")
+F.pair_undergrounds(ug_in, ug_out)
+msgs = flip(ug_in, True)
+check(ug_in.direction == 8 and ug_out.direction == 8 and ug_in.belt_to_ground_type == "output"
+      and ug_out.belt_to_ground_type == "input" and len(upds(msgs, ug_in)) == 1 and len(upds(msgs, ug_out)) == 1
+      and upds(msgs, ug_in)[0][4] == 8 and upds(msgs, ug_out)[0][4] == 8,
+      f"a connected pair flipped through the bridge: both ends turn, one upd each: {upds(msgs, ug_in)} {upds(msgs, ug_out)}")
+
+# The same pair flipped in the game's window (the exit's end, by the player): its other end is sent too.
+# (The player is passed from Lua: a Python proxy of it isn't a player in the call's table.)
+lua.eval("function(e) return e.flip({horizontal = false, by_player = F.player}) end")(ug_out)
+tick(2)
+msgs = take()
+check(ug_in.direction == 0 and ug_out.direction == 0 and len(upds(msgs, ug_in)) == 1 and len(upds(msgs, ug_out)) == 1
+      and upds(msgs, ug_in)[0][4] == 0 and upds(msgs, ug_out)[0][4] == 0,
+      f"a pair flipped in the game's window: both ends sent once, with the new direction: {upds(msgs, ug_in)} {upds(msgs, ug_out)}")
+
+# A building of another force is refused: nothing changes, and the message says whose it is.
+other = spawn("transport-belt", 30.5, 30.5, force="enemy", direction=0)
+msgs = flip(other, True)
+check(other.direction == 0 and not upds(msgs, other) and "That belongs to another force" in [m["text"] for m in of_type(msgs, "msg")],
+      f"a building of another force is refused: {[m['text'] for m in of_type(msgs, 'msg')]}")

@@ -465,6 +465,10 @@ local entity_protos = {
   ["assembling-machine-1"] = entity_proto("assembling-machine-1", "assembling-machine", 3, 3, {
     crafting_categories = { crafting = true, ["basic-crafting"] = true, ["advanced-crafting"] = true },
   }),
+  -- 2.1: the first assembler with fluid boxes (a fluid recipe in the crafting-with-fluid category).
+  ["assembling-machine-2"] = entity_proto("assembling-machine-2", "assembling-machine", 3, 3, { rotatable = true,
+    crafting_categories = { crafting = true, ["basic-crafting"] = true, ["advanced-crafting"] = true, ["crafting-with-fluid"] = true },
+    fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} } } }),
   ["stone-furnace"] = entity_proto("stone-furnace", "furnace", 2, 2, { crafting_categories = { smelting = true } }),
   ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1),
   lab = entity_proto("lab", "lab", 3, 3, { lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
@@ -1164,6 +1168,9 @@ forces.player = setmetatable({
     ["oil-processing"] = make_recipe("oil-processing", true, "oil-processing", {
       ingredients = { { type = "fluid", name = "crude-oil", amount = 100 } },
       products = { { type = "fluid", name = "petroleum-gas", amount = 45 } } }),
+    ["concrete"] = make_recipe("concrete", true, "crafting-with-fluid", {
+      ingredients = { { type = "fluid", name = "water", amount = 100 }, { type = "item", name = "stone-brick", amount = 5 } },
+      products = { { type = "item", name = "concrete", amount = 10 } } }),
     ["laser-turret"] = make_recipe("laser-turret", false, "crafting"),
     ["iron-plate"] = make_recipe("iron-plate", true, "smelting"),
     -- Factorio's parameter recipes (blueprint parameters): crafting category, not hidden, never made.
@@ -2314,6 +2321,27 @@ local function heat_neighbour_list(owner)
     end
   end
   return out
+end
+
+-- The direction an entity flips to (2.1, measured): reflected across the vertical axis (vertical flip: 8 - d)
+-- or the horizontal one (16 - d). Directions 4 and 12 stay for a vertical flip, 0 and 8 for a horizontal one.
+local function flip_direction(d, horizontal)
+  return horizontal and (16 - d) % 16 or (8 - d) % 16
+end
+
+-- Whether a recipe has a fluid among its ingredients or products (the assembler that can flip with it).
+local function has_fluid(r)
+  if not r then
+    return false
+  end
+  for _, list in ipairs({ r.ingredients or {}, r.products or {} }) do
+    for _, x in ipairs(list) do
+      if x.type == "fluid" then
+        return true
+      end
+    end
+  end
+  return false
 end
 
 local function make_entity(surface, params)
@@ -3675,25 +3703,48 @@ local function make_entity(surface, params)
     data.position = { x = position.x or position[1], y = position.y or position[2] }
     return true
   end
-  -- LuaEntity.flip{horizontal, by_player} as 2.1 does it (measured): the direction is reflected (vertical:
-  -- 8 - d, horizontal: 16 - d), and the mirroring toggles where the prototype's use_mirroring says so. A
-  -- storage tank (two_direction_only) swaps 0 and 4. An assembling machine without a recipe, and anything
-  -- not rotatable, can't be flipped: false, nothing changes. Raises on_player_flipped_entity when it did.
+  -- LuaEntity.flip{horizontal, by_player} as 2.1 does it (measured). The direction is reflected (flip_direction),
+  -- and the mirroring toggles where the prototype's use_mirroring says so.
+  -- - A storage tank (two_direction_only) swaps 0 and 4.
+  -- - An underground pair turns together when the direction changes: entrance and exit swapped, the other end
+  --   reflected too, from either end (an unconnected one alone). Nothing changes when the direction doesn't.
+  -- - An assembling machine flips only with a recipe that has a fluid, and only if its prototype has fluid
+  --   boxes (not assembling-machine-1); a ghost assembler never does, as measured. Other machines: by rotatable.
+  -- - Anything not rotatable can't be flipped. A ghost flips as the entity it stands for.
+  -- Raises on_player_flipped_entity once, for this end, when it returns true.
   data.flip = function(p)
     assert(type(p) == "table" and type(p.horizontal) == "boolean", "flip{horizontal = boolean, by_player}")
-    if not proto.rotatable then
+    local inner = proto.type == "entity-ghost" and data.ghost_prototype or proto
+    if not inner.rotatable then
       return false
     end
-    if proto.type == "assembling-machine" and not (data.get_recipe and data.get_recipe()) then
-      return false
+    if inner.type == "assembling-machine" then
+      if proto.type == "entity-ghost" or not inner.fluidbox_prototypes then
+        return false
+      end
+      if not has_fluid(data.get_recipe and data.get_recipe()) then
+        return false
+      end
     end
     local d = data.direction
-    if proto.type == "storage-tank" then
+    if inner.type == "storage-tank" then
       data.direction = d == 0 and 4 or (d == 4 and 0 or d)
+    elseif inner.type == "underground-belt" and proto.type ~= "entity-ghost" then
+      if flip_direction(d, p.horizontal) ~= d then
+        local function turn(x)
+          x.direction = flip_direction(x.direction, p.horizontal)
+          x.belt_to_ground_type = x.belt_to_ground_type == "input" and "output" or "input"
+        end
+        turn(data)
+        local other = data.underground_belt_neighbour
+        if other and other.valid then
+          turn(F.datas[other])
+        end
+      end
     else
-      data.direction = p.horizontal and (16 - d) % 16 or (8 - d) % 16
+      data.direction = flip_direction(d, p.horizontal)
     end
-    if proto.use_mirroring then
+    if inner.use_mirroring then
       data.mirroring = not data.mirroring
     end
     if p.by_player ~= nil then

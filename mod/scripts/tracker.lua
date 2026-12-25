@@ -822,10 +822,11 @@ function M.register()
   script.on_event(defines.events.on_player_rotated_entity, function(event)
     M.event_rotated(event.entity)
   end)
-  -- Marks for deconstruction and upgrade show in the record (extra.d, extra.up).
+  -- A flip in the game's window (as rotating is): an underground's other end turns with it, so it is sent too.
   script.on_event({ defines.events.on_player_flipped_entity }, function(event)
-    M.event_changed(event.entity)
+    M.event_rotated(event.entity)
   end)
+  -- Marks for deconstruction and upgrade show in the record (extra.d, extra.up).
   script.on_event({
     defines.events.on_marked_for_deconstruction,
     defines.events.on_cancelled_deconstruction,
