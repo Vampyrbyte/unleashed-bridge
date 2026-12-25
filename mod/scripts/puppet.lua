@@ -481,9 +481,10 @@ local FALLEN_TICKS = 36000
 
 -- Whether the player is down as a spectator (or in the ghost controller a countdown makes): the
 -- controllers the countdown and the respawn apply to. In any other (an editor, another mod's
--- controller) they are left alone, and the record waits for the player to be down again.
+-- controller) they are left alone, and the record waits for the player to be down again. The physical
+-- controller: with the remote view open it is still the one underneath.
 local function is_down(p)
-  local ok, kind = pcall(function() return p.controller_type end)
+  local ok, kind = pcall(function() return p.physical_controller_type end)
   return ok and (kind == defines.controllers.spectator or kind == defines.controllers.ghost)
 end
 

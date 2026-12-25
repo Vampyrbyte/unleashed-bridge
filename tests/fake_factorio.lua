@@ -5331,6 +5331,11 @@ function F.make_player(character)
   F.force_controller = function(kind)
     controller = kind
   end
+  -- The remote view laid over the controller: controller_type is remote, the physical one stays.
+  local remote_view = false
+  F.remote_view = function(on)
+    remote_view = on
+  end
   F.respawn_check = function()
     if respawn_at and controller ~= defines.controllers.character and game.tick >= respawn_at then
       respawn_now()
@@ -5425,6 +5430,8 @@ function F.make_player(character)
       elseif k == "character" then
         return controller == defines.controllers.character and character or nil
       elseif k == "controller_type" then
+        return remote_view and defines.controllers.remote or controller
+      elseif k == "physical_controller_type" then
         return controller
       elseif k == "force" then
         return forces.player

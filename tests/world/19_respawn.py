@@ -20,6 +20,7 @@ CHARACTER = g.defines.controllers.character
 GHOST = g.defines.controllers.ghost
 SPECTATOR = g.defines.controllers.spectator
 EDITOR = g.defines.controllers.editor
+DEAD_EVERY = 30  # `dead` is repeated this often
 FALLEN_TICKS = 36000
 
 
@@ -132,6 +133,21 @@ tick(2)
 take()
 new = F.player.character
 check(new is not None and new.valid and g.storage.f3d_fallen is None, "and the respawn works from there")
+
+# --- the remote view open while down: still down underneath, so the button works --------------------
+die(new)
+tick(1)
+take()
+F.remote_view(True)
+tick(DEAD_EVERY)
+waits = [m for m in take() if m["t"] == "dead"]
+check(waits and all(m["left"] == 0 for m in waits), f"in the remote view: `left` stays 0 ({waits})")
+send({"t": "respawn"})
+tick(2)
+F.remote_view(False)
+take()
+new = F.player.character
+check(new is not None and new.valid and g.storage.f3d_fallen is None, "in the remote view: the button respawns")
 
 # --- a second death: the corpse is the player's ----------------------------------------------------
 new.teleport(lua.table_from({"x": 20, "y": 20}))
