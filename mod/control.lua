@@ -161,6 +161,7 @@ script.on_event(defines.events.on_tick, function()
   end
   profile.run("poll", barrier.call, "poll", transport.poll)
   profile.run("bridge", session.each_client, barrier.call, "serve", serve)
+  barrier.call("fallen", puppet.fallen_tick)  -- a spectator's respawn (puppet.lua), once the clients are served
   barrier.call("link", link.raise)  -- clients that timed out
   profile.run("transport", barrier.call, "transport", transport.end_tick)
   barrier.call("launch", session.launch_tick)

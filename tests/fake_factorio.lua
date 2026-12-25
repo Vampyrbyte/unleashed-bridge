@@ -162,7 +162,7 @@ local event_names = {
   "on_space_platform_changed_state", "on_tower_planted_seed", "on_tower_pre_mined_plant",
   "on_player_joined_game", "on_player_left_game", "on_player_respawned", "on_runtime_mod_setting_changed",
   "on_object_destroyed", "on_cargo_pod_started_ascending", "on_cargo_pod_finished_ascending",
-  "on_cargo_pod_finished_descending",
+  "on_cargo_pod_finished_descending", "on_pre_player_died",
 }
 local events = {}
 for i, n in ipairs(event_names) do
@@ -465,13 +465,23 @@ local entity_protos = {
   ["assembling-machine-1"] = entity_proto("assembling-machine-1", "assembling-machine", 3, 3, {
     crafting_categories = { crafting = true, ["basic-crafting"] = true, ["advanced-crafting"] = true },
   }),
+  -- 2.1: the first assembler with fluid boxes (a fluid recipe in the crafting-with-fluid category).
+  -- Its fluid boxes are off without a fluid recipe (fluid_boxes_off_when_no_fluid_recipe): it flips only with one.
+  ["assembling-machine-2"] = entity_proto("assembling-machine-2", "assembling-machine", 3, 3, { rotatable = true,
+    crafting_categories = { crafting = true, ["basic-crafting"] = true, ["advanced-crafting"] = true, ["crafting-with-fluid"] = true },
+    fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} } },
+    fluid_boxes_off_when_no_fluid_recipe = true }),
+  -- A chemical plant (a fluid machine that mirrors, with no such rule): it flips with or without a recipe.
+  ["chemical-plant"] = entity_proto("chemical-plant", "assembling-machine", 3, 3, { rotatable = true, use_mirroring = true,
+    crafting_categories = { chemistry = true },
+    fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} } } }),
   ["stone-furnace"] = entity_proto("stone-furnace", "furnace", 2, 2, { crafting_categories = { smelting = true } }),
   ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1),
   lab = entity_proto("lab", "lab", 3, 3, { lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
   -- (A drill: belt_sim.lua's actors; its drop spot and mining progress set by the harness.)
   ["burner-mining-drill"] = entity_proto("burner-mining-drill", "mining-drill", 2, 2, { rotatable = true, mining_speed = 0.25,
     resource_categories = { ["basic-solid"] = true }, require_resources_to_place = true }),
-  inserter = entity_proto("inserter", "inserter", 1, 1, { rotatable = true,
+  inserter = entity_proto("inserter", "inserter", 1, 1, { rotatable = true, use_mirroring = true,
     inserter_pickup_position = { x = 0, y = -1 }, inserter_drop_position = { x = 0, y = 1.2 },
     get_inserter_rotation_speed = function() return 0.014 end, get_inserter_extension_speed = function() return 0.035 end }),
   ["fast-inserter"] = entity_proto("fast-inserter", "inserter", 1, 1, { rotatable = true, bulk = false, filter_count = 5,
@@ -545,7 +555,7 @@ local entity_protos = {
     resource_category = "basic-solid", resource_patch_search_radius = 3, normal_resource_amount = 1, minimum_resource_amount = 0,
   }),
   -- 2.1's electric drill: its mining area 2.49 tiles about its centre (the wet drill over uranium ore).
-  ["electric-mining-drill"] = entity_proto("electric-mining-drill", "mining-drill", 3, 3, { rotatable = true, mining_speed = 0.5,
+  ["electric-mining-drill"] = entity_proto("electric-mining-drill", "mining-drill", 3, 3, { rotatable = true, use_mirroring = true, mining_speed = 0.5,
     mining_drill_radius = 2.49, resource_categories = { ["basic-solid"] = true }, require_resources_to_place = true,
     -- Its fluid input (2.1.24 reads its production_type "none"; no pipe connections here, so no `fb` is sent).
     fluidbox_prototypes = { { production_type = "none", pipe_connections = {} } } }),
@@ -556,7 +566,7 @@ local entity_protos = {
     resource_category = "basic-fluid", resource_patch_search_radius = 12, normal_resource_amount = 300000, minimum_resource_amount = 60000,
   }),
   -- 2.1.24's pumpjack: an output only, at the north-east tile northwards facing north (L8).
-  pumpjack = entity_proto("pumpjack", "mining-drill", 3, 3, { rotatable = true, mining_speed = 1,
+  pumpjack = entity_proto("pumpjack", "mining-drill", 3, 3, { rotatable = true, use_mirroring = true, mining_speed = 1,
     mining_drill_radius = 0.49, vector_to_place_result = { x = 0, y = 0 }, resource_categories = { ["basic-fluid"] = true },
     require_resources_to_place = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
@@ -700,6 +710,13 @@ entity_protos.character.collision_mask = { layers = { player = true, train = tru
 for _, n in pairs({ "wooden-chest", "assembling-machine-1", "burner-inserter" }) do
   entity_protos[n].collision_mask = { layers = { object = true, item = true, player = true, water_tile = true } }
 end
+-- The others collide with one another; a robot collides with nothing, as 2.1's.
+for _, p in pairs(entity_protos) do
+  if rawget(p, "collision_mask") == nil then
+    local robot = p.type == "construction-robot" or p.type == "logistic-robot"
+    p.collision_mask = { layers = robot and {} or { object = true } }
+  end
+end
 -- Like most real prototypes, the wall has no map colour of its own: the map uses its type's.
 entity_protos["stone-wall"].map_color = nil
 entity_protos["stone-wall"].repair_speed_modifier = 2 -- as 2.1's: a repair pack mends walls twice as fast
@@ -781,6 +798,8 @@ end
 item_protos["space-platform-starter-pack"].type = "space-platform-starter-pack"
 item_protos["pistol"].type = "gun"
 item_protos["pistol"].attack_parameters = { type = "projectile", range = 15, cooldown = 15 }
+item_protos["f3d-test-slow-gun"] = { name = "f3d-test-slow-gun", type = "gun",
+  attack_parameters = { type = "projectile", range = 36, cooldown = 60 } }
 item_protos["firearm-magazine"].type = "ammo"
 item_protos["firearm-magazine"].ammo_category = { name = "bullet" }
 item_protos["firearm-magazine"].magazine_size = 10
@@ -1155,6 +1174,9 @@ forces.player = setmetatable({
     ["oil-processing"] = make_recipe("oil-processing", true, "oil-processing", {
       ingredients = { { type = "fluid", name = "crude-oil", amount = 100 } },
       products = { { type = "fluid", name = "petroleum-gas", amount = 45 } } }),
+    ["concrete"] = make_recipe("concrete", true, "crafting-with-fluid", {
+      ingredients = { { type = "fluid", name = "water", amount = 100 }, { type = "item", name = "stone-brick", amount = 5 } },
+      products = { { type = "item", name = "concrete", amount = 10 } } }),
     ["laser-turret"] = make_recipe("laser-turret", false, "crafting"),
     ["iron-plate"] = make_recipe("iron-plate", true, "smelting"),
     -- Factorio's parameter recipes (blueprint parameters): crafting category, not hidden, never made.
@@ -2307,6 +2329,27 @@ local function heat_neighbour_list(owner)
   return out
 end
 
+-- The direction an entity flips to (2.1, measured): reflected across the vertical axis (vertical flip: 8 - d)
+-- or the horizontal one (16 - d). Directions 4 and 12 stay for a vertical flip, 0 and 8 for a horizontal one.
+local function flip_direction(d, horizontal)
+  return horizontal and (16 - d) % 16 or (8 - d) % 16
+end
+
+-- Whether a recipe has a fluid among its ingredients or products (the assembler that can flip with it).
+local function has_fluid(r)
+  if not r then
+    return false
+  end
+  for _, list in ipairs({ r.ingredients or {}, r.products or {} }) do
+    for _, x in ipairs(list) do
+      if x.type == "fluid" then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function make_entity(surface, params)
   local proto = entity_protos[params.name]
   assert(proto, "unknown entity " .. tostring(params.name))
@@ -2324,6 +2367,7 @@ local function make_entity(surface, params)
   if proto.type == "character-corpse" then
     -- No player's (the bridge's own character's), as 2.1.24 says for one: 65536.
     data.character_corpse_player_index = params.character_corpse_player_index or 65536
+    data.character_corpse_tick_of_death = params.character_corpse_tick_of_death or game.tick
   end
   if proto.type == "rail-signal" or proto.type == "rail-chain-signal" then
     data.signal_state = 1 -- defines.signal_state.closed
@@ -2332,7 +2376,7 @@ local function make_entity(surface, params)
   if proto.type == "rail-chain-signal" then
     data.chain_signal_state = 3 -- defines.chain_signal_state.none_open
   end
-  if proto.type == "tree" or proto.type == "simple-entity" then
+  if proto.type == "tree" or proto.type == "simple-entity" or proto.type == "cliff" then
     data.graphics_variation = params.graphics_variation or 1
   end
   if proto.type == "tree" then
@@ -2380,9 +2424,9 @@ local function make_entity(surface, params)
     data.ghost_name = params.inner_name
     data.ghost_prototype = entity_protos[params.inner_name]
     data.ghost_type = entity_protos[params.inner_name].type
-    if data.ghost_type == "underground-belt" then
-      data.belt_to_ground_type = params.type or "input"
-    end
+    -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
+    -- it by reviving the ghost, as a real assembler's recipe reads.
+    data.ghost_recipe = params.ghost_recipe or false
     -- A rolling stock ghost faces its way by orientation; its direction reads north (issue #13: the
     -- client drew every train ghost facing one way). Reviving it builds the carriage turned so.
     local stock = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
@@ -2414,6 +2458,9 @@ local function make_entity(surface, params)
       end
       data.destroy()
       local real = surface.create_entity(spec)
+      if real and data.ghost_recipe and real.type == "assembling-machine" then
+        real.set_recipe(data.ghost_recipe)
+      end
       if p and p.raise_revive then
         raise("script_raised_revive", { entity = real })
       end
@@ -2472,6 +2519,7 @@ local function make_entity(surface, params)
   }
   local writable = {
     amount = true, walking_state = true, direction = true, health = true, riding_state = true,
+    character_corpse_player_index = true, -- puppet.lua: a spectator's corpse is its player's
     shooting_state = true, selected_gun_index = true, selected = true, backer_name = true, trains_limit = true,
     train_stop_priority = true, always_on = true, combinator_description = true,
     entity_label = true, artillery_auto_targeting = true, insert_plan = true,
@@ -2482,6 +2530,7 @@ local function make_entity(surface, params)
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
     crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
+    cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
     ignore_unprioritised_targets = true,
@@ -2756,7 +2805,8 @@ local function make_entity(surface, params)
   end
   if t == "transport-belt" then
     data.belt_shape = "straight"
-  elseif t == "underground-belt" then
+  elseif t == "underground-belt" or (t == "entity-ghost" and data.ghost_type == "underground-belt") then
+    -- A ghost underground has the same neighbour (2.1 reads it on ghosts too, measured).
     data.belt_to_ground_type = params.type or "input"
     -- Its other end (2.1's `underground_belt_neighbour`; 2.0 called it `neighbours`), set by the
     -- harness (F.pair_undergrounds), nil when unpaired.
@@ -3657,9 +3707,62 @@ local function make_entity(surface, params)
     data.position = { x = position.x or position[1], y = position.y or position[2] }
     return true
   end
+  -- LuaEntity.flip{horizontal, by_player} as 2.1 does it (measured). The direction is reflected (flip_direction),
+  -- and the mirroring toggles where the prototype's use_mirroring says so.
+  -- - A storage tank (two_direction_only) swaps 0 and 4.
+  -- - An underground pair (ghosts too, and a ghost joined to a real one) turns together when the direction
+  --   changes: entrance and exit swapped, the other end reflected too, from either end (a lone one swaps
+  --   alone). Nothing changes when the direction doesn't.
+  -- - An assembling machine whose prototype has fluid_boxes_off_when_no_fluid_recipe flips only with a recipe
+  --   that has a fluid (assembling machine 1 has no fluid boxes: never), and its ghost never does (measured
+  --   without a recipe). Other machines (a chemical plant, with or without a recipe): by rotatable.
+  -- - Anything not rotatable can't be flipped. A ghost flips as the entity it stands for.
+  -- Raises on_player_flipped_entity once, for this end, when it returns true.
+  data.flip = function(p)
+    assert(type(p) == "table" and type(p.horizontal) == "boolean", "flip{horizontal = boolean, by_player}")
+    local inner = proto.type == "entity-ghost" and data.ghost_prototype or proto
+    if not inner.rotatable then
+      return false
+    end
+    if inner.type == "assembling-machine" then
+      if not inner.fluidbox_prototypes then
+        return false
+      end
+      if inner.fluid_boxes_off_when_no_fluid_recipe
+        and (proto.type == "entity-ghost" or not has_fluid(data.get_recipe and data.get_recipe())) then
+        return false
+      end
+    end
+    local d = data.direction
+    if inner.type == "storage-tank" then
+      data.direction = d == 0 and 4 or (d == 4 and 0 or d)
+    elseif inner.type == "underground-belt" then
+      if flip_direction(d, p.horizontal) ~= d then
+        local function turn(x)
+          x.direction = flip_direction(x.direction, p.horizontal)
+          x.belt_to_ground_type = x.belt_to_ground_type == "input" and "output" or "input"
+        end
+        turn(data)
+        local other = data.underground_belt_neighbour
+        if other and other.valid then
+          turn(F.datas[other])
+        end
+      end
+    else
+      data.direction = flip_direction(d, p.horizontal)
+    end
+    if inner.use_mirroring then
+      data.mirroring = not data.mirroring
+    end
+    if p.by_player ~= nil then
+      F.player_events[#F.player_events + 1] = "on_player_flipped_entity"
+      raise("on_player_flipped_entity", { entity = e, horizontal = p.horizontal, player_index = p.by_player.index })
+    end
+    return true
+  end
   data.rotate = function(p)
     local before = data.direction
-    if t == "underground-belt" then
+    if t == "underground-belt" or data.ghost_type == "underground-belt" then
       -- As 2.1.24 turns one: half way round as its other end (entrance <-> exit), and a connected
       -- pair together, with no event for the other end.
       local function flip(d)
@@ -4434,10 +4537,11 @@ local function make_surface(index, name, default_tile)
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
     F.last_build_mode = p.build_mode
     local made = {}
+    local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
     for _, b in ipairs(F.blueprint) do
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = p.position[1] + b.x, y = p.position[2] + b.y },
+        position = { x = px + b.x, y = py + b.y },
       })
     end
     return made
@@ -4697,9 +4801,22 @@ F.stack_blueprint = {
       local q = e.position
       if q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] and e.type ~= "character"
           and e.type ~= "resource" and e.type ~= "tile-ghost" and e.unit_number and e.force == p.force then
-        -- Ghosts are copied as the entity they stand for (2.1.23).
-        slot.bp[#slot.bp + 1] = { entity_number = #slot.bp + 1, name = e.type == "entity-ghost" and e.ghost_name or e.name, position = { x = q.x, y = q.y },
-          direction = e.direction }
+        -- Ghosts are copied as the entity they stand for (2.1.23). Its direction, quality, mirroring, an
+        -- assembler's recipe and an underground's type come too (what the game's blueprint keeps).
+        local ghost = e.type == "entity-ghost"
+        local b = { entity_number = #slot.bp + 1, name = ghost and e.ghost_name or e.name, position = { x = q.x, y = q.y },
+          direction = e.direction, quality = e.quality.name ~= "normal" and e.quality.name or nil,
+          mirror = e.mirroring or nil }
+        if e.type == "assembling-machine" then
+          local r = e.get_recipe()
+          b.recipe = r and r.name or nil
+        elseif ghost then
+          b.recipe = e.ghost_recipe or nil
+        end
+        if (ghost and e.ghost_type or e.type) == "underground-belt" then
+          b.utype = e.belt_to_ground_type
+        end
+        slot.bp[#slot.bp + 1] = b
       end
     end
     return {}
@@ -4726,11 +4843,12 @@ F.stack_blueprint = {
       x1, y1, x2, y2 = math.min(x1, bx), math.min(y1, by), math.max(x2, bx), math.max(y2, by)
     end
     local cx, cy = math.floor((x1 + x2) / 2), math.floor((y1 + y2) / 2)
+    local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
     for _, b in ipairs(slot.bp) do
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = p.position[1] + (b.position.x or b.position[1]) - cx, y = p.position[2] + (b.position.y or b.position[2]) - cy },
-        direction = b.direction,
+        position = { x = px + (b.position.x or b.position[1]) - cx, y = py + (b.position.y or b.position[2]) - cy },
+        direction = b.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
       })
       if #made == 1 then F.last_built = {} end
       F.last_built[#made] = b
@@ -4741,10 +4859,32 @@ F.stack_blueprint = {
 
 -- Exchange strings in the fake's own format: "0FAKE|item|label|entity,entity,...". Real strings
 -- are base64 zlib JSON; the mod never looks inside them, so any format the fake can read back does.
+-- One entity of a blueprint in the fake's string: its name, then /key=value for what isn't the default
+-- (d direction, q quality, r recipe, u underground type, m=1 mirrored). Positions aren't kept, as before.
+local function export_entity(b)
+  local out = { b.name }
+  if (b.direction or 0) ~= 0 then
+    out[#out + 1] = "d=" .. b.direction
+  end
+  if b.quality then
+    out[#out + 1] = "q=" .. b.quality
+  end
+  if b.recipe then
+    out[#out + 1] = "r=" .. b.recipe
+  end
+  if b.utype then
+    out[#out + 1] = "u=" .. b.utype
+  end
+  if b.mirror then
+    out[#out + 1] = "m=1"
+  end
+  return table.concat(out, "/")
+end
+
 function F.export(slot)
   local names = {}
   for _, b in ipairs(slot.bp or {}) do
-    names[#names + 1] = b.name
+    names[#names + 1] = export_entity(b)
   end
   return "0FAKE|" .. slot.name .. "|" .. (slot.label or "") .. "|" .. table.concat(names, ",")
 end
@@ -4757,8 +4897,23 @@ function F.import(data)
   local slot = { name = item, count = 1, label = label ~= "" and label or nil }
   if item == "blueprint" then
     slot.bp = {}
-    for name in string.gmatch(entities, "[^,]+") do
-      slot.bp[#slot.bp + 1] = { entity_number = #slot.bp + 1, name = name, position = { x = #slot.bp, y = 0 }, direction = 0 }
+    for token in string.gmatch(entities, "[^,]+") do
+      local name, rest = string.match(token, "^([^/]+)(.*)$")
+      local b = { entity_number = #slot.bp + 1, name = name, position = { x = #slot.bp, y = 0 }, direction = 0 }
+      for k, v in string.gmatch(rest, "/(%a)=([^/]+)") do
+        if k == "d" then
+          b.direction = tonumber(v)
+        elseif k == "q" then
+          b.quality = v
+        elseif k == "r" then
+          b.recipe = v
+        elseif k == "u" then
+          b.utype = v
+        elseif k == "m" then
+          b.mirror = true
+        end
+      end
+      slot.bp[#slot.bp + 1] = b
     end
   elseif item == "blueprint-book" then
     slot.pages = F.make_inventory(3)
@@ -4986,6 +5141,10 @@ function F.tick()
   for _, n in ipairs(queue) do
     raise("on_object_destroyed", { registration_number = n, useful_id = 0, type = 1 })
   end
+  -- A spectator's game respawn falls due (make_player's ticks_to_respawn), before the tick's handlers.
+  if F.respawn_check then
+    F.respawn_check()
+  end
   raise("on_tick", {})
 end
 
@@ -5185,6 +5344,40 @@ function F.gui_element(props, mod)
   return e
 end
 
+-- As the game's player build does when it completes a pair of undergrounds or pipe-to-grounds: the plain belts (pipes)
+-- of the force between its ends are mined into the character.
+local function mine_run_between(character, e)
+  if e.type ~= "underground-belt" and e.type ~= "pipe-to-ground" then
+    return
+  end
+  local v = F.dir_vector(e.direction)
+  local item = e.type == "underground-belt" and "transport-belt" or "pipe"
+  for _, sign in ipairs({ 1, -1 }) do
+    for k = 1, 10 do
+      local x, y = e.position.x + sign * v[1] * k, e.position.y + sign * v[2] * k
+      for _, other in ipairs(character.surface.entities) do
+        local paired = other.valid and other.name == e.name and other.position.x == x and other.position.y == y
+          and ((e.type == "underground-belt" and other.belt_to_ground_type ~= e.belt_to_ground_type
+              and other.direction == e.direction)
+            or (e.type == "pipe-to-ground" and other.direction == (e.direction + 8) % 16))
+        if paired then
+          for j = 1, k - 1 do
+            local bx, by = e.position.x + sign * v[1] * j, e.position.y + sign * v[2] * j
+            for _, run in ipairs(character.surface.entities) do
+              if run.valid and run.name == item and run.force == character.force and run.position.x == bx
+                  and run.position.y == by then
+                run.destroy()
+                character.get_main_inventory().insert({ name = item, count = 1 })
+              end
+            end
+          end
+          return
+        end
+      end
+    end
+  end
+end
+
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
   local selected = nil
@@ -5207,7 +5400,42 @@ function F.make_player(character)
   local function main_inventory()
     return character.get_main_inventory()
   end
+  -- The controller: the character's, or a spectator's once set_controller made it one (a death with
+  -- no window, measured in 2.1: no character until the game respawns the player). ticks_to_respawn N
+  -- starts the game's own respawn N ticks on: a new character at the force's spawn, its player again.
+  local controller = defines.controllers.character
+  local respawn_at = nil
+  local function respawn_now()
+    controller = defines.controllers.character
+    respawn_at = nil
+    character = F.spawn("character", 0, 0, { force = "player" })
+    character.player = this
+    raise("on_player_respawned", { player_index = 1 })
+  end
+  -- A test's hand on the controller (an editor, say, or a spectator again).
+  F.force_controller = function(kind)
+    controller = kind
+  end
+  -- The remote view laid over the controller: controller_type is remote, the physical one stays.
+  local remote_view = false
+  F.remote_view = function(on)
+    remote_view = on
+  end
+  F.respawn_check = function()
+    if respawn_at and controller ~= defines.controllers.character and game.tick >= respawn_at then
+      respawn_now()
+    end
+  end
   local methods = {
+    set_controller = function(p)
+      assert(type(p) == "table" and p.type == defines.controllers.spectator, "set_controller: the fake makes spectators only")
+      assert(controller == defines.controllers.character, "set_controller: already a spectator")
+      if F.refuse_spectator then
+        error("set_controller refused (the harness)")
+      end
+      controller = defines.controllers.spectator
+      character.player = nil
+    end,
     can_build_from_cursor = function(p)
       assert(p.mirror == nil, "can_build_from_cursor has no mirror")
       if not cursor.valid_for_read then
@@ -5218,8 +5446,11 @@ function F.make_player(character)
       if not place then
         return false
       end
-      return character.surface.can_place_entity({ name = place.name, position = p.position, direction = p.direction,
+      local fits = character.surface.can_place_entity({ name = place.name, position = p.position, direction = p.direction,
         force = character.force, build_check_type = defines.build_check_type.manual })
+      -- A fast replace (a faster belt over a belt) is allowed from the cursor too.
+      return fits or character.surface.can_fast_replace({ name = place.name, position = p.position,
+        direction = p.direction, force = character.force })
     end,
     build_from_cursor = function(p)
       if not this.can_build_from_cursor({ position = p.position, direction = p.direction }) then
@@ -5227,12 +5458,18 @@ function F.make_player(character)
       end
       local place = prototypes.item[cursor.name].place_result
       raise("on_pre_build", { player_index = 1, position = p.position, direction = p.direction or 0 })
-      local built = character.surface.create_entity({ name = place.name, position = p.position,
-        direction = p.direction or 0, force = character.force })
+      local spec = { name = place.name, position = p.position, direction = p.direction or 0, force = character.force }
+      if #character.surface.find_entities_filtered({ position = p.position }) > 0 then
+        spec.fast_replace = true
+        spec.character = character
+      end
+      local built = character.surface.create_entity(spec)
       if built then
-        cursor.count = cursor.count - 1
-        if cursor.count == 0 then
+        mine_run_between(character, built)
+        if cursor.count <= 1 then
           cursor.clear()
+        else
+          cursor.count = cursor.count - 1
         end
         F.player_events[#F.player_events + 1] = "on_built_entity"
         raise("on_built_entity", { entity = built, player_index = 1 })
@@ -5276,7 +5513,15 @@ function F.make_player(character)
       elseif k == "opened_gui_type" then
         return opened and defines.gui_type.entity or defines.gui_type.none
       elseif k == "character" then
-        return character
+        return controller == defines.controllers.character and character or nil
+      elseif k == "controller_type" then
+        return remote_view and defines.controllers.remote or controller
+      elseif k == "physical_controller_type" then
+        return controller
+      elseif k == "force" then
+        return forces.player
+      elseif k == "ticks_to_respawn" then
+        return respawn_at and math.max(0, respawn_at - game.tick) or nil
       elseif k == "gui" then
         return gui
       elseif k == "index" then
@@ -5333,6 +5578,28 @@ function F.make_player(character)
           F.player_events[#F.player_events + 1] = "on_gui_opened"
           raise("on_gui_opened", { entity = v, player_index = 1, gui_type = defines.gui_type.entity })
         end
+        return
+      end
+      if k == "ticks_to_respawn" then
+        if F.refuse_respawn_writes then
+          error("ticks_to_respawn refused (the harness)")
+        end
+        -- Measured in 2.1: nil does nothing, except that it respawns at once while a countdown runs.
+        if v == nil then
+          if respawn_at then
+            respawn_now()
+          end
+          return
+        end
+        -- Measured in 2.1: a positive number from the spectator shows no window, counts down, and makes
+        -- the controller `ghost` (0). At 0 the game respawns the player.
+        assert(controller ~= defines.controllers.character, "ticks_to_respawn: a character has no countdown")
+        assert(type(v) == "number" and v >= 1, "ticks_to_respawn: 1 or more")
+        if controller == defines.controllers.spectator then
+          controller = defines.controllers.ghost
+        end
+        respawn_at = game.tick + v
+        F.respawn_asks = (F.respawn_asks or 0) + 1
         return
       end
       assert(k == "selected", "LuaPlayer: can't write " .. tostring(k))
