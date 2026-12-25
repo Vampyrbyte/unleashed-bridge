@@ -13,6 +13,17 @@ local perf = require("scripts.perf")
 
 local M = {}
 
+-- What history.lua records for undo (it requires this module, so it sets these when it loads): the
+-- number of a command's `a`, what a build takes away, and what hand mining takes. Until then nothing is
+-- recorded.
+M.history = {
+  number = function() return nil end,
+  took = function() return nil end,
+  took_done = function() end,
+  mining_action = function() return nil end,
+  mined = function() end,
+}
+
 -- What a new freeplay player starts with.
 local STARTER_KIT = {
   { name = "iron-plate", count = 8 },
@@ -410,9 +421,128 @@ function M.on_died(e)
   s.mining, s.walk, s.pickup, s.mine_at = nil, nil, nil, nil
   local p = e.position
   s.death = { tick = game.tick, x = p.x, y = p.y, surface = e.surface.index }
-  -- A connected player's character is respawned by the game; only the bridge's own waits here.
-  if not M.player_of(e) then
+  -- A connected player's character is respawned by the game; only the bridge's own waits here. The
+  -- character a spectator died as (M.on_pre_player_died) has no player by now, but the game still
+  -- respawns that player.
+  local fallen = storage.f3d_fallen
+  if not M.player_of(e) and not (fallen and fallen.tick == game.tick) then
     s.respawn = { tick = game.tick + respawn_ticks(e), surface = surface.index }
+  end
+end
+
+-- Single-player, with a client connected that shows a Respawn button (`rs` in its hello): the game's
+-- "You have been defeated" window is not shown. The player becomes a spectator in the same tick the
+-- character dies (on_pre_player_died comes before on_entity_died). Then the game's own respawn
+-- countdown runs (fallen_tick sets it, as a safety net), and the client's button asks for it to end
+-- now (ask_respawn). Shared storage (not storage.f3d): {index = player index, tick = the tick it
+-- died}, plus `warned` once a failed write has been logged. Other players' deaths, deaths with no
+-- client, and deaths with a client that has no button are left to the game.
+function M.on_pre_player_died(event)
+  local s = storage.f3d
+  if game.is_multiplayer() or event.player_index ~= 1 or not (s.client and s.client.rs) then
+    return
+  end
+  local p = game.get_player(1)
+  if not (p and p.valid) then
+    return
+  end
+  if pcall(p.set_controller, { type = defines.controllers.spectator }) then
+    storage.f3d_fallen = { index = p.index, tick = game.tick }
+  end
+end
+
+-- The character a spectator died as belongs to that player still: the game's own corpse for a
+-- player's death. A player-less character leaves a corpse nobody owns (65536). tracker.lua's
+-- on_post_entity_died calls this first, so corpses.lua marks it for the player's force.
+function M.own_corpse(event)
+  local fallen = storage.f3d_fallen
+  if not (fallen and fallen.tick == game.tick) then
+    return
+  end
+  local ok, t = pcall(function() return event.prototype.type end)
+  if not (ok and t == "character") then
+    return
+  end
+  local surface = game.get_surface(event.surface_index)
+  if not (surface and event.position) then
+    return
+  end
+  for _, c in pairs(surface.find_entities_filtered({ position = event.position, radius = 2, type = "character-corpse" })) do
+    if c.valid and c.character_corpse_tick_of_death == game.tick then
+      c.character_corpse_player_index = fallen.index
+    end
+  end
+end
+tracker.bind_corpse_owner(M.own_corpse)
+
+-- The game's own countdown to a spectator's respawn when nobody asks, in ticks (10 minutes). The
+-- player also comes back in a save opened without this mod, and after a while with nobody at the button.
+local FALLEN_TICKS = 36000
+
+-- Whether the player is down as a spectator (or in the ghost controller a countdown makes): the
+-- controllers the countdown and the respawn apply to. In any other (an editor, another mod's
+-- controller) they are left alone, and the record waits for the player to be down again. The physical
+-- controller: with the remote view open it is still the one underneath.
+local function is_down(p)
+  local ok, kind = pcall(function() return p.physical_controller_type end)
+  return ok and (kind == defines.controllers.spectator or kind == defines.controllers.ghost)
+end
+
+-- The spectator's ticks_to_respawn, or nil when none runs (or it can't be read).
+local function countdown_of(p)
+  local ok, left = pcall(function() return p.ticks_to_respawn end)
+  return ok and left or nil
+end
+
+-- Writes the spectator's countdown. A failed write is logged once per death.
+local function set_countdown(fallen, p, ticks)
+  local ok, err = pcall(function() p.ticks_to_respawn = ticks end)
+  if not ok and not fallen.warned then
+    fallen.warned = true
+    log("[unleashed-bridge] respawn: the game refused ticks_to_respawn " .. tostring(ticks) .. ": " .. tostring(err))
+  end
+end
+
+-- Asks the game to respawn the spectator now (ticks_to_respawn 1), unless a shorter countdown runs.
+-- Nothing remembers an ask: a failed write is tried again by the next ask (the client's button).
+local function ask_respawn()
+  local fallen = storage.f3d_fallen
+  if not fallen then
+    return
+  end
+  local p = game.get_player(fallen.index)
+  if not (p and p.valid) or p.character or not is_down(p) then
+    return
+  end
+  local left = countdown_of(p)
+  if left == nil or left > 1 then
+    set_countdown(fallen, p, 1)
+  end
+end
+
+-- Each tick: the spectator's record is cleared once the player has a character again or is gone. While
+-- it has none, the game's countdown is set if nothing runs (the safety net). With no client left that
+-- shows a Respawn button (it timed out or said goodbye, was replaced by one without, or the save was
+-- opened without it), nobody would press it, so the respawn is asked for here.
+function M.fallen_tick()
+  local fallen = storage.f3d_fallen
+  if not fallen then
+    return
+  end
+  local p = game.get_player(fallen.index)
+  if not (p and p.valid) or p.character then
+    storage.f3d_fallen = nil
+    return
+  end
+  if not is_down(p) then
+    return -- an editor or another controller: the record waits for the player to be down again
+  end
+  if countdown_of(p) == nil then
+    set_countdown(fallen, p, FALLEN_TICKS)
+  end
+  local client = storage.f3d.client
+  if not (client and client.rs) or game.is_multiplayer() then
+    ask_respawn()
   end
 end
 
@@ -441,6 +571,13 @@ end
 -- the player to press Respawn (single-player).
 function M.respawn_left()
   local s = storage.f3d
+  local fallen = storage.f3d_fallen
+  if fallen then
+    local p = game.get_player(fallen.index)
+    if p and p.valid and not p.character and is_down(p) then
+      return 0 -- the game respawns the spectator when asked: the client's button
+    end
+  end
   if s.respawn then
     return math.max(0, s.respawn.tick - game.tick)
   end
@@ -458,23 +595,29 @@ function M.respawn_left()
   return nil
 end
 
--- {t = "dead", left (ticks), x, y}: while the character is dead, every half second.
+-- {t = "dead", left (ticks), x, y}: sent on the first tick without a character, then every half
+-- second while it stays dead. True when sent.
 local function send_dead(s)
   local left = M.respawn_left()
   if not left then
-    return
+    return false
   end
   local msg = { t = "dead", left = left }
   if s.death then
     msg.x, msg.y = world.fixed(s.death.x), world.fixed(s.death.y)
   end
   transport.send_now(msg)
+  return true
 end
 
--- The client's Respawn button: a player waiting on it (single-player) respawns now; the bridge's
--- own character only once its time is up.
+-- The client's Respawn button: a spectator (single-player) asks the game for its respawn; a player
+-- waiting on it respawns now; the bridge's own character only once its time is up.
 function M.respawn()
   local s = storage.f3d
+  if storage.f3d_fallen then
+    ask_respawn()
+    return
+  end
   if s.respawn then
     if game.tick >= s.respawn.tick then
       M.get()
@@ -492,6 +635,7 @@ end
 
 function M.reset()
   local s = storage.f3d
+  s.dead_said = nil
   s.walk = nil
   s.me_now = nil
   s.mining = nil
@@ -738,6 +882,8 @@ end
 
 function M.mine(cmd)
   local s = storage.f3d
+  -- UR1: the number of the key press this mining belongs to (nil: not recorded for undo), for what it finishes.
+  s.mine_a = M.history.number(cmd.a)
   local c = M.get()
   if not c then
     return
@@ -795,6 +941,7 @@ end
 function M.mine_stop()
   storage.f3d.mining = nil
   storage.f3d.mine_at = nil
+  storage.f3d.mine_a = nil
 end
 
 -- Like holding F: picks up items on the ground and on belts near the character while the client repeats it
@@ -964,7 +1111,13 @@ end
 function finish_mining(c, e)
   local info = mined_info(e)
   local before = info and held(c)
+  -- UR1: what undo needs of it, read before it goes (only for a mine command with its number).
+  local a = storage.f3d.mine_a
+  local act = a and M.history.mining_action(c, e)
   local done, reason = finish_mining_now(c, e)
+  if done and act then
+    M.history.mined(c, a, act)
+  end
   if done and info then
     local ok, err = pcall(say_mined, c, info, before)
     if not ok then
@@ -984,8 +1137,10 @@ function M.mine_for_build(c, list)
     if e.valid then
       local info = mined_info(e)
       local before = info and held(c)
+      local act = M.history.took(e)
       if finish_mining_now(c, e, true) then
         n = n + 1
+        M.history.took_done(act)
         if info then
           local ok, msg = pcall(mined_message, c, info, before)
           if ok then
@@ -1673,12 +1828,16 @@ function M.tick()
   local c = M.get()
   if not c then
     s.me_now = nil
-    if game.tick % DEAD_INTERVAL == 0 then
-      send_dead(s)
+    -- The client hears at once that the character is dead, then every DEAD_INTERVAL ticks.
+    if not s.dead_said or game.tick % DEAD_INTERVAL == 0 then
+      if send_dead(s) then
+        s.dead_said = true
+      end
     end
     return
   end
   s.death = nil
+  s.dead_said = nil
   -- The sweep first, so the tick its point reaches something to mine the character stands (J26).
   sweep(c, s)
   tick_walk(c, s)
@@ -1737,6 +1896,8 @@ function M.register()
   end)
   script.on_event(defines.events.on_player_left_game, again)
   script.on_event(defines.events.on_player_respawned, again)
+  -- Before the character's on_entity_died (the death section above).
+  script.on_event(defines.events.on_pre_player_died, M.on_pre_player_died)
   script.on_event(defines.events.on_runtime_mod_setting_changed, function(event)
     if event.setting == "f3d-player" then
       storage.f3d.owner_pick = nil
