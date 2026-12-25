@@ -2427,9 +2427,6 @@ local function make_entity(surface, params)
     -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
     -- it by reviving the ghost, as a real assembler's recipe reads.
     data.ghost_recipe = params.ghost_recipe or false
-    if data.ghost_type == "underground-belt" then
-      data.belt_to_ground_type = params.type or "input"
-    end
     -- A rolling stock ghost faces its way by orientation; its direction reads north (issue #13: the
     -- client drew every train ghost facing one way). Reviving it builds the carriage turned so.
     local stock = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
@@ -3717,8 +3714,8 @@ local function make_entity(surface, params)
   --   changes: entrance and exit swapped, the other end reflected too, from either end (a lone one swaps
   --   alone). Nothing changes when the direction doesn't.
   -- - An assembling machine whose prototype has fluid_boxes_off_when_no_fluid_recipe flips only with a recipe
-  --   that has a fluid (assembling machine 1 has no fluid boxes: never). A ghost assembler never does, as
-  --   measured. Other machines (a chemical plant, with or without a recipe): by rotatable.
+  --   that has a fluid (assembling machine 1 has no fluid boxes: never), and its ghost never does (measured
+  --   without a recipe). Other machines (a chemical plant, with or without a recipe): by rotatable.
   -- - Anything not rotatable can't be flipped. A ghost flips as the entity it stands for.
   -- Raises on_player_flipped_entity once, for this end, when it returns true.
   data.flip = function(p)
@@ -3728,10 +3725,11 @@ local function make_entity(surface, params)
       return false
     end
     if inner.type == "assembling-machine" then
-      if proto.type == "entity-ghost" or not inner.fluidbox_prototypes then
+      if not inner.fluidbox_prototypes then
         return false
       end
-      if inner.fluid_boxes_off_when_no_fluid_recipe and not has_fluid(data.get_recipe and data.get_recipe()) then
+      if inner.fluid_boxes_off_when_no_fluid_recipe
+        and (proto.type == "entity-ghost" or not has_fluid(data.get_recipe and data.get_recipe())) then
         return false
       end
     end

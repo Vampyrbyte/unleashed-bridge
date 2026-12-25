@@ -68,6 +68,12 @@ msgs = flip(chem, True)
 check(chem.direction == 8 and chem.mirroring is True and len(upds(msgs, chem)) == 1 and extra(upds(msgs, chem)[0]).get("mr") == 1,
       f"V on a chemical plant without a recipe: south, mirrored, one upd with mr: dir {chem.direction}, {upds(msgs, chem)}")
 
+# Its ghost does too.
+chem_ghost = spawn("entity-ghost", 50.5, 20.5, force="player", inner_name="chemical-plant", direction=0)
+chem_ok = chem_ghost.flip(lua.table_from({"horizontal": False}))
+check(chem_ok is True and chem_ghost.direction == 8 and chem_ghost.mirroring is True,
+      f"V on a chemical plant's ghost: it turns south and mirrors: {chem_ok}, dir {chem_ghost.direction}")
+
 # A storage tank: 0 and 4 swap, for V and H alike, and it never mirrors.
 tank = spawn("storage-tank", 56.5, 30.5, force="player", direction=0)
 msgs = flip(tank, False)
