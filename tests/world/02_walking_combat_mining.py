@@ -1855,7 +1855,7 @@ check(guns.get_item_count("pistol") == had_guns + 1,
       f"xfer with nothing open: a gun goes to the gun slots ({had_guns} -> {guns.get_item_count('pistol')})")
 # IV0: with nothing open, what the gun, ammo and armour slots don't take goes to the trash.
 trash = puppet.get_inventory(g.defines.inventory.character_trash)
-IV0_ITEMS = ("transport-belt", "iron-gear-wheel", "firearm-magazine", "coal", "iron-plate")
+IV0_ITEMS = ("transport-belt", "iron-gear-wheel", "firearm-magazine", "coal", "iron-plate", "yumako")
 iv0_start = {n: (inv.get_item_count(n), trash.get_item_count(n)) for n in IV0_ITEMS}  # put back at the end
 
 
@@ -1949,6 +1949,37 @@ belts0 = inv.get_item_count("transport-belt")
 msgs = xfer_now("main", slot_of(main_slots(), "transport-belt"), "stack")
 check(inv.get_item_count("transport-belt") == belts0 and any("Nowhere" in m["text"] for m in of_type(msgs, "msg")),
       "IV0: a full trash takes nothing and says so")
+trash.remove(lua.table_from({"name": "iron-plate", "count": 9999}))
+# Parts keep the item's own data: half of a spoiling stack is as fresh in the trash as it was.
+def trash_slots_of(name):
+    return [trash[j] for j in range(1, 11) if trash[j].valid_for_read and trash[j].name == name]
+
+
+fi_yu = empty_main_slot()
+inv[fi_yu].set_stack(lua.table_from({"name": "yumako", "count": 10}))
+inv[fi_yu].spoil_percent = 0.4
+xfer_now("main", fi_yu, "half")
+spoiled = [s for s in trash_slots_of("yumako") if s.spoil_percent == 0.4]
+check(len(spoiled) == 1 and spoiled[0].count == 5 and inv[fi_yu].count == 5 and inv[fi_yu].spoil_percent == 0.4,
+      f"IV0: half of a spoiling stack to the trash keeps its spoilage ({[s.spoil_percent for s in trash_slots_of('yumako')]})")
+# A whole stack over two target slots: the same item's room first (5 here), then an empty slot.
+inv[fi_yu].set_stack(lua.table_from({"name": "yumako", "count": 30}))
+inv[fi_yu].spoil_percent = 0.4
+trash.remove(lua.table_from({"name": "yumako", "count": 9999}))
+free_j = next(j for j in range(1, 11) if not trash[j].valid_for_read)
+trash[free_j].set_stack(lua.table_from({"name": "yumako", "count": 45}))  # room for 5 more here
+xfer_now("main", fi_yu, "stack")
+check(trash.get_item_count("yumako") == 75 and not inv[fi_yu].valid_for_read and trash[free_j].count == 50,
+      f"IV0: parts over several target slots add up: the room first, then an empty slot: {trash.get_item_count('yumako')} of 75")
+# A nearly full trash takes only what fits: one slot of plates with 97 places left.
+trash.insert(lua.table_from({"name": "iron-plate", "count": 2000}))
+trash.remove(lua.table_from({"name": "iron-plate", "count": 97}))
+fi_pl = empty_main_slot()
+inv[fi_pl].set_stack(lua.table_from({"name": "iron-plate", "count": 100}))
+pl_trash0 = trash.get_item_count("iron-plate")
+xfer_now("main", fi_pl, "stack")
+check(trash.get_item_count("iron-plate") == pl_trash0 + 97 and inv[fi_pl].valid_for_read and inv[fi_pl].count == 3,
+      f"IV0: a nearly full trash takes only what fits: {trash.get_item_count('iron-plate') - pl_trash0} of 100")
 trash.remove(lua.table_from({"name": "iron-plate", "count": 9999}))
 # No trash slots (the character has none in this game): the same message, nothing moves.
 saved_trash = g.defines.inventory.character_trash

@@ -1505,7 +1505,7 @@ local function item_stack(slots, i)
     if to then
       to.count = to.count + n
     else
-      slots[i] = { name = from.name, count = n, quality = from.quality }
+      slots[i] = { name = from.name, count = n, quality = from.quality, spoil = from.spoil }
     end
     from.count = from.count - n
     if from.count == 0 then
@@ -1766,6 +1766,32 @@ local function make_slots(size)
       end
       local ip = item_protos[slot.name]
       stack.prototype = strict("LuaItemPrototype", { name = slot.name, magazine_size = ip and ip.magazine_size or nil })
+      -- transfer_stack into this slot from another view (2.x): as much as fits, the item's data kept.
+      stack.transfer_stack = function(src, amount)
+        local h = stack_handles[src]
+        local from = h and h[1][h[2]]
+        if not from then
+          return false
+        end
+        local to = slots[k]
+        if to.name and (to.name ~= from.name or (to.quality or "normal") ~= (from.quality or "normal")) then
+          return false
+        end
+        local want = math.min(amount or from.count, from.count)
+        local n = math.min(want, stack_size(from.name) - (to.count or 0))
+        if n <= 0 then
+          return false
+        end
+        if not to.name then
+          to.name, to.count, to.ammo, to.spoil, to.quality = from.name, 0, from.ammo, from.spoil, from.quality
+        end
+        to.count = to.count + n
+        from.count = from.count - n
+        if from.count == 0 then
+          h[1][h[2]] = nil
+        end
+        return n == want
+      end
       return strict("LuaItemStack", stack)
     end,
     __len = function() return size end,

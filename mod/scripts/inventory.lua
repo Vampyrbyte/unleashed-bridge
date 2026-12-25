@@ -362,8 +362,9 @@ local function toolbelt_target(c, role, stack)
   return to and character_inventory(c, to) or nil
 end
 
--- Puts up to `n` of stack `st` into inventory `inv` (or entity `inv`), as much as fits; returns what
--- went in. The source loses those items.
+-- Puts up to `n` of stack `st` into the entity or character `inv`, as much as fits; returns what went
+-- in. The source loses those items. (The character's own inventories use put_slots, which keeps the
+-- items' data.)
 local function put(inv, st, n)
   local before = st.count
   local ok, inserted = pcall(function()
@@ -378,6 +379,30 @@ local function put(inv, st, n)
     take_from(st, inserted)
   end
   return inserted
+end
+
+-- Moves up to `n` of stack `st` into the slots of the character's inventory `inv`: first into slots
+-- with the same item and room, then into empty ones. transfer_stack keeps the item's own data
+-- (spoilage, health...) for each part, which `put` by counts would lose. Returns what moved.
+local function put_slots(inv, st, n)
+  local moved = 0
+  for pass = 1, 2 do
+    for i = 1, #inv do
+      local left = n - moved
+      if left <= 0 or not st.valid_for_read then
+        return moved
+      end
+      local to = inv[i]
+      local fits = (pass == 1 and to.valid_for_read and same_item(to, st)) or (pass == 2 and not to.valid_for_read)
+      if fits then
+        local before = st.count
+        if pcall(function() to.transfer_stack(st, math.min(left, before)) end) then
+          moved = moved + before - (st.valid_for_read and st.count or 0)
+        end
+      end
+    end
+  end
+  return moved
 end
 
 function M.xfer(cmd)
@@ -435,12 +460,12 @@ function M.xfer(cmd)
       got = put(c, st, n)
     else
       local to = toolbelt_target(c, role, st)
-      got = to and put(to, st, n) or 0
+      got = to and put_slots(to, st, n) or 0
       -- What the gun, ammo or armour slots didn't take goes to the trash (from the main inventory).
       local rest = math.min(n - got, st.valid_for_read and st.count or 0)
       local trash = role == "main" and rest > 0 and character_inventory(c, "trash")
       if trash then
-        got = got + put(trash, st, rest)
+        got = got + put_slots(trash, st, rest)
       end
     end
     moved = moved + got
