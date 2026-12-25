@@ -208,6 +208,8 @@ defines = strict("defines", {
   build_check_type = strict("defines.build_check_type", { script = 0, manual = 1, manual_ghost = 2 }),
   build_mode = strict("defines.build_mode", { normal = 0, forced = 1, superforced = 2 }),
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
+  inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
+    inventory_split = 4 }),
   logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1 }),
   flow_precision_index = strict("defines.flow_precision_index", {
     five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4, fifty_hours = 5,
@@ -1503,7 +1505,7 @@ local function item_stack(slots, i)
     if to then
       to.count = to.count + n
     else
-      slots[i] = { name = from.name, count = n, quality = from.quality }
+      slots[i] = { name = from.name, count = n, quality = from.quality, spoil = from.spoil }
     end
     from.count = from.count - n
     if from.count == 0 then
@@ -1764,6 +1766,32 @@ local function make_slots(size)
       end
       local ip = item_protos[slot.name]
       stack.prototype = strict("LuaItemPrototype", { name = slot.name, magazine_size = ip and ip.magazine_size or nil })
+      -- transfer_stack into this slot from another view (2.x): as much as fits, the item's data kept.
+      stack.transfer_stack = function(src, amount)
+        local h = stack_handles[src]
+        local from = h and h[1][h[2]]
+        if not from then
+          return false
+        end
+        local to = slots[k]
+        if to.name and (to.name ~= from.name or (to.quality or "normal") ~= (from.quality or "normal")) then
+          return false
+        end
+        local want = math.min(amount or from.count, from.count)
+        local n = math.min(want, stack_size(from.name) - (to.count or 0))
+        if n <= 0 then
+          return false
+        end
+        if not to.name then
+          to.name, to.count, to.ammo, to.spoil, to.quality = from.name, 0, from.ammo, from.spoil, from.quality
+        end
+        to.count = to.count + n
+        from.count = from.count - n
+        if from.count == 0 then
+          h[1][h[2]] = nil
+        end
+        return n == want
+      end
       return strict("LuaItemStack", stack)
     end,
     __len = function() return size end,
@@ -5495,6 +5523,17 @@ function F.make_player(character)
       end
       return character.mine_entity(target)
     end,
+    -- LuaPlayer::stack_transfers (2.1): the game's own Shift and Ctrl clicks, answered with the moves it
+    -- made. Nothing moves by default (an empty list: a belt has no place in the guns, say); a test sets
+    -- F.stack_transfers to answer another way, and F.stack_transfer_calls keeps the arguments.
+    stack_transfers = function(args)
+      F.stack_transfer_calls = F.stack_transfer_calls or {}
+      F.stack_transfer_calls[#F.stack_transfer_calls + 1] = args
+      if F.stack_transfers then
+        return F.stack_transfers(args)
+      end
+      return {}
+    end,
   }
   local player = setmetatable({}, {
     __index = function(_, k)
@@ -5553,7 +5592,7 @@ function F.make_player(character)
           quickbar[key(page, slot)] = filter
         end
       elseif k == "get_active_quick_bar_page" then
-        return function(i) return active[i] end
+        return function(i) return active[i] or i end
       elseif k == "set_active_quick_bar_page" then
         return function(i, page) active[i] = page end
       end
@@ -5646,7 +5685,8 @@ function F.make_offline_player(index, name, x, y)
   d.set_quick_bar_slot = function(page, slot, filter)
     quickbar[(page - 1) * 10 + slot] = type(filter) == "table" and filter.name or filter
   end
-  d.get_active_quick_bar_page = function(i) return active[i] end
+  -- Every row answers (2.1 measured), shown or not; row i starts on page i.
+  d.get_active_quick_bar_page = function(i) return active[i] or i end
   d.set_active_quick_bar_page = function(i, page) active[i] = page end
   local player
   -- LuaPlayer::set_controller: only the character controller (L13: a player takes the bridge's character);
