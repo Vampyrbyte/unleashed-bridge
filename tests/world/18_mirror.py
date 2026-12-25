@@ -7,6 +7,7 @@ send({"t": "sub", "c": [[0, 0], [0, 1], [1, 0], [1, 1]]})  # the chunks the mach
 tick(10)  # the handshake and the chunks go out over a few ticks
 take()
 ASM_ID = lua.eval('function(n) return package.loaded["scripts.registry"].entity_id(n) end')("assembling-machine-1")
+INS_ID = lua.eval('function(n) return package.loaded["scripts.registry"].entity_id(n) end')("inserter")
 
 
 def mr_of(rec):
@@ -23,17 +24,18 @@ check(added and added[0][5].get("mr") == 1, f"FL3: a machine built mirrored is s
 check(mr_of(g.package.loaded["scripts.world"].record(asm_m)).get("mr") == 1,
       "FL3: and its record (world.record) carries mr = 1")
 
-asm_u = spawn("assembling-machine-1", 40.5, 30.5, force="player")
+# An inserter, not a machine: the machine never mirrors (its prototype's use_mirroring is absent), an inserter does.
+asm_u = spawn("inserter", 40.5, 30.5, force="player", direction=4)
 check("mr" not in mr_of(g.package.loaded["scripts.world"].record(asm_u)),
       "FL3: an unflipped machine's record has no mr")
 
 # A flip (H) sends the machine's upd with mr; flipping it back sends one without.
-send({"t": "flip", "u": asm_u.unit_number, "p": ASM_ID, "x": fixed(40.5), "y": fixed(30.5), "v": 0})
+send({"t": "flip", "u": asm_u.unit_number, "p": INS_ID, "x": fixed(40.5), "y": fixed(30.5), "v": 0})
 tick(2)
 upd = [m["e"] for m in of_type(take(), "upd") if m["e"][0] == asm_u.unit_number]
 check(asm_u.mirroring is True and upd and upd[-1][5].get("mr") == 1,
       f"FL3: a flip sends the entity's upd, with mr = 1: {upd}")
-send({"t": "flip", "u": asm_u.unit_number, "p": ASM_ID, "x": fixed(40.5), "y": fixed(30.5), "v": 0})
+send({"t": "flip", "u": asm_u.unit_number, "p": INS_ID, "x": fixed(40.5), "y": fixed(30.5), "v": 0})
 tick(2)
 upd = [m["e"] for m in of_type(take(), "upd") if m["e"][0] == asm_u.unit_number]
 check(asm_u.mirroring is False and upd and "mr" not in (upd[-1][5] if len(upd[-1]) > 5 else {}),

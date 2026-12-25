@@ -382,10 +382,16 @@ send({"t": "paste_settings", "f": [asm_a.unit_number, eid[asm_a.name], fixed(6.5
 tick(2)
 check(asm_b.get_recipe() and asm_b.get_recipe()[0].name == "iron-gear-wheel", "paste_settings copies the recipe (2.x: recipe, quality)")
 
-# Flip (H / V).
+# Flip (H / V): an inserter mirrors (its prototype's use_mirroring) and sends one upd; the assembler with a
+# recipe only turns (it never mirrors).
+flip_ins = spawn("inserter", 17.5, 6.5, force="player", direction=4)
+send({"t": "flip", **target_of(flip_ins), "v": 0})
+tick(2)
+flip_upds = [m["e"] for m in of_type(take(), "upd") if m["e"][0] == flip_ins.unit_number]
+check(flip_ins.mirroring is True and len(flip_upds) == 1, f"flip mirrors the inserter and sends one upd: {flip_upds}")
 send({"t": "flip", **target_of(asm_b), "v": 0})
 tick(2)
-check(asm_b.mirroring is True and any(m["e"][0] == asm_b.unit_number for m in of_type(take(), "upd")), "flip mirrors the entity and sends its upd")
+check(asm_b.mirroring is False and asm_b.direction == 0, "a flipped assembler with a recipe doesn't mirror")
 
 # Building a ghost (Shift+click) and a flipped entity.
 send({"t": "build", "item": "assembling-machine-1", "x": fixed(14.5), "y": fixed(14.5), "d": 0, "ghost": 1})

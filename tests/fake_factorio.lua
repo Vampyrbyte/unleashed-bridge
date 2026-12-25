@@ -471,7 +471,7 @@ local entity_protos = {
   -- (A drill: belt_sim.lua's actors; its drop spot and mining progress set by the harness.)
   ["burner-mining-drill"] = entity_proto("burner-mining-drill", "mining-drill", 2, 2, { rotatable = true, mining_speed = 0.25,
     resource_categories = { ["basic-solid"] = true }, require_resources_to_place = true }),
-  inserter = entity_proto("inserter", "inserter", 1, 1, { rotatable = true,
+  inserter = entity_proto("inserter", "inserter", 1, 1, { rotatable = true, use_mirroring = true,
     inserter_pickup_position = { x = 0, y = -1 }, inserter_drop_position = { x = 0, y = 1.2 },
     get_inserter_rotation_speed = function() return 0.014 end, get_inserter_extension_speed = function() return 0.035 end }),
   ["fast-inserter"] = entity_proto("fast-inserter", "inserter", 1, 1, { rotatable = true, bulk = false, filter_count = 5,
@@ -545,7 +545,7 @@ local entity_protos = {
     resource_category = "basic-solid", resource_patch_search_radius = 3, normal_resource_amount = 1, minimum_resource_amount = 0,
   }),
   -- 2.1's electric drill: its mining area 2.49 tiles about its centre (the wet drill over uranium ore).
-  ["electric-mining-drill"] = entity_proto("electric-mining-drill", "mining-drill", 3, 3, { rotatable = true, mining_speed = 0.5,
+  ["electric-mining-drill"] = entity_proto("electric-mining-drill", "mining-drill", 3, 3, { rotatable = true, use_mirroring = true, mining_speed = 0.5,
     mining_drill_radius = 2.49, resource_categories = { ["basic-solid"] = true }, require_resources_to_place = true,
     -- Its fluid input (2.1.24 reads its production_type "none"; no pipe connections here, so no `fb` is sent).
     fluidbox_prototypes = { { production_type = "none", pipe_connections = {} } } }),
@@ -556,7 +556,7 @@ local entity_protos = {
     resource_category = "basic-fluid", resource_patch_search_radius = 12, normal_resource_amount = 300000, minimum_resource_amount = 60000,
   }),
   -- 2.1.24's pumpjack: an output only, at the north-east tile northwards facing north (L8).
-  pumpjack = entity_proto("pumpjack", "mining-drill", 3, 3, { rotatable = true, mining_speed = 1,
+  pumpjack = entity_proto("pumpjack", "mining-drill", 3, 3, { rotatable = true, use_mirroring = true, mining_speed = 1,
     mining_drill_radius = 0.49, vector_to_place_result = { x = 0, y = 0 }, resource_categories = { ["basic-fluid"] = true },
     require_resources_to_place = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
@@ -3673,6 +3673,33 @@ local function make_entity(surface, params)
       data.surface = to
     end
     data.position = { x = position.x or position[1], y = position.y or position[2] }
+    return true
+  end
+  -- LuaEntity.flip{horizontal, by_player} as 2.1 does it (measured): the direction is reflected (vertical:
+  -- 8 - d, horizontal: 16 - d), and the mirroring toggles where the prototype's use_mirroring says so. A
+  -- storage tank (two_direction_only) swaps 0 and 4. An assembling machine without a recipe, and anything
+  -- not rotatable, can't be flipped: false, nothing changes. Raises on_player_flipped_entity when it did.
+  data.flip = function(p)
+    assert(type(p) == "table" and type(p.horizontal) == "boolean", "flip{horizontal = boolean, by_player}")
+    if not proto.rotatable then
+      return false
+    end
+    if proto.type == "assembling-machine" and not (data.get_recipe and data.get_recipe()) then
+      return false
+    end
+    local d = data.direction
+    if proto.type == "storage-tank" then
+      data.direction = d == 0 and 4 or (d == 4 and 0 or d)
+    else
+      data.direction = p.horizontal and (16 - d) % 16 or (8 - d) % 16
+    end
+    if proto.use_mirroring then
+      data.mirroring = not data.mirroring
+    end
+    if p.by_player ~= nil then
+      F.player_events[#F.player_events + 1] = "on_player_flipped_entity"
+      raise("on_player_flipped_entity", { entity = e, horizontal = p.horizontal, player_index = p.by_player.index })
+    end
     return true
   end
   data.rotate = function(p)

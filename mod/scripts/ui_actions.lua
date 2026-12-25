@@ -497,26 +497,22 @@ function M.paste_settings(cmd)
   screens.refresh()
 end
 
--- {u, p, x, y, v}: flips an entity (2.x `mirroring`); a vertical flip also turns it half way.
+-- {u, p, x, y, v}: flips an entity as the game does (LuaEntity.flip): v 1 vertical, else horizontal.
+-- The direction is reflected, and the entity mirrored where its prototype mirrors (use_mirroring).
 function M.flip(cmd)
   local c = puppet.get()
   local e = c and target(c, cmd)
   if not e then
     return
   end
-  local ok = pcall(function()
-    local before = e.mirroring
-    e.mirroring = not before
-    -- Entities that can't be flipped (2.x flips fluid-box machines) keep their state.
-    assert(e.mirroring ~= before, "not flippable")
-    if cmd.v == 1 and e.rotatable then
-      e.direction = (e.direction + 8) % 16
-    end
+  -- by_player raises on_player_flipped_entity for other mods (as_player.lua).
+  local ok, flipped = pcall(function()
+    return e.flip({ horizontal = cmd.v ~= 1, by_player = as_player.by(c) })
   end)
-  if not ok then
+  if not (ok and flipped) then
     return puppet.message("This can't be flipped")
   end
-  tracker.changed(e)
+  tracker.rotated(e) -- one upd (an underground's other end, too)
 end
 
 ---------------------------------------------------------------------------------------------
