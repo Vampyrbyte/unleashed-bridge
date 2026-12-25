@@ -1,7 +1,9 @@
 # Bridge test slice 19_respawn.py --- a death in single-player: the game's respawn, asked by the client ------
-# A single-player player who dies with our client connected stands as a spectator (puppet.lua,
-# on_pre_player_died): the game stands still, `dead` says left 0, and the client's Respawn asks the game
-# for its own respawn. The corpse is the player's. Without a client the game's window is left alone.
+# A single-player player who dies with our client connected (one that says `rs`) is made a spectator
+# (puppet.lua, on_pre_player_died), and the game's own respawn countdown runs as a safety net: the
+# client's Respawn button sets it to 1, so the game respawns the player at once. `dead` says left 0 all
+# the while. The corpse is the player's. Without a client, or with one that has no button, the game's
+# own window is left alone.
 fresh_world(multiplayer=False)
 sp_char = spawn("character", 0.5, 0.5, force="player")
 F.make_player(sp_char)
@@ -14,8 +16,9 @@ function F_characters(surface)
   return n
 end
 """)
-SPECTATOR = g.defines.controllers.spectator
 CHARACTER = g.defines.controllers.character
+GHOST = g.defines.controllers.ghost
+FALLEN_TICKS = 36000
 
 
 def die(entity):
@@ -23,6 +26,10 @@ def die(entity):
     F["raise"]("on_pre_player_died", lua.table_from({"player_index": 1}))
     F["raise"]("on_entity_died", lua.table_from({"entity": entity}))
     entity.destroy()
+
+
+def logged_refusals():
+    return [p for p in F.printed.values() if "refused ticks_to_respawn" in str(p)]
 
 
 # Without a client: nothing changes, the game's own window stays.
@@ -38,7 +45,7 @@ check(g.storage.f3d.puppet is not None and g.storage.f3d.puppet.unit_number == s
 tick(3)
 check(not of_type(take(), "dead"), "a living character says nothing dead")
 
-# --- the death: a spectator, `dead` with left 0 and the place on the next tick ------------------------
+# --- the death: the countdown is there on the tick after it, `dead` says left 0 -----------------------
 sp_char.teleport(lua.table_from({"x": 30, "y": 30}))
 die(sp_char)
 msgs = take()
@@ -47,27 +54,26 @@ msgs += take()
 dead = of_type(msgs, "dead")
 check(dead and dead[0]["left"] == 0 and dead[0]["x"] == fixed(30) and dead[0]["y"] == fixed(30),
       f"a death with the client: dead on the next tick, left 0, where it died: {dead[:1]}")
-check(F.player.controller_type == SPECTATOR and F.player.character is None,
-      "the player is a spectator with no character (the game stands still)")
-check(g.storage.f3d_fallen and g.storage.f3d_fallen.index == 1 and g.storage.f3d_fallen.asked is False,
-      f"the death is kept for the respawn: {g.storage.f3d_fallen}")
+check(F.player.character is None and F.player.ticks_to_respawn == FALLEN_TICKS and F.player.controller_type == GHOST,
+      f"the countdown runs on the tick after the death (10 minutes), the controller is ghost: {F.player.ticks_to_respawn}")
+check(g.storage.f3d_fallen and g.storage.f3d_fallen.index == 1, f"the death is kept for the respawn: {g.storage.f3d_fallen}")
 check(g.storage.f3d.respawn is None, "the bridge makes no character of its own (its own respawn timer stays unset)")
 
-# However long it takes, the bridge doesn't make a character for a spectator, and says it is dead. The
-# client says hello every second (as the real one does), so it stays connected.
+# However long it takes, the bridge doesn't make a character for a player who is down, and says it is dead.
+# The client says hello every second (as the real one does), so it stays connected.
 seen_dead = []
 for _ in range(20):
     send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "pn": "player", "rs": 1})
     tick(60)
     seen_dead += of_type(take(), "dead")
-check(seen_dead and all(d["left"] == 0 for d in seen_dead) and g.storage.f3d.puppet is None
+check(seen_dead and all(d["left"] == 0 for d in seen_dead) and not (g.storage.f3d.puppet and g.storage.f3d.puppet.valid)
       and g.storage.f3d.respawn is None and F.player.character is None and g.F_characters(F.surface) == 0,
-      f"waiting as a spectator: no character made by the bridge in 1200 ticks, always left 0: {seen_dead[:1]}")
+      f"waiting: no character made by the bridge in 1200 ticks, always left 0: {seen_dead[:1]}")
 
-# --- the client's Respawn: the game respawns the player, once --------------------------------------
+# --- the client's Respawn: the countdown is cut to 1, two presses ask once -------------------------
 asks_before = F.respawn_asks or 0
 send({"t": "respawn"})
-send({"t": "respawn"})  # a second press asks nothing more
+send({"t": "respawn"})  # a second press finds the countdown at 1 already, and writes nothing
 tick(2)
 msgs = take()
 new = F.player.character
@@ -81,6 +87,26 @@ check(welcome and welcome[-1]["u"] == new.unit_number and welcome[-1]["x"] == 0,
 check(g.storage.f3d_fallen is None and g.storage.f3d.puppet.unit_number == new.unit_number,
       "respawn: the spectator's record is cleared, and the client plays the new character")
 check(not of_type(msgs, "dead"), "respawn: nothing dead once the character is back")
+
+# --- a refused write is logged once, and the next press asks again and works -------------------------
+die(new)
+tick(1)
+take()
+F.refuse_respawn_writes = True
+send({"t": "respawn"})
+tick(2)
+check(F.player.character is None and g.storage.f3d_fallen is not None and len(logged_refusals()) == 1,
+      f"a refused write: nothing happens, logged once: {len(logged_refusals())}")
+tick(5)
+take()
+check(len(logged_refusals()) == 1, "a refused write is logged once per death, not on every tick")
+F.refuse_respawn_writes = False
+send({"t": "respawn"})
+tick(2)
+take()
+check(F.player.character is not None and F.player.character.valid and g.storage.f3d_fallen is None,
+      "the next press asks again, and the respawn works")
+new = F.player.character
 
 # --- a second death: the corpse is the player's ----------------------------------------------------
 new.teleport(lua.table_from({"x": 20, "y": 20}))
@@ -111,6 +137,24 @@ check(g.storage.f3d.client is None and g.storage.f3d_fallen is None and F.player
       and F.player.character.valid and F.player.character.unit_number != new.unit_number,
       "a client gone while dead: the bridge asks for the respawn, and the player has a character again")
 
+# --- the countdown runs out by itself: one respawn, with the client saying hello and never pressing ---
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "pn": "player", "rs": 1})
+tick(4)
+take()
+alone = F.player.character
+asks_before = F.respawn_asks or 0
+alone.teleport(lua.table_from({"x": 15, "y": 15}))
+die(alone)
+tick(1)
+take()
+for _ in range(FALLEN_TICKS // 300):
+    send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "pn": "player", "rs": 1})
+    tick(300)
+    take()
+check(F.player.character is not None and F.player.character.valid and F.player.character.unit_number != alone.unit_number
+      and g.storage.f3d_fallen is None and (F.respawn_asks or 0) - asks_before == 1,
+      f"the countdown runs out by itself: one respawn, one write of the countdown: {(F.respawn_asks or 0) - asks_before}")
+
 # --- a second surface: a client that connects while dead gets that surface and the place ----------
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1, "pn": "player", "rs": 1})
 tick(4)
@@ -140,12 +184,12 @@ check(F.player.character is not None and g.storage.f3d_fallen is None, "and it r
 fresh_world(multiplayer=True)
 mp_char = spawn("character", 0.5, 0.5, force="player")
 F.make_player(mp_char)
-send({"t": "hello", "v": 1, "sid": "s2", "w": 1})
+send({"t": "hello", "v": 1, "sid": "s2", "w": 1, "rs": 1})
 tick(4)
 take()
 F["raise"]("on_pre_player_died", lua.table_from({"player_index": 1}))
 check(g.storage.f3d_fallen is None and g.storage.f3d.puppet is not None,
-      "multiplayer: on_pre_player_died does nothing; the character stays the bridge's to play")
+      "multiplayer (with rs): on_pre_player_died does nothing; the character stays the bridge's to play")
 
 # --- the game refuses the spectator: its own window, as before ------------------------------------
 fresh_world(multiplayer=False)

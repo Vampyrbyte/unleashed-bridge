@@ -432,25 +432,22 @@ end
 
 -- Single-player, with a client connected that shows a Respawn button (`rs` in its hello): the game's
 -- "You have been defeated" window is not shown. The player becomes a spectator in the same tick the
--- character dies (on_pre_player_died comes before on_entity_died), so the game stands still until the
--- client asks for the respawn. Shared storage (not storage.f3d): {index = player index, tick = the
--- tick it died, asked = true once the respawn was asked for}. Other players' deaths, deaths with no
+-- character dies (on_pre_player_died comes before on_entity_died). Then the game's own respawn
+-- countdown runs (fallen_tick sets it, as a safety net), and the client's button asks for it to end
+-- now (ask_respawn). Shared storage (not storage.f3d): {index = player index, tick = the tick it
+-- died}, plus `warned` once a failed write has been logged. Other players' deaths, deaths with no
 -- client, and deaths with a client that has no button are left to the game.
 function M.on_pre_player_died(event)
   local s = storage.f3d
   if game.is_multiplayer() or event.player_index ~= 1 or not (s.client and s.client.rs) then
     return
   end
-  local fallen = storage.f3d_fallen
-  if fallen and fallen.tick == game.tick then
-    return -- the same death, from another client's pass over the event (session.each_client)
-  end
   local p = game.get_player(1)
   if not (p and p.valid) then
     return
   end
   if pcall(p.set_controller, { type = defines.controllers.spectator }) then
-    storage.f3d_fallen = { index = p.index, tick = game.tick, asked = false }
+    storage.f3d_fallen = { index = p.index, tick = game.tick }
   end
 end
 
@@ -478,22 +475,46 @@ function M.own_corpse(event)
 end
 tracker.bind_corpse_owner(M.own_corpse)
 
--- Asks the game to respawn the spectator once (ticks_to_respawn 1 starts the game's own respawn).
+-- The game's own countdown to a spectator's respawn when nobody asks, in ticks (10 minutes). The
+-- player also comes back in a save opened without this mod, and after a while with nobody at the button.
+local FALLEN_TICKS = 36000
+
+-- The spectator's ticks_to_respawn, or nil when none runs (or it can't be read).
+local function countdown_of(p)
+  local ok, left = pcall(function() return p.ticks_to_respawn end)
+  return ok and left or nil
+end
+
+-- Writes the spectator's countdown. A failed write is logged once per death.
+local function set_countdown(fallen, p, ticks)
+  local ok, err = pcall(function() p.ticks_to_respawn = ticks end)
+  if not ok and not fallen.warned then
+    fallen.warned = true
+    log("[unleashed-bridge] respawn: the game refused ticks_to_respawn " .. tostring(ticks) .. ": " .. tostring(err))
+  end
+end
+
+-- Asks the game to respawn the spectator now (ticks_to_respawn 1), unless a shorter countdown runs.
+-- Nothing remembers an ask: a failed write is tried again by the next ask (the client's button).
 local function ask_respawn()
   local fallen = storage.f3d_fallen
-  if not fallen or fallen.asked then
+  if not fallen then
     return
   end
   local p = game.get_player(fallen.index)
-  if p and p.valid then
-    pcall(function() p.ticks_to_respawn = 1 end)
+  if not (p and p.valid) or p.character then
+    return
   end
-  fallen.asked = true
+  local left = countdown_of(p)
+  if left == nil or left > 1 then
+    set_countdown(fallen, p, 1)
+  end
 end
 
--- Each tick: the spectator's respawn is cleared once the player has a character again or is gone.
--- With no client left that shows a Respawn button (it timed out or said goodbye, was replaced by one
--- without, or the save was opened without it), nobody would ask, so the respawn is asked for here.
+-- Each tick: the spectator's record is cleared once the player has a character again or is gone. While
+-- it has none, the game's countdown is set if nothing runs (the safety net). With no client left that
+-- shows a Respawn button (it timed out or said goodbye, was replaced by one without, or the save was
+-- opened without it), nobody would press it, so the respawn is asked for here.
 function M.fallen_tick()
   local fallen = storage.f3d_fallen
   if not fallen then
@@ -503,6 +524,9 @@ function M.fallen_tick()
   if not (p and p.valid) or p.character then
     storage.f3d_fallen = nil
     return
+  end
+  if countdown_of(p) == nil then
+    set_countdown(fallen, p, FALLEN_TICKS)
   end
   local client = storage.f3d.client
   if not (client and client.rs) or game.is_multiplayer() then

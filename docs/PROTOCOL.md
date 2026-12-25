@@ -275,7 +275,7 @@ new port takes over the session, as before.
 | `eq_take` | `kind`, `u`?, `x`, `y`, `ti`? | The equipment covering grid cell `x`, `y` back into main inventory slot `ti` when that is empty, else wherever it fits |
 | `eq_move` | `kind`, `u`?, `x`, `y`, `tx`, `ty` | The equipment covering `x`, `y` moves so its top left is at `tx`, `ty` |
 | `eq_toggle` | `kind`?, `u`?, `what` (`roboport` or `movement`), `on` (0/1) | Factorio's Alt+F (personal roboport: `allow_dispatching_robots`) and Alt+E (exoskeletons: the grid's `inhibit_movement_bonus`) |
-| `respawn` | | The death screen's Respawn button: a spectator (single-player, see below) is respawned by the game, once. A player waiting on it respawns now. The bridge's own character respawns by itself when its time is up |
+| `respawn` | | The death screen's Respawn button: a spectator (single-player, see below) is respawned by the game now (its countdown is cut to 1). A player waiting on it respawns now. The bridge's own character respawns by itself when its time is up |
 | `set_panel` | `u`, `text`?, `icon`?, `show`?, `chart`?, `msgs`? | The open display panel's text and icon (a signal, `{}` none), always show in Alt-mode and show in chart (0/1), and its messages `[{text, icon, cond}, ...]`; see "Circuit network" |
 | `set_cc` | `u`, `f` | The open entity's circuit and logistic connection settings: `{field: value}` with any of `gui.cc.f`'s fields; see "Circuit network" |
 | `set_color` | `u`, `c` | The open lamp's, train stop's, locomotive's or spidertron's colour, `[r, g, b]` in 0-255 |
@@ -626,14 +626,18 @@ own character (no player, or standing in for one who is away) waits the characte
 death on a platform), with an empty inventory: what it carried is in its corpse, as in Factorio.
 
 In single-player with a client connected that says `rs` 1 in its `hello`, the game's "You have been
-defeated" window is not shown: on `on_pre_player_died` the player becomes a spectator, so the game
-stands still and the client's own death screen asks for the respawn (`respawn`). The game then
-respawns the player by its own rules (`ticks_to_respawn`, at the force's spawn), and the corpse is
-the player's. Until then `dead` has `left` 0. Without a client, or with one that doesn't say `rs`,
-the game's window is shown as before. If the client that said `rs` goes while the player is a
-spectator (goodbye or timeout, or replaced by one that doesn't say it), or the save is opened
-without it, the bridge asks for the respawn, so nobody is left a spectator. `on_player_died` isn't raised for other mods
-in that case; `on_player_respawned` is. Multiplayer is as before.
+defeated" window is not shown: on `on_pre_player_died` the player becomes a spectator, and the game's
+own respawn countdown runs (`ticks_to_respawn`, 36000 ticks, from the tick after the death; the
+controller is then `ghost`, and the game shows no window). The client's death screen asks for the
+respawn (`respawn`): the bridge sets the countdown to 1, so the game respawns the player at once, at
+the force's spawn, and the corpse is the player's. Until then `dead` has `left` 0, whatever the
+countdown says. A refused write is tried again by the next `respawn`, and logged once per death. The
+countdown is the safety net: a player nobody presses for respawns by itself when it runs out. Without
+a client, or with one that doesn't say `rs`, the game's window is shown as before. If the client that
+said `rs` goes while the player is dead (goodbye or timeout, or replaced by one that doesn't say it),
+or the save is opened without it, the bridge asks for the respawn, so nobody waits for a button that
+isn't there. `on_player_died` isn't raised for other mods in that case; `on_player_respawned` is.
+Multiplayer is as before.
 
 `pl` lists the game's players for Factorio's players window; the client puts each connected
 player's name, in their colour, over their character (a mover). Old clients ignore these

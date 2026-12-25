@@ -5328,7 +5328,7 @@ function F.make_player(character)
     raise("on_player_respawned", { player_index = 1 })
   end
   F.respawn_check = function()
-    if respawn_at and controller == defines.controllers.spectator and game.tick >= respawn_at then
+    if respawn_at and controller ~= defines.controllers.character and game.tick >= respawn_at then
       respawn_now()
     end
   end
@@ -5485,12 +5485,23 @@ function F.make_player(character)
         return
       end
       if k == "ticks_to_respawn" then
-        -- nil does nothing (measured); N >= 1 starts the game's respawn, only from a spectator.
+        if F.refuse_respawn_writes then
+          error("ticks_to_respawn refused (the harness)")
+        end
+        -- Measured in 2.1: nil does nothing, except that it respawns at once while a countdown runs.
         if v == nil then
+          if respawn_at then
+            respawn_now()
+          end
           return
         end
-        assert(controller == defines.controllers.spectator, "ticks_to_respawn: set from a spectator in the fake")
+        -- Measured in 2.1: a positive number from the spectator shows no window, counts down, and makes
+        -- the controller `ghost` (0). At 0 the game respawns the player.
+        assert(controller ~= defines.controllers.character, "ticks_to_respawn: a character has no countdown")
         assert(type(v) == "number" and v >= 1, "ticks_to_respawn: 1 or more")
+        if controller == defines.controllers.spectator then
+          controller = defines.controllers.ghost
+        end
         respawn_at = game.tick + v
         F.respawn_asks = (F.respawn_asks or 0) + 1
         return
