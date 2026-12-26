@@ -6,6 +6,7 @@
 
 local transport = require("scripts.transport")
 local puppet = require("scripts.puppet")
+local inventory = require("scripts.inventory")
 
 local M = {}
 
@@ -264,8 +265,8 @@ function M.tick()
     return
   end
   count_crafts(c, s)
-  -- A craft or cancel sends the queue and the counts now, so the client shows them at once. The
-  -- queue is not sent again below in the same tick.
+  -- A craft or cancel sends the queue, the counts and the slots (the ingredients taken or given
+  -- back) now, so the client shows them at once. The queue is not sent again below in the same tick.
   local changed = s.craft_changed
   s.craft_changed = nil
   if game.tick % DETAILS_INTERVAL == 0 or s.rdet_sig == nil then
@@ -274,6 +275,7 @@ function M.tick()
   if changed then
     send_queue(c, s)
     send_craftable(c, s)
+    inventory.send_slots_now()
   elseif game.tick % CRAFTABLE_INTERVAL == 0 then
     send_craftable(c, s)
   end

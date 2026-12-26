@@ -2138,6 +2138,26 @@ send({"t": "cancel_craft", "i": 1, "n": 200})
 tick(2)
 cq = of_type(take(), "cq")
 check([m["l"] for m in cq] == [[]], f"CR0: a cancel that empties the queue sends the empty queue once, in its tick: {cq}")
+# The counts and the slots go out with it. The fake's crafts take no ingredients, so the plates change
+# by hand just before the command; the next 30th tick is far enough off not to be what sends them.
+for spread_jobs in (True, False):
+    g.settings["global"]["f3d-spread-jobs"] = lua.table_from({"value": spread_jobs})
+    for what, cmd in (("craft", {"t": "craft", "recipe": "iron-gear-wheel", "n": 5}),
+                      ("cancel", {"t": "cancel_craft", "i": 1, "n": 5})):
+        tick(31)
+        while g.game.tick % 30 != 5:
+            tick(1)
+        take()
+        puppet.get_main_inventory().insert(lua.table_from({"name": "iron-plate", "count": 2}))
+        plates = puppet.get_main_inventory().get_item_count("iron-plate")
+        send(cmd)
+        tick(4)
+        msgs = take()
+        counts = [dict(map(tuple, m["l"])).get("iron-gear-wheel") for m in of_type(msgs, "craftable")]
+        shown = [sum(slot[1] for slot in m["l"]["main"] if slot and slot[0] == "iron-plate") for m in of_type(msgs, "slots")]
+        check(counts == [plates // 2] and shown == [plates],
+              f"CR0: a {what} sends the counts and the slots at once (spread jobs {spread_jobs}): {counts}, {shown}, {plates} plates")
+g.settings["global"]["f3d-spread-jobs"] = lua.table_from({"value": True})
 # A craft with nothing to make it from: the message as before, and no flag.
 lua.execute("F_begin_crafting = storage.f3d.puppet.begin_crafting; storage.f3d.puppet.begin_crafting = function() return 0 end")
 aligned()
