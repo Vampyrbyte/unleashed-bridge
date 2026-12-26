@@ -1853,9 +1853,150 @@ tick(2)
 take()
 check(guns.get_item_count("pistol") == had_guns + 1,
       f"xfer with nothing open: a gun goes to the gun slots ({had_guns} -> {guns.get_item_count('pistol')})")
-send({"t": "xfer", "from": "main", "fi": slot_of(main_slots(), "coal") or 1, "k": "stack"})
-tick(2)
-check(any("Nowhere" in m["text"] for m in of_type(take(), "msg")), "xfer with nothing open: other items stay")
+# IV0: with nothing open, what the gun, ammo and armour slots don't take goes to the trash.
+trash = puppet.get_inventory(g.defines.inventory.character_trash)
+IV0_ITEMS = ("transport-belt", "iron-gear-wheel", "firearm-magazine", "coal", "iron-plate", "yumako")
+iv0_start = {n: (inv.get_item_count(n), trash.get_item_count(n)) for n in IV0_ITEMS}  # put back at the end
+
+
+def trash_list():
+    send({"t": "hello", "v": 1, "sid": "s1", "w": 1})  # keep-alive: the fake session ends 600 ticks after a hello
+    g.storage.f3d.slots_sig = None
+    tick(31)
+    msgs = of_type(take(), "slots")
+    return msgs[-1]["l"]["trash"] if msgs else []
+
+
+def xfer_now(role, fi, kind):
+    send({"t": "hello", "v": 1, "sid": "s1", "w": 1})  # keep-alive
+    send({"t": "xfer", "from": role, "fi": fi, "k": kind})
+    tick(2)
+    return take()
+
+
+def empty_main_slot():
+    return main_slots().index(0) + 1
+
+
+def fill_main(i, name, n):
+    inv[i].set_stack(lua.table_from({"name": name, "count": n}))
+
+
+def items_total():
+    return sum(c["count"] for c in to_py(inv.get_contents()) + to_py(trash.get_contents()))
+
+
+coal_at = slot_of(main_slots(), "coal")
+coal_n = inv.get_item_count("coal")
+msgs = xfer_now("main", coal_at, "stack")
+check(coal_n > 0 and trash.get_item_count("coal") == coal_n and inv.get_item_count("coal") == 0
+      and not any("Nowhere" in m["text"] for m in of_type(msgs, "msg")),
+      f"xfer with nothing open: other items go to the trash ({coal_n} coal): {trash.get_item_count('coal')}")
+# Belts to the trash and back.
+inv.insert(lua.table_from({"name": "transport-belt", "count": 30}))
+belts0, trash_belts0 = inv.get_item_count("transport-belt"), trash.get_item_count("transport-belt")
+belt_at = slot_of(main_slots(), "transport-belt")
+belt_n = main_slots()[belt_at - 1][1]
+xfer_now("main", belt_at, "stack")
+check(trash.get_item_count("transport-belt") == trash_belts0 + belt_n and inv.get_item_count("transport-belt") == belts0 - belt_n,
+      f"IV0: belts to the trash: {belt_n} moved")
+xfer_now("trash", slot_of(trash_list(), "transport-belt"), "stack")
+check(inv.get_item_count("transport-belt") == belts0 and trash.get_item_count("transport-belt") == trash_belts0,
+      "IV0: and back from the trash to the main inventory")
+# Half (the smaller half, 17 of 35) and all-half over four stacks of 10, 10, 10 and 5 (17 of 35).
+inv.remove(lua.table_from({"name": "iron-gear-wheel", "count": 9999}))
+gear_at = empty_main_slot()
+fill_main(gear_at, "iron-gear-wheel", 35)
+gears_trash0 = trash.get_item_count("iron-gear-wheel")
+xfer_now("main", gear_at, "half")
+check(trash.get_item_count("iron-gear-wheel") == gears_trash0 + 17, f"IV0: half, the smaller half to the trash: {trash.get_item_count('iron-gear-wheel') - gears_trash0}")
+inv.remove(lua.table_from({"name": "iron-gear-wheel", "count": 9999}))
+for n, at in zip((10, 10, 10, 5), [i + 1 for i, v in enumerate(main_slots()) if v == 0][:4]):
+    fill_main(at, "iron-gear-wheel", n)
+gears_trash0 = trash.get_item_count("iron-gear-wheel")
+xfer_now("main", slot_of(main_slots(), "iron-gear-wheel"), "allhalf")
+check(trash.get_item_count("iron-gear-wheel") == gears_trash0 + 17 and inv.get_item_count("iron-gear-wheel") == 18,
+      f"IV0: allhalf over 10, 10, 10, 5 moves 17: {trash.get_item_count('iron-gear-wheel') - gears_trash0}")
+inv.remove(lua.table_from({"name": "iron-gear-wheel", "count": 9999}))
+# Ctrl+click on an empty slot with nothing open moves nothing, and says nothing.
+total0 = items_total()
+msgs = xfer_now("main", empty_main_slot(), "all")
+check(items_total() == total0 and not any("Nowhere" in m["text"] for m in of_type(msgs, "msg")),
+      "IV0: all from an empty slot with nothing open moves nothing")
+# The ammo slots: a magazine goes to a free one, and to the trash once they are full.
+ammo = puppet.get_inventory(g.defines.inventory.character_ammo)
+# The gun slots are the fake's own tables: copied here, and put back after the test.
+ammo_snap = lua.eval("function(e) local s, out = F.slots[e].ammo, {} for i = 1, #s do out[i] = {name = s[i].name, count = s[i].count, ammo = s[i].ammo} end return out end")(puppet)
+ammo_free_mags0 = ammo.get_item_count("firearm-magazine")
+inv.insert(lua.table_from({"name": "firearm-magazine", "count": 5}))
+mags0 = inv.get_item_count("firearm-magazine")
+mag_at = slot_of(main_slots(), "firearm-magazine")
+mag_n = main_slots()[mag_at - 1][1]
+xfer_now("main", mag_at, "stack")
+check(ammo.get_item_count("firearm-magazine") == ammo_free_mags0 + mag_n and inv.get_item_count("firearm-magazine") == mags0 - mag_n,
+      f"IV0: ammo to a free ammo slot: {ammo_free_mags0} -> {ammo.get_item_count('firearm-magazine')}, main {mags0} -> {inv.get_item_count('firearm-magazine')}")
+ammo.insert(lua.table_from({"name": "firearm-magazine", "count": 1000}))
+inv.insert(lua.table_from({"name": "firearm-magazine", "count": 5}))
+mags_trash0 = trash.get_item_count("firearm-magazine")
+xfer_now("main", slot_of(main_slots(), "firearm-magazine"), "stack")
+check(trash.get_item_count("firearm-magazine") == mags_trash0 + 5,
+      f"IV0: ammo with no free ammo slot goes to the trash: {trash.get_item_count('firearm-magazine') - mags_trash0}")
+# A full trash takes nothing: "Nowhere to put that", the belts stay.
+trash.insert(lua.table_from({"name": "iron-plate", "count": 2000}))
+check(trash.is_full(), "IV0: the trash full of plates")
+inv.insert(lua.table_from({"name": "transport-belt", "count": 5}))
+belts0 = inv.get_item_count("transport-belt")
+msgs = xfer_now("main", slot_of(main_slots(), "transport-belt"), "stack")
+check(inv.get_item_count("transport-belt") == belts0 and any("Nowhere" in m["text"] for m in of_type(msgs, "msg")),
+      "IV0: a full trash takes nothing and says so")
+trash.remove(lua.table_from({"name": "iron-plate", "count": 9999}))
+# Parts keep the item's own data: half of a spoiling stack is as fresh in the trash as it was.
+def trash_slots_of(name):
+    return [trash[j] for j in range(1, 11) if trash[j].valid_for_read and trash[j].name == name]
+
+
+fi_yu = empty_main_slot()
+inv[fi_yu].set_stack(lua.table_from({"name": "yumako", "count": 10}))
+inv[fi_yu].spoil_percent = 0.4
+xfer_now("main", fi_yu, "half")
+spoiled = [s for s in trash_slots_of("yumako") if s.spoil_percent == 0.4]
+check(len(spoiled) == 1 and spoiled[0].count == 5 and inv[fi_yu].count == 5 and inv[fi_yu].spoil_percent == 0.4,
+      f"IV0: half of a spoiling stack to the trash keeps its spoilage ({[s.spoil_percent for s in trash_slots_of('yumako')]})")
+# A whole stack over two target slots: the same item's room first (5 here), then an empty slot.
+inv[fi_yu].set_stack(lua.table_from({"name": "yumako", "count": 30}))
+inv[fi_yu].spoil_percent = 0.4
+trash.remove(lua.table_from({"name": "yumako", "count": 9999}))
+free_j = next(j for j in range(1, 11) if not trash[j].valid_for_read)
+trash[free_j].set_stack(lua.table_from({"name": "yumako", "count": 45}))  # room for 5 more here
+xfer_now("main", fi_yu, "stack")
+check(trash.get_item_count("yumako") == 75 and not inv[fi_yu].valid_for_read and trash[free_j].count == 50,
+      f"IV0: parts over several target slots add up: the room first, then an empty slot: {trash.get_item_count('yumako')} of 75")
+# A nearly full trash takes only what fits: one slot of plates with 97 places left.
+trash.insert(lua.table_from({"name": "iron-plate", "count": 2000}))
+trash.remove(lua.table_from({"name": "iron-plate", "count": 97}))
+fi_pl = empty_main_slot()
+inv[fi_pl].set_stack(lua.table_from({"name": "iron-plate", "count": 100}))
+pl_trash0 = trash.get_item_count("iron-plate")
+xfer_now("main", fi_pl, "stack")
+check(trash.get_item_count("iron-plate") == pl_trash0 + 97 and inv[fi_pl].valid_for_read and inv[fi_pl].count == 3,
+      f"IV0: a nearly full trash takes only what fits: {trash.get_item_count('iron-plate') - pl_trash0} of 100")
+trash.remove(lua.table_from({"name": "iron-plate", "count": 9999}))
+# No trash slots (the character has none in this game): the same message, nothing moves.
+saved_trash = g.defines.inventory.character_trash
+g.defines.inventory.character_trash = None
+msgs = xfer_now("main", slot_of(main_slots(), "transport-belt"), "stack")
+check(inv.get_item_count("transport-belt") == belts0 and any("Nowhere" in m["text"] for m in of_type(msgs, "msg")),
+      "IV0: with no trash slots, other items stay: Nowhere to put that")
+g.defines.inventory.character_trash = saved_trash
+for name, (inv0, trash0) in iv0_start.items():  # the counts the block found, as they were
+    for where, n0 in ((inv, inv0), (trash, trash0)):
+        d = where.get_item_count(name) - n0
+        if d > 0:
+            where.remove(lua.table_from({"name": name, "count": d}))
+        elif d < 0:
+            where.insert(lua.table_from({"name": name, "count": -d}))
+lua.eval("function(e, out) local s = F.slots[e].ammo; for i = 1, #s do s[i] = out[i] and out[i].name and {name = out[i].name, count = out[i].count, ammo = out[i].ammo} or {} end end")(puppet, ammo_snap)
+main_slots()  # the slots sent for the restored ammo, here and not in the checks after
 send(open_cmd(box))
 tick(2)
 take()
@@ -1876,6 +2017,11 @@ tick(2)
 qb = of_type(take(), "qb")
 check(len(qb) == 3 and qb[-1]["l"][0] == "transport-belt" and qb[-1]["l"][1] == "" and qb[-1]["held"] == "transport-belt"
       and qb[-1]["sel"] == 1 and qb[-1]["p"] == 2, f"quickbar: set, select (held item), page; unknown items refused: {qb[-1:]}")
+# Without a quickbar player the rows follow the first row's page (pg: 2, 3, 4, 5); a row above the first is refused.
+check(qb[-1]["pg"] == [2, 3, 4, 5], f"quickbar: without a player each row follows the first row's page: {qb[-1].get('pg')}")
+send({"t": "qb_page", "p": 7, "r": 3})
+tick(2)
+check(not of_type(take(), "qb"), "quickbar: a row above the first changes nothing without a quickbar player")
 
 # --- recipe details, craftable counts, the crafting queue -------------------------------------------
 g.storage.f3d.rdet_sig = None
@@ -1965,6 +2111,63 @@ send({"t": "hello", "v": 1, "sid": "s1", "w": 1})  # keep-alive
 tick(300)
 cq = of_type(take(), "cq")
 check([m["l"] for m in cq] == [[]], f"an empty queue is sent again every 5 s: {cq}")
+
+# CR0: a craft or a cancel sends the queue (and the counts) in the tick it is handled, not on the
+# interval. The commands go in 5 ticks before a 10th tick, so the interval alone would be 5 ticks late.
+def aligned():
+    """Ticks on to five ticks before a 10th tick, and what was sent so far taken."""
+    while g.game.tick % 10 != 5:
+        tick(1)
+    take()
+
+
+aligned()
+send({"t": "craft", "recipe": "iron-gear-wheel", "n": 250})  # the fake queues what is asked: 250 at once
+tick(2)
+cq = of_type(take(), "cq")
+check(cq and cq[-1]["l"] == [[1, "iron-gear-wheel", 250, 0]],
+      f"CR0: a craft of 250 (over the old cap of 100) sends the queue in its own tick: {cq[-1:]}")
+check(g.storage.f3d.craft_changed is None, "CR0: the flag is cleared once the tick has sent")
+aligned()
+send({"t": "cancel_craft", "i": 1, "n": 50})
+tick(2)
+cq = of_type(take(), "cq")
+check(cq and cq[-1]["l"] == [[1, "iron-gear-wheel", 200, 0]], f"CR0: a cancel sends the queue in its own tick: {cq[-1:]}")
+aligned()
+send({"t": "cancel_craft", "i": 1, "n": 200})
+tick(2)
+cq = of_type(take(), "cq")
+check([m["l"] for m in cq] == [[]], f"CR0: a cancel that empties the queue sends the empty queue once, in its tick: {cq}")
+# The counts and the slots go out with it. The fake's crafts take no ingredients, so the plates change
+# by hand just before the command; the next 30th tick is far enough off not to be what sends them.
+for spread_jobs in (True, False):
+    g.settings["global"]["f3d-spread-jobs"] = lua.table_from({"value": spread_jobs})
+    for what, cmd in (("craft", {"t": "craft", "recipe": "iron-gear-wheel", "n": 5}),
+                      ("cancel", {"t": "cancel_craft", "i": 1, "n": 5})):
+        tick(31)
+        while g.game.tick % 30 != 5:
+            tick(1)
+        take()
+        puppet.get_main_inventory().insert(lua.table_from({"name": "iron-plate", "count": 2}))
+        plates = puppet.get_main_inventory().get_item_count("iron-plate")
+        send(cmd)
+        tick(4)
+        msgs = take()
+        counts = [dict(map(tuple, m["l"])).get("iron-gear-wheel") for m in of_type(msgs, "craftable")]
+        shown = [sum(slot[1] for slot in m["l"]["main"] if slot and slot[0] == "iron-plate") for m in of_type(msgs, "slots")]
+        check(counts == [plates // 2] and shown == [plates],
+              f"CR0: a {what} sends the counts and the slots at once (spread jobs {spread_jobs}): {counts}, {shown}, {plates} plates")
+g.settings["global"]["f3d-spread-jobs"] = lua.table_from({"value": True})
+# A craft with nothing to make it from: the message as before, and no flag.
+lua.execute("F_begin_crafting = storage.f3d.puppet.begin_crafting; storage.f3d.puppet.begin_crafting = function() return 0 end")
+aligned()
+send({"t": "craft", "recipe": "iron-gear-wheel", "n": 5})
+tick(2)
+msgs = take()
+lua.execute("storage.f3d.puppet.begin_crafting = F_begin_crafting")
+check(any("Missing ingredients for iron-gear-wheel" in t for t in texts(msgs)) and not of_type(msgs, "cq"),
+      f"CR0: a craft with nothing to make it from sends the message and no queue: {texts(msgs)}")
+check(g.storage.f3d.craft_changed is None, "CR0: a craft with nothing to make it from sets no flag")
 
 # Finished hand-crafts go into the production statistics (2.1.23 leaves a player-less character's
 # out, and with them "craft an item" research triggers such as the lab for red science, issue #7).
