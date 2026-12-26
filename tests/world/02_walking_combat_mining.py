@@ -2112,6 +2112,43 @@ tick(300)
 cq = of_type(take(), "cq")
 check([m["l"] for m in cq] == [[]], f"an empty queue is sent again every 5 s: {cq}")
 
+# CR0: a craft or a cancel sends the queue (and the counts) in the tick it is handled, not on the
+# interval. The commands go in 5 ticks before a 10th tick, so the interval alone would be 5 ticks late.
+def aligned():
+    """Ticks on to five ticks before a 10th tick, and what was sent so far taken."""
+    while g.game.tick % 10 != 5:
+        tick(1)
+    take()
+
+
+aligned()
+send({"t": "craft", "recipe": "iron-gear-wheel", "n": 250})  # the fake queues what is asked: 250 at once
+tick(2)
+cq = of_type(take(), "cq")
+check(cq and cq[-1]["l"] == [[1, "iron-gear-wheel", 250, 0]],
+      f"CR0: a craft of 250 (over the old cap of 100) sends the queue in its own tick: {cq[-1:]}")
+check(g.storage.f3d.craft_changed is None, "CR0: the flag is cleared once the tick has sent")
+aligned()
+send({"t": "cancel_craft", "i": 1, "n": 50})
+tick(2)
+cq = of_type(take(), "cq")
+check(cq and cq[-1]["l"] == [[1, "iron-gear-wheel", 200, 0]], f"CR0: a cancel sends the queue in its own tick: {cq[-1:]}")
+aligned()
+send({"t": "cancel_craft", "i": 1, "n": 200})
+tick(2)
+cq = of_type(take(), "cq")
+check([m["l"] for m in cq] == [[]], f"CR0: a cancel that empties the queue sends the empty queue once, in its tick: {cq}")
+# A craft with nothing to make it from: the message as before, and no flag.
+lua.execute("F_begin_crafting = storage.f3d.puppet.begin_crafting; storage.f3d.puppet.begin_crafting = function() return 0 end")
+aligned()
+send({"t": "craft", "recipe": "iron-gear-wheel", "n": 5})
+tick(2)
+msgs = take()
+lua.execute("storage.f3d.puppet.begin_crafting = F_begin_crafting")
+check(any("Missing ingredients for iron-gear-wheel" in t for t in texts(msgs)) and not of_type(msgs, "cq"),
+      f"CR0: a craft with nothing to make it from sends the message and no queue: {texts(msgs)}")
+check(g.storage.f3d.craft_changed is None, "CR0: a craft with nothing to make it from sets no flag")
+
 # Finished hand-crafts go into the production statistics (2.1.23 leaves a player-less character's
 # out, and with them "craft an item" research triggers such as the lab for red science, issue #7).
 lua.eval("function() for i = #F.flowed, 1, -1 do F.flowed[i] = nil end end")()
