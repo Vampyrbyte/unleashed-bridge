@@ -473,6 +473,14 @@ check(F.quickbar[12] == "transport-belt" and player.get_active_quick_bar_page(1)
 send({"t": "qb_set", "i": 12, "item": ""})
 tick(1)
 check(F.quickbar[12] is None, "hybrid: and qb_set \"\" clears a slot")
+# Row 2 has its own page with the player: the game's row changes, the bridge's first row stays on 3.
+send({"t": "qb_page", "p": 4, "r": 2})
+tick(1)
+qb = of_type(take(), "qb")
+pg = qb[-1].get("pg") if qb else None
+check(pg == [3, 4, 3, 4] and player.get_active_quick_bar_page(2) == 4 and player.get_active_quick_bar_page(1) == 3,
+      f"hybrid: a row above the first changes its own page, the first stays: {pg}")
+take()
 player.set_quick_bar_slot(1, 5, "wood")
 tick(31)
 qb = of_type(take(), "qb")
