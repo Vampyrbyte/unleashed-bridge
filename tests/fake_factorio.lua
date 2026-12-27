@@ -128,6 +128,10 @@ F = {
   game_surfaces = {}, -- game.surfaces: index -> LuaSurface
   trains = {}, -- id -> LuaTrain, for game.train_manager
   segments = setmetatable({}, { __mode = "k" }), -- entity -> {fluid, capacity, id?, box?}: its pipeline (fluid segment)
+  -- entity -> the filter of its pipeline (get_fluid_segment_filter), a {name} table; set by the harness.
+  segment_filters = setmetatable({}, { __mode = "k" }),
+  -- entity -> {[box index] = {{entity, index}, ...}}: a pump's or boiler's get_fluid_box_neighbours; set by the harness.
+  box_neighbours = setmetatable({}, { __mode = "k" }),
   -- entity -> {[storage] = {filter = fluid name, conns = {PipeConnection, ...}}}: a crafting machine's fluid storages'
   -- filters and connections (get_fluid_filter, get_fluid_box_pipe_connections), set by the harness (L10).
   fluid_conns = setmetatable({}, { __mode = "k" }),
@@ -490,6 +494,8 @@ local entity_protos = {
     inserter_pickup_position = { 0, -1 }, inserter_drop_position = { 0, 1.2 },
     get_inserter_rotation_speed = function() return 0.04 end, get_inserter_extension_speed = function() return 0.1 end }),
   -- 2.x lists each pipe connection's position for all four directions (north first).
+  -- A fluid pump (its box is set by the harness; it has no segment of its own).
+  pump = entity_proto("pump", "pump", 1, 2, { rotatable = true }),
   ["offshore-pump"] = entity_proto("offshore-pump", "offshore-pump", 1, 2, { rotatable = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
       positions = { { x = 0, y = -0.5 }, { x = 0.5, y = 0 }, { x = 0, y = 0.5 }, { x = -0.5, y = 0 } } } } } } }),
@@ -2653,6 +2659,10 @@ local function make_entity(surface, params)
       return { left_top = { x = p.x + b.left_top.x, y = p.y + b.left_top.y },
         right_bottom = { x = p.x + b.right_bottom.x, y = p.y + b.right_bottom.y } }
     end
+    data.get_fluid_segment_filter = function(i)
+      storage_index(i)
+      return F.segment_filters[data.self]
+    end
     data.clear_fluid_segment_fluid = function(i)
       storage_index(i)
       local old = boxes[i]
@@ -2669,6 +2679,19 @@ local function make_entity(surface, params)
         local left = f.amount - spec.amount
         boxes[spec.index] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
       end
+    end
+  end
+  -- A pump's or boiler's boxes: no segment (each box is its own), their neighbours from F.box_neighbours,
+  -- and clear_fluid(i) empties one. Their boxes come with F.set_fluid (the count grows with them).
+  if proto.type == "pump" or proto.type == "boiler" then
+    data.has_fluid_segment = function() return false end
+    data.get_fluid_box_neighbours = function(i)
+      local byBox = F.box_neighbours[data.self] or {}
+      return byBox[i] or {}
+    end
+    data.clear_fluid = function(i)
+      storage_index(i)
+      boxes[i] = nil
     end
   end
   -- (L10) A crafting machine's storages' filters and connections, from the harness (F.fluid_conns).

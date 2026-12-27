@@ -281,7 +281,7 @@ new port takes over the session, as before.
 | `set_color` | `u`, `c` | The open lamp's, train stop's, locomotive's or spidertron's colour, `[r, g, b]` in 0-255 |
 | `set_vehicle` | `u`, `lbl`?, `wo`?, `wi`? | The open spidertron's name (`entity_label`) and auto targeting without / with a gunner (0/1) |
 | `set_artillery` | `u`, `on` | The open artillery turret's or wagon's "Auto targeting" (0/1) |
-| `flush` | `u`, `pipe` | The open storage tank's or pipe's flush buttons: `pipe: 0` empties the entity (`remove_fluid`), `pipe: 1` its whole fluid segment (`clear_fluid_segment_fluid`) |
+| `flush` | `u`, `pipe`, `f`? | The open storage tank's or pipe's flush buttons: `pipe: 0` empties the entity (`remove_fluid`), `pipe: 1` its whole fluid segment (`clear_fluid_segment_fluid`), `pipe: 2` the whole fluid system (`fluid_system.lua`: every segment and box joined to its first box, each emptied with `clear_fluid_segment_fluid` or `clear_fluid`), only of fluid `f` when `f` is a string (the name of a fluid in the system) |
 | `set_lamp` | `u`, `ao` | The open lamp's "Always on" (0/1) |
 | `set_desc` | `u`, `text` | The open combinator's description |
 | `set_speaker` | `u`, `vol`?, `mode`?, `poly`?, `vctl`?, `vsig`?, `inst`?, `note`?, `pitch`?, `stop`?, `al`? | The open programmable speaker, in `gui.spk`'s shape (`al` may hold any of its keys) |
@@ -1088,6 +1088,14 @@ machines) and `temp` (whole °C, for entities with a heat buffer or heat energy 
 protocol version stays 1. The client (`wires.gd`) draws a wire listed by both ends once, owned by the
 end with the lower unit number, attached at the pole's `connection_points` (scaled to 3D).
 
+### Fluid system
+
+`fluid_system.lua` walks the fluid system of a tank's or pipe's first fluid box: its pipeline (the
+segment, one step however many pipes), the pumps, valves and other machine boxes joined to it, and
+the pipelines on their other side, but not through a machine from one box to another (a boiler's steam
+is not in its water's system). It looks at at most 300 entities (each time an area search finds one),
+then gives up: `s` is left out. `tk.s` is read at most once a second per open window.
+
 ## Factorio's world controls
 
 A player's cursor, clipboard, undo history and statistics GUI belong to the player; the bridge's
@@ -1132,7 +1140,7 @@ order, each over its ammo slot) and `veh`: `{grid (0/1: it has an equipment grid
 spidertron's name), at ([without gunner, with gunner], 0/1: a spidertron's auto targeting)}`. An
 artillery turret or wagon has `art` (auto targeting, 0/1). A storage tank, pipe or pipe-to-ground has
 `pl`: `[fluid or "", amount, capacity]`, the fluid segment its fluid box is in (Factorio's "Pipeline
-contents"). A combinator has `desc` (its description). Lamps, train stops,
+contents"). A storage tank, pipe or pipe-to-ground also has `tk`: `{f (the fluid: its own, else its pipeline's, else the pipeline's filter, else ""), a and c (its own amount and capacity, amounts in thousandths), pa and pc (its pipeline's), t (the temperature in tenths of the fluid that gave f; absent for a filter or none), s?: [[fluid, thousandths], ...] the fluid system's contents, the most first (absent when nil: too many entities to walk). Its system is worked out at most once a second}`, see "Fluid system" below. A combinator has `desc` (its description). Lamps, train stops,
 locomotives and spidertrons have `col` (`[r, g, b]`, 0-255) and a lamp `ao` (always on, 0/1); a pump `pf` (its fluid filter, `""` none); a turret
 `tgt`: `{l: [entity names], ign (0/1)}`; a programmable speaker `spk`: `{vol (0-1), mode (local,
 surface, global), poly, vctl (volume controlled by signal), vsig, inst, note (from 0), pitch (signal
