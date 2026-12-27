@@ -535,7 +535,7 @@ function M.flush(e, cmd)
   end
   local f = e.get_fluid(1)
   if f and f.amount > 0 then
-    e.remove_fluid({ index = 1, amount = f.amount })
+    e.remove_fluid(1, f.amount)
   end
 end
 

@@ -3,14 +3,28 @@
 -- box, walked with the game's own segment and neighbour queries. A pipeline is one step however many
 -- pipes it has, and a machine's other box is not part of the system.
 
-local registry = require("scripts.registry")
-
 local M = {}
 
 -- Most entities looked at in one walk (each time the area searches find them); past it the walk gives up.
 local LIMIT = 300
 -- Types that make up a pipeline themselves: they are reached through their segments, never by an area search.
 local PIPES = { pipe = true, ["pipe-to-ground"] = true, ["storage-tank"] = true, ["infinity-pipe"] = true }
+
+-- The names of the entities an area search looks for: every prototype with a fluid box, but for the pipes. The
+-- prototypes don't change while the game runs, so the list is made once a load.
+local searched
+local function searched_names()
+  if not searched then
+    searched = {}
+    for name, proto in pairs(prototypes.entity) do
+      local ok, boxes = pcall(function() return proto.fluidbox_prototypes end)
+      if ok and boxes and #boxes > 0 and not PIPES[proto.type] then
+        searched[#searched + 1] = name
+      end
+    end
+  end
+  return searched
+end
 
 -- The id of the fluid segment box i of an entity is in, or nil when it has none.
 local function segment_of(ent, i)
@@ -56,12 +70,7 @@ function M.walk(e)
   if box_count(e) < 1 then
     return nil
   end
-  local types = {}
-  for _, t in ipairs(registry.fluid_types()) do
-    if not PIPES[t] then
-      types[#types + 1] = t
-    end
-  end
+  local names = searched_names()
   local seen, queue, out = {}, {}, {}
   local looked = 0
   -- Adds box i of `ent` once: a pipeline by its segment's id, a box by its unit number and index.
@@ -82,10 +91,10 @@ function M.walk(e)
     head = head + 1
     if node.seg then
       -- A pipeline joins the boxes beside it (widened by a tile) that have no segment of their own.
-      if #types > 0 then
+      if #names > 0 then
         local bb = node.e.get_fluid_segment_extent_bounding_box(node.i)
         local area = { { bb.left_top.x - 1, bb.left_top.y - 1 }, { bb.right_bottom.x + 1, bb.right_bottom.y + 1 } }
-        local found = node.e.surface.find_entities_filtered({ area = area, type = types })
+        local found = node.e.surface.find_entities_filtered({ area = area, name = names, limit = LIMIT - looked + 1 })
         looked = looked + #found
         if looked > LIMIT then
           return nil

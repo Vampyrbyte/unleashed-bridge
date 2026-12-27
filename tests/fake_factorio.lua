@@ -495,7 +495,8 @@ local entity_protos = {
     get_inserter_rotation_speed = function() return 0.04 end, get_inserter_extension_speed = function() return 0.1 end }),
   -- 2.x lists each pipe connection's position for all four directions (north first).
   -- A fluid pump (its box is set by the harness; it has no segment of its own).
-  pump = entity_proto("pump", "pump", 1, 2, { rotatable = true }),
+  pump = entity_proto("pump", "pump", 1, 2, { rotatable = true,
+    fluidbox_prototypes = { { pipe_connections = {} } } }),
   ["offshore-pump"] = entity_proto("offshore-pump", "offshore-pump", 1, 2, { rotatable = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
       positions = { { x = 0, y = -0.5 }, { x = 0.5, y = 0 }, { x = 0, y = 0.5 }, { x = -0.5, y = 0 } } } } } } }),
@@ -2670,14 +2671,13 @@ local function make_entity(surface, params)
       boxes[i] = nil
       return old
     end
-    data.remove_fluid = function(spec)
-      assert(type(spec) == "table" and type(spec.index) == "number" and type(spec.amount) == "number",
-        "remove_fluid{index, amount}")
-      storage_index(spec.index)
-      local f = boxes[spec.index]
+    data.remove_fluid = function(i, amount)
+      assert(type(i) == "number" and type(amount) == "number", "remove_fluid(index, amount)")
+      storage_index(i)
+      local f = boxes[i]
       if f then
-        local left = f.amount - spec.amount
-        boxes[spec.index] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
+        local left = f.amount - amount
+        boxes[i] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
       end
     end
   end
