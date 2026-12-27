@@ -7,6 +7,7 @@
 
 local transport = require("scripts.transport")
 local puppet = require("scripts.puppet")
+local inventory = require("scripts.inventory")
 
 local M = {}
 
@@ -48,14 +49,49 @@ local function round(v)
   return math.floor((tonumber(v) or 0) + 0.5)
 end
 
+-- The roboports the grid holds, for the owner's logistic cell: {out, limit, spots, side}, or nil when
+-- there is no cell or no roboport. Robots out and the limit come from the cell's network (0 without one).
+local function roboport_info(owner, g)
+  local cell = get(owner, "logistic_cell")
+  if not cell then
+    return nil
+  end
+  local found, spots = false, 0
+  for _, eq in pairs(g.equipment) do
+    if eq.type == "roboport-equipment" then
+      found = true
+      local proto = get(eq, "prototype")
+      local lp = proto and get(proto, "logistic_parameters")
+      spots = spots + (tonumber(lp and get(lp, "charging_station_count")) or 0)
+    end
+  end
+  if not found then
+    return nil
+  end
+  local out, limit = 0, 0
+  local net = get(cell, "logistic_network")
+  if net then
+    limit = round(get(net, "robot_limit"))
+    out = math.max(0, round(get(net, "all_construction_robots")) - round(get(cell, "stationed_construction_robot_count")))
+  end
+  return { out = out, limit = limit, spots = spots, side = round(2 * (tonumber(get(cell, "construction_radius")) or 0)) }
+end
+
 -- {t = "eq", ...}: the grid's size and every piece of equipment with its energy and shield, and
--- the grid's totals. A missing grid is w = h = 0.
+-- the grid's totals. A missing grid is w = h = 0. With a grid: the solar output (sol, W), the owner's
+-- logistics-while-moving switch (lm, when it has one) and the roboports (rp, see roboport_info).
 local function grid_message(kind, owner, g)
   local msg = { t = "eq", kind = kind, u = owner and owner.unit_number or 0, w = 0, h = 0, l = {} }
   if not g then
     return msg
   end
   msg.w, msg.h = g.width, g.height
+  msg.sol = round((tonumber(get(g, "max_solar_energy")) or 0) * 60)
+  local lm = get(owner, "enable_logistics_while_moving")
+  if type(lm) == "boolean" then
+    msg.lm = lm and 1 or 0
+  end
+  msg.rp = roboport_info(owner, g)
   local night = 0
   for _, eq in pairs(g.equipment) do
     local name = eq.name
@@ -96,7 +132,10 @@ end
 
 -- What changes the picture: energy and shields in hundredths of their maximum.
 local function signature(msg)
-  local parts = { msg.kind, msg.u, msg.w, msg.h, msg.sh or "", msg.mvon or "", msg.rb or "", msg.nv or "",
+  local rp = msg.rp
+  local rps = rp and table.concat({ rp.out, rp.limit, rp.spots, rp.side }, "/") or ""
+  local parts = { msg.kind, msg.u, msg.w, msg.h, msg.sh or "", msg.msh or "", msg.mvon or "", msg.rb or "", msg.nv or "",
+    msg.mv or "", msg.mbat or "", msg.sol or "", msg.lm or "", rps,
     math.floor((msg.bat or 0) * 100 / math.max(1, msg.mbat or 1)) }
   for _, r in ipairs(msg.l) do
     parts[#parts + 1] = table.concat({ r[1], r[2], r[3], r[6], r[11],
@@ -211,16 +250,98 @@ local function changed()
   storage.f3d.info_sig = nil
 end
 
--- {kind, u?, fi, x?, y?}: equipment from main inventory slot fi into the grid at x, y (without a
--- position: the first place it fits, like Shift+click in Factorio).
+-- The name of a stack's or piece's quality ("normal" when it has none).
+local function quality_name(obj)
+  local q = get(obj, "quality")
+  return q and q.name or "normal"
+end
+
+-- Takes one from a main inventory stack.
+local function take_one(stack)
+  if stack.count > 1 then
+    stack.count = stack.count - 1
+  else
+    stack.clear()
+  end
+end
+
+-- Half of n, rounded down, at least 1.
+local function half(n)
+  return math.max(1, math.floor(n / 2))
+end
+
+-- The main inventory slot an equipment command means: slot fi when it holds the item named (any
+-- item when none is named), else the first slot that does. nil when there is none.
+local function slot_for(main, fi, name)
+  local function holds(k)
+    return k >= 1 and k <= #main and main[k].valid_for_read and (not name or main[k].name == name)
+  end
+  if holds(fi) then
+    return fi
+  end
+  if name then
+    for k = 1, #main do
+      if holds(k) then
+        return k
+      end
+    end
+  end
+  return nil
+end
+
+-- m 2 to 5: the whole stack of slot fi (2), half of it (3), all of its item and quality in the main
+-- inventory (4) or half of those (5). Pieces go in one at a time at the first place each fits, from
+-- slot fi first, then the other slots with the same item and quality; it stops at the first that
+-- has no room. Returns how many went in.
+local function put_stack(g, main, fi, eq_name, m)
+  local st = main[fi]
+  local name, q = st.name, quality_name(st)
+  local slots, total = { fi }, st.count
+  for k = 1, #main do
+    if k ~= fi and main[k].valid_for_read and main[k].name == name and quality_name(main[k]) == q then
+      slots[#slots + 1] = k
+      total = total + main[k].count
+    end
+  end
+  local want = total
+  if m == 2 then
+    want = st.count
+  elseif m == 3 then
+    want = half(st.count)
+  elseif m == 5 then
+    want = half(total)
+  end
+  local done = 0
+  for _, k in ipairs(slots) do
+    local s = main[k]
+    while done < want and s.valid_for_read and s.name == name and quality_name(s) == q do
+      local ok, placed = pcall(g.put, { name = eq_name, quality = q })
+      if not (ok and placed) then
+        return done
+      end
+      take_one(s)
+      done = done + 1
+    end
+  end
+  return done
+end
+
+-- {kind, u?, fi, i?, x?, y?, m?}: equipment from main inventory slot fi into the grid at x, y
+-- (without a position: the first place it fits, like Shift+click in Factorio). With i (an item's
+-- name) the slot is the first one holding it when fi doesn't. m: 1 (or absent) one piece; 2 to 5 the
+-- stack, half, all or half of all (put_stack), x and y ignored.
 function M.put(cmd)
   local c, g = grid_for(cmd)
   if not g then
     return puppet.message("No equipment grid")
   end
   local main = c.get_main_inventory()
-  local fi = math.floor(tonumber(cmd.fi) or 0)
-  if not (main and fi >= 1 and fi <= #main and main[fi].valid_for_read) then
+  if not main then
+    return
+  end
+  local name = cmd.i and tostring(cmd.i) or nil
+  local fi = slot_for(main, math.floor(tonumber(cmd.fi) or 0), name)
+  if not fi then
     return
   end
   local stack = main[fi]
@@ -228,41 +349,61 @@ function M.put(cmd)
   if not eq then
     return puppet.message("That isn't equipment")
   end
-  local q = get(stack, "quality")
-  local spec = { name = eq.name, quality = q and q.name or "normal" }
-  spec.position = position_of(cmd, "x", "y")
-  local ok, placed = pcall(g.put, spec)
-  if not (ok and placed) then
-    return puppet.message("No room for that in the grid")
-  end
-  if stack.count > 1 then
-    stack.count = stack.count - 1
+  local m = math.floor(tonumber(cmd.m) or 1)
+  if m >= 2 and m <= 5 then
+    if put_stack(g, main, fi, eq.name, m) == 0 then
+      return puppet.message("No room for that in the grid")
+    end
   else
-    stack.clear()
+    local spec = { name = eq.name, quality = quality_name(stack) }
+    spec.position = position_of(cmd, "x", "y")
+    local ok, placed = pcall(g.put, spec)
+    if not (ok and placed) then
+      return puppet.message("No room for that in the grid")
+    end
+    take_one(stack)
   end
   changed()
   puppet.send_inventory_now()
+  inventory.send_slots_now()
 end
 
--- {kind, u?, x, y, ti?}: takes the equipment at x, y into the main inventory (slot ti when it is
--- empty, else wherever it fits; what doesn't fit goes on the ground).
-function M.take(cmd)
-  local c, g = grid_for(cmd)
-  local at = position_of(cmd, "x", "y")
-  if not (g and at) then
-    return
+-- The pieces of the clicked one's name and quality, the clicked one first, then by y and then x.
+-- Ghosts are left out.
+local function same_pieces(g, clicked)
+  local name, q = clicked.name, quality_name(clicked)
+  local rest = {}
+  for _, eq in ipairs(g.equipment) do
+    local same_spot = eq.position.x == clicked.position.x and eq.position.y == clicked.position.y
+    if eq.type ~= "equipment-ghost" and not same_spot and eq.name == name and quality_name(eq) == q then
+      rest[#rest + 1] = eq
+    end
   end
-  local eq = g.get(at)
-  if not eq then
-    return
+  table.sort(rest, function(a, b)
+    if a.position.y ~= b.position.y then
+      return a.position.y < b.position.y
+    end
+    return a.position.x < b.position.x
+  end)
+  table.insert(rest, 1, clicked)
+  return rest
+end
+
+-- Takes one piece out of the grid into the main inventory (slot ti when it is empty, else wherever
+-- it fits; what doesn't fit goes on the ground). With `check`, only while the inventory can take
+-- its item (the prototype's take_result). Returns whether it went out.
+local function take_piece(c, g, eq, ti, check)
+  local proto = get(eq, "prototype")
+  local result = proto and get(proto, "take_result")
+  if check and not c.can_insert({ name = result and result.name or eq.name, count = 1, quality = quality_name(eq) }) then
+    return false
   end
   local ok, item = pcall(g.take, { equipment = eq })
   if not (ok and item) then
-    return puppet.message("Can't take that out")
+    return false
   end
   local stack = { name = item.name, count = item.count or 1, quality = item.quality or "normal" }
   local main = c.get_main_inventory()
-  local ti = math.floor(tonumber(cmd.ti) or 0)
   local done = 0
   if main and ti >= 1 and ti <= #main and not main[ti].valid_for_read and main[ti].set_stack(stack) then
     done = stack.count
@@ -275,8 +416,53 @@ function M.take(cmd)
       pcall(function() c.surface.spill_item_stack({ position = c.position, stack = stack }) end)
     end
   end
+  return true
+end
+
+-- {kind, u?, x, y, m?, ti?}: takes the equipment at x, y into the main inventory. m absent: as
+-- before. m 1: that piece, only while the inventory can take it (into slot ti when it is empty).
+-- m 2: every piece of its name and quality; m 3: half of them, rounded up. Ghosts are left out, and
+-- with m a piece is taken only while the inventory can take it; "Inventory full" when none came out.
+function M.take(cmd)
+  local c, g = grid_for(cmd)
+  local at = position_of(cmd, "x", "y")
+  if not (g and at) then
+    return
+  end
+  local clicked = g.get(at)
+  if not clicked then
+    return
+  end
+  local ti = math.floor(tonumber(cmd.ti) or 0)
+  if cmd.m == nil then
+    if not take_piece(c, g, clicked, ti, false) then
+      return puppet.message("Can't take that out")
+    end
+  else
+    local m = math.floor(tonumber(cmd.m) or 1)
+    if clicked.type == "equipment-ghost" then
+      return
+    end
+    local list = { clicked }
+    local n = 1
+    if m == 2 or m == 3 then
+      list = same_pieces(g, clicked)
+      n = m == 2 and #list or math.floor((#list + 1) / 2)
+    end
+    local done = 0
+    for k = 1, n do
+      if not take_piece(c, g, list[k], m == 1 and ti or 0, true) then
+        break
+      end
+      done = done + 1
+    end
+    if done == 0 then
+      puppet.message("Inventory full")
+    end
+  end
   changed()
   puppet.send_inventory_now()
+  inventory.send_slots_now()
 end
 
 -- {kind, u?, x, y, tx, ty}: moves the equipment at x, y so its top left is at tx, ty.
@@ -301,8 +487,9 @@ function M.move(cmd)
   changed()
 end
 
--- {what = "roboport" | "movement", on = 0/1}: Factorio's Alt+F and Alt+E toggles, on the
--- character (or the vehicle the command names with kind "veh").
+-- {what = "roboport" | "movement" | "logistics", on = 0/1}: Factorio's Alt+F and Alt+E toggles, on the
+-- character (or the vehicle the command names with kind "veh"). "logistics" is the owner's
+-- enable_logistics_while_moving.
 function M.toggle(cmd)
   local c, g, owner = grid_for(cmd)
   if not c then
@@ -314,6 +501,8 @@ function M.toggle(cmd)
     pcall(function() owner.allow_dispatching_robots = on end)
   elseif what == "movement" and g then
     pcall(function() g.inhibit_movement_bonus = not on end)
+  elseif what == "logistics" then
+    pcall(function() owner.enable_logistics_while_moving = on end)
   end
   changed()
 end

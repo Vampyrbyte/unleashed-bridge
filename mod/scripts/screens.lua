@@ -499,6 +499,8 @@ function M.open(cmd)
   end
   s.screen = { entity = e, unit = e.unit_number, sent = 0, due = game.tick, remote = remote or nil,
     ai = alt_mode.TYPES[e.type] and select(3, alt_mode.state(e)) or nil }
+  -- The grids go again on the next tick, so the vehicle's grid comes with its window.
+  s.eq_sent = {}
   -- Mods that show their own window for a machine listen for on_gui_opened (as_player.lua).
   if not remote then
     as_player.opened(c, e)

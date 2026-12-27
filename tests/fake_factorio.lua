@@ -829,7 +829,9 @@ local equipment_protos = {
   ["battery-equipment"] = { type = "battery-equipment", w = 1, h = 2, max_energy = 20000000 },
   ["exoskeleton-equipment"] = { type = "movement-bonus-equipment", w = 2, h = 4, max_energy = 400000, movement = 0.3 },
   ["night-vision-equipment"] = { type = "night-vision-equipment", w = 2, h = 2, max_energy = 120000 },
-  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000 },
+  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000, charging = 6 },
+  -- 60 kW peak (1000 J a tick) per panel, as the grid's max_solar_energy sums them.
+  ["solar-panel-equipment"] = { type = "solar-panel-equipment", w = 1, h = 1, max_energy = 0, solar = 1000 },
 }
 for name, e in pairs(equipment_protos) do
   e.name = name
@@ -1667,6 +1669,21 @@ local function make_inventory(size)
   end
   inv.is_empty = function()
     return next(slots) == nil
+  end
+  -- Whether the whole stack fits (LuaInventory.can_insert): room in the stacks of its item and
+  -- quality, then in the empty slots.
+  inv.can_insert = function(stack)
+    local quality = quality_of(stack)
+    local left = stack.count or 1
+    for i = 1, size do
+      local slot = slots[i]
+      if slot and slot.name == stack.name and slot.quality == quality then
+        left = left - (stack_size(stack.name) - slot.count)
+      elseif not slot then
+        left = left - stack_size(stack.name)
+      end
+    end
+    return left <= 0
   end
   -- (Every slot taken: the alerts' platform storage check, alerts.lua.)
   inv.is_full = function()
@@ -2551,6 +2568,8 @@ local function make_entity(surface, params)
     shooting_target = true, commandable = true, chain_signal_state = true, item_request_proxy = true, max_health = true,
     -- A character's hub and cargo pod (LuaControl), nil when it sits in neither.
     hub = true, cargo_pod = true, cargo_pod_origin = true,
+    -- A roboport's logistic cell and a vehicle's logistics switch, nil when the test sets none.
+    logistic_cell = true, enable_logistics_while_moving = true,
   }
   local writable = {
     amount = true, walking_state = true, direction = true, health = true, riding_state = true,
@@ -2568,6 +2587,7 @@ local function make_entity(surface, params)
     cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
+    enable_logistics_while_moving = true, logistic_cell = "harness",
     ignore_unprioritised_targets = true,
     mirroring = true, use_filters = true, inserter_filter_mode = true, inserter_stack_size_override = true,
     inserter_target_pickup_count = true,
@@ -5700,7 +5720,7 @@ function F.make_offline_player(index, name, x, y)
   end
   d.get_requester_point = function() return requester end
   d.insert = function(stack) return main.insert(stack) end
-  d.print = function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
+  d.print =function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
   d.get_quick_bar_slot = function(page, slot)
     local n = quickbar[(page - 1) * 10 + slot]
     return n and { type = "filter", filter = { name = n, quality = "normal" } } or nil
@@ -5884,7 +5904,11 @@ function F.make_grid(w, h)
     local pr = equipment_protos[name]
     local d = { name = name, type = pr.type, position = { x = x, y = y }, shape = { width = pr.w, height = pr.h },
       energy = pr.max_energy / 2, max_energy = pr.max_energy, shield = (pr.max_shield or 0) / 2, max_shield = pr.max_shield or 0,
-      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true }
+      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true,
+      solar = pr.solar or 0,
+      -- The prototype: what taking it out gives (the item of the same name) and a roboport's charging spots.
+      prototype = { name = name, take_result = { name = name },
+        logistic_parameters = pr.charging and { charging_station_count = pr.charging } or nil } }
     return setmetatable({}, {
       __index = function(_, k)
         if d[k] == nil then
@@ -5982,6 +6006,12 @@ function F.make_grid(w, h)
         return n
       elseif k == "inventory_bonus" then
         return 0
+      elseif k == "max_solar_energy" then
+        local n = 0
+        for _, e in ipairs(list) do
+          n = n + e.solar
+        end
+        return n
       end
       error("LuaEquipmentGrid doesn't contain key " .. tostring(k), 2)
     end,
