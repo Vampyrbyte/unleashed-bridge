@@ -1375,3 +1375,115 @@ after_event = take()
 check(of_type(after_event, "del") and len(of_type(after_event, "chunk")) <= (1 if refreshed else 0),
       f"and removed with one, as `del`, no resend (a refresh tick: {refreshed})")
 
+# --- LO0: a vehicle's logistic sections, slot requests and logistic trash (the vehicle's panel) ---
+def slots_of(sec_):
+    """A section's filters from `lc` or `sec`, as {slot: [item, quality, min, max, from, mdc]}."""
+    return {f_[6]: f_[:6] for f_ in sec_["f"]}
+
+
+px, py = g.storage.f3d.puppet.position.x, g.storage.f3d.puppet.position.y
+vcar = spawn("car", px + 3.5, py + 3.5, force="player")
+vtrash_inv = vcar.get_inventory(g.defines.inventory.car_trash)
+send(open_cmd(vcar))
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc") if gui else None
+check(lc and lc["tu"] == 0 and lc["on"] == 1 and lc["sec"] == [] and isinstance(lc.get("gr"), list),
+      f"lc on a car: trash unrequested, its logistics on, no sections, the groups at the opening: {lc}")
+send({"t": "set_section", "u": vcar.unit_number, "i": 0, "g": "Ammo"})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(len(lc.get("sec", [])) == 1 and lc["sec"][0]["g"] == "Ammo" and ["Ammo", 1] in lc.get("gr", []),
+      f"set_section on a car adds a section in a new group, and the groups list counts it: {lc}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 2, "item": "iron-plate", "min": 50, "max": 200})
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 5, "item": "wood", "min": 5})
+tick(2)
+take()
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 3, "item": "iron-plate", "min": 1})
+tick(2)
+msgs = take()
+gui = guis(msgs, vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {2: ["iron-plate", "normal", 50, 200, "", -1], 5: ["wood", "normal", 5, -1, "", -1]},
+      f"set_request sets slots 2 and 5 (a max of none is -1), a slot is kept with its gap: {lc.get('sec')}")
+check("Slot 2 already asks for that" in texts(msgs), f"set_request refuses an item another slot has, with a message: {texts(msgs)}")
+check(3 not in slots_of(lc["sec"][0]), "and slot 3 stays empty")
+send({"t": "set_section", "u": vcar.unit_number, "i": 1, "f": [["iron-plate", "uncommon", 50, 200, "", -1]]})
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 1, "item": "iron-plate", "min": 70})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {1: ["iron-plate", "uncommon", 70, -1, "", -1]},
+      f"an edit of a slot keeps its item's quality: {lc.get('sec')}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 4, "item": "wood", "min": 5})
+tick(1)
+send({"t": "swap_requests", "u": vcar.unit_number, "i": 1, "a": 1, "b": 4})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {4: ["iron-plate", "uncommon", 70, -1, "", -1], 1: ["wood", "normal", 5, -1, "", -1]},
+      f"swap_requests exchanges two used slots, each filter whole: {lc.get('sec')}")
+send({"t": "swap_requests", "u": vcar.unit_number, "i": 1, "a": 1, "b": 9})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {4: ["iron-plate", "uncommon", 70, -1, "", -1], 9: ["wood", "normal", 5, -1, "", -1]},
+      f"swap_requests with an empty slot moves the request and leaves a gap: {lc.get('sec')}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 9})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {4: ["iron-plate", "uncommon", 70, -1, "", -1]},
+      f"set_request without an item clears the slot: {lc.get('sec')}")
+send({"t": "set_chest_logistics", "u": vcar.unit_number, "tu": 1, "on": 0})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(lc.get("tu") == 1 and lc.get("on") == 0, f"set_chest_logistics on a car: trash unrequested and its logistics off: {lc}")
+send({"t": "set_chest_logistics", "u": vcar.unit_number, "tu": 0, "on": 1})
+send({"t": "del_group", "u": vcar.unit_number, "g": "Ammo"})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(lc["sec"][0]["g"] == "" and all(x[0] != "Ammo" for x in lc.get("gr", [])) and lc.get("on") == 1,
+      f"del_group deletes the group, its section keeps its requests and is in no group: {lc}")
+vtrash_inv.insert(lua.table_from({"name": "wood", "count": 3}))
+tick(31)
+gui = guis(take(), vcar)
+slots_ = gui[-1].get("slots", {}) if gui else {}
+check(slots_.get("vtrash", [[]])[0] == ["wood", 3], f"the car's logistic trash is the vtrash slots: {slots_.get('vtrash')}")
+cmain = g.storage.f3d.puppet.get_main_inventory()  # the bridge's character (slice 05 reuses `main`)
+empty_main = next(i for i in range(1, 81) if not cmain[i].valid_for_read)
+wood_before = cmain.get_item_count("wood")
+send({"t": "move", "from": "vtrash", "fi": 1, "to": "main", "ti": empty_main, "u": vcar.unit_number})
+tick(1)
+check(cmain.get_item_count("wood") == wood_before + 3 and vtrash_inv.get_item_count("wood") == 0,
+      f"move takes the vtrash stack into the character's main inventory: {cmain.get_item_count('wood')} from {wood_before}")
+send({"t": "move", "from": "main", "fi": empty_main, "to": "vtrash", "ti": 1, "u": vcar.unit_number})
+tick(1)
+check(vtrash_inv.get_item_count("wood") == 3 and cmain.get_item_count("wood") == wood_before,
+      "and back into the car's trash")
+send({"t": "xfer", "k": "stack", "from": "vtrash", "fi": 1, "u": vcar.unit_number})
+tick(1)
+check(cmain.get_item_count("wood") == wood_before + 3 and vtrash_inv.get_item_count("wood") == 0,
+      "xfer from vtrash goes to the character's main inventory")
+g.game.forces.player.vehicle_logistics = False
+send(open_cmd(vcar))
+tick(2)
+gui = guis(take(), vcar)
+check(gui and gui[-1].get("lc") is None, "no lc for a car while its force has no vehicle logistics")
+g.game.forces.player.vehicle_logistics = True
+F.vehicle_trash_size = 0
+vcar2 = spawn("car", px + 4.5, py + 3.5, force="player")
+F.vehicle_trash_size = None
+send(open_cmd(vcar2))
+tick(2)
+gui = guis(take(), vcar2)
+check(gui and gui[-1].get("lc") is None, "no lc for a car with no trash slots")
+vcar2.destroy()
+send({"t": "close"})
+vcar.destroy()
+tick(1)
+take()
+

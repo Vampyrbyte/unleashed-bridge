@@ -355,7 +355,9 @@ local function send_state(c, e, sc)
   end
   entity_ui.fill(msg, e, kind, list, sc)
   space.fill(msg, e, kind)
-  machine_info.fill(msg, e, kind, space, sc.sent % RECIPE_LIST_EVERY == 0)
+  -- The lists go with every tenth state, and again after a command that may change the groups.
+  machine_info.fill(msg, e, kind, space, sc.sent % RECIPE_LIST_EVERY == 0 or sc.groups_due == true)
+  sc.groups_due = nil
   -- How fast the craft goes, so the client draws the bar on between states (I26).
   if msg.pr then
     local okr, rate = pcall(modules.progress_rate, e)
@@ -445,6 +447,15 @@ function M.refresh()
   if sc then
     sc.due = game.tick
   end
+end
+
+-- As refresh, and the logistic groups go with that state (after a command that may change them).
+function M.refresh_groups()
+  local sc = storage.f3d.screen
+  if sc then
+    sc.groups_due = true
+  end
+  M.refresh()
 end
 
 ---------------------------------------------------------------------------------------------
@@ -673,12 +684,31 @@ end
 
 M.set_requests = chest_command(logistics.set_requests)
 M.set_chest_logistics = chest_command(function(e, cmd)
-  local ok = pcall(machine_info.set_chest_logistics, e, cmd)
+  local ok = pcall(machine_info.set_chest_logistics, e, cmd, space)
   if not ok then
     puppet.message("That chest has no requests")
   end
 end)
 M.set_storage_filter = chest_command(logistics.set_storage_filter)
+
+-- Slot commands on a requester chest's or a vehicle's requests (logistics.lua), on the open screen.
+local function request_command(fn)
+  return function(cmd)
+    local _, e, kind = open_entity(cmd)
+    if not e then
+      return
+    end
+    if kind ~= "container" and kind ~= "vehicle" then
+      return puppet.message("That has no requests")
+    end
+    fn(e, cmd)
+    M.refresh_groups()
+  end
+end
+
+M.set_request = request_command(logistics.set_request)
+M.swap_requests = request_command(logistics.swap_requests)
+M.del_group = request_command(logistics.del_group)
 
 -- Sets an assembler's recipe ("" clears it). Items the machine gives back go to the character.
 function M.set_recipe(cmd)

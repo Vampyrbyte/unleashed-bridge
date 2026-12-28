@@ -214,7 +214,8 @@ defines = strict("defines", {
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
   inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
     inventory_split = 4 }),
-  logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1 }),
+  logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1,
+    car_requester = 2, spidertron_requester = 3 }),
   flow_precision_index = strict("defines.flow_precision_index", {
     five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4, fifty_hours = 5,
     two_hundred_fifty_hours = 6, one_thousand_hours = 7,
@@ -241,6 +242,8 @@ defines = strict("defines", {
     crafter_modules = 4, lab_modules = 3, mining_drill_modules = 2, beacon_modules = 1,
     -- Vehicles' trunks and fuel (ui_actions.lua's fast transfer, N2).
     car_trunk = 2, spider_trunk = 2, fuel = 1, burnt_result = 6,
+    -- Vehicles' logistic trash slots (LO0): index 4 in both (INVENTORY_ROLES).
+    car_trash = 4, spider_trash = 4,
   }),
   rocket_silo_status = strict("defines.rocket_silo_status", {
     building_rocket = 0, create_rocket = 1, lights_blinking_open = 2, doors_opening = 3, doors_opened = 4,
@@ -1173,6 +1176,7 @@ forces.player = setmetatable({
   worker_robots_battery_modifier = 0,
   mining_with_fluid = false, -- the "Uranium mining" research's effect (false on a new map)
   character_logistic_requests = false,
+  vehicle_logistics = true, -- cars and spidertrons have requester points (LO0's tests set it false)
   recipes = {
     ["iron-gear-wheel"] = make_recipe("iron-gear-wheel", true, "crafting", {
       ingredients = { { type = "item", name = "iron-plate", amount = 2 } },
@@ -1215,6 +1219,25 @@ forces.player = setmetatable({
     end
     table.sort(out)
     return out
+  end,
+  -- LuaLogisticGroup: its members are the sections in it.
+  get_logistic_group = function(name)
+    assert(type(name) == "string", "get_logistic_group(name)")
+    assert(F.logistic_groups[name], "no logistic group " .. name)
+    local members = {}
+    for i, sec in ipairs(F.logistic_group_members[name] or {}) do
+      members[i] = sec
+    end
+    return { name = name, members = members }
+  end,
+  -- Deleting a group: its sections keep their requests and are in no group.
+  delete_logistic_group = function(name)
+    assert(type(name) == "string" and F.logistic_groups[name], "delete_logistic_group: no group " .. name)
+    for _, sec in ipairs(F.logistic_group_members[name] or {}) do
+      sec.group = ""
+    end
+    F.logistic_groups[name] = nil
+    F.logistic_group_members[name] = nil
   end,
   is_quality_unlocked = function(q)
     assert(type(q) == "string" and qualities[q], "is_quality_unlocked: a quality name")
@@ -1584,8 +1607,8 @@ local INVENTORY_ROLES = {
   ["logistic-robot"] = { "robot_cargo" },
   ["construction-robot"] = { "robot_cargo" },
   ["cargo-wagon"] = { "cargo" },
-  car = { "fuel", "trunk", "vehicle_ammo" },
-  ["spider-vehicle"] = { nil, "trunk", "vehicle_ammo" },
+  car = { "fuel", "trunk", "vehicle_ammo", "vehicle_trash" },
+  ["spider-vehicle"] = { nil, "trunk", "vehicle_ammo", "vehicle_trash" },
   locomotive = { "fuel" },
   ["ammo-turret"] = { "turret_ammo" },
   ["artillery-turret"] = { "vehicle_ammo" },
@@ -2169,13 +2192,59 @@ end
 -- A section in a group shares its filters with every other section of that group
 -- (F.logistic_groups[name]).
 F.logistic_groups = {}
+-- Each group's sections, in the order they joined (LuaLogisticGroup.members).
+F.logistic_group_members = {}
+local function check_filter(f)
+  assert(f.value and f.value.name and f.value.type and f.value.quality, "a logistic filter needs value {type, name, quality}")
+  assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
+  assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
+end
 local function make_section(group)
-  local filters = group and (F.logistic_groups[group] or {}) or {}
+  -- A section made in a group makes the group when it is new.
+  if group then
+    F.logistic_groups[group] = F.logistic_groups[group] or {}
+  end
+  local filters = group and F.logistic_groups[group] or {}
   local fields = { active = true, multiplier = 1, group = group or "" }
-  return setmetatable({}, {
+  local section
+  -- The group's sections list, with this one in it or out of it.
+  local function join_list(name, add)
+    local list = F.logistic_group_members[name] or {}
+    F.logistic_group_members[name] = list
+    for i = #list, 1, -1 do
+      if list[i] == section then
+        table.remove(list, i)
+      end
+    end
+    if add then
+      list[#list + 1] = section
+    end
+  end
+  -- The filters this section uses now: its group's when it is in one.
+  local function current()
+    return group and (F.logistic_groups[group] or {}) or filters
+  end
+  section = setmetatable({}, {
     __index = function(_, k)
       if k == "filters" then
-        return group and (F.logistic_groups[group] or {}) or filters
+        return current()
+      elseif k == "get_slot" then
+        return function(i) return current()[i] end
+      elseif k == "set_slot" then
+        return function(i, f)
+          check_filter(f)
+          -- Another slot with the item and quality refuses it: its number comes back.
+          local quality = f.value.quality
+          for other, g in pairs(current()) do
+            if other ~= i and g.value and g.value.name == f.value.name and g.value.quality == quality then
+              return other
+            end
+          end
+          current()[i] = f
+          return nil
+        end
+      elseif k == "clear_slot" then
+        return function(i) current()[i] = nil end
       elseif fields[k] ~= nil then
         return fields[k]
       end
@@ -2191,19 +2260,24 @@ local function make_section(group)
         assert(type(v) == "string", "LuaLogisticSection.group is a string")
         if v == "" then
           filters = group and (F.logistic_groups[group] or {}) or filters
+          if group then
+            join_list(group, false)
+          end
           group = nil
         else
           F.logistic_groups[v] = F.logistic_groups[v] or filters
+          if group then
+            join_list(group, false)
+          end
           group = v
+          join_list(v, true)
         end
         fields.group = v
         return
       end
       assert(k == "filters", "LuaLogisticSection: can't write " .. tostring(k))
       for _, f in ipairs(v) do
-        assert(f.value and f.value.name and f.value.type and f.value.quality, "a logistic filter needs value {type, name, quality}")
-        assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
-        assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
+        check_filter(f)
       end
       filters = v
       if group then
@@ -2211,6 +2285,10 @@ local function make_section(group)
       end
     end,
   })
+  if group then
+    join_list(group, true)
+  end
+  return section
 end
 
 -- Something with logistic sections: a requester chest's LuaLogisticSections or the character's
@@ -2231,6 +2309,8 @@ local function make_sections(point)
       elseif k == "remove_section" then
         return function(i)
           assert(sections[i], "remove_section: no section " .. tostring(i))
+          -- Out of its group first, so the group's members are right.
+          sections[i].group = ""
           table.remove(sections, i)
           return true
         end
@@ -3489,6 +3569,18 @@ local function make_entity(surface, params)
   -- vehicle's fuel slot: its burner's inventory.
   if t == "car" or t == "spider-vehicle" then
     invs.trunk = make_inventory(F.trunk_size or 20)
+    -- Logistic trash slots (F.vehicle_trash_size, 10 by default), and the requester point that holds
+    -- the vehicle's sections; none while the force has no vehicle logistics.
+    invs.vehicle_trash = make_inventory(F.vehicle_trash_size or 10)
+    local point = make_sections(true)
+    local member = t == "car" and "car_requester" or "spidertron_requester"
+    data.get_logistic_point = function(i)
+      assert(i == defines.logistic_member_index[member], "get_logistic_point: the vehicle's requester")
+      if forces.player.vehicle_logistics == false then
+        return nil
+      end
+      return point
+    end
   end
   if (t == "car" or t == "locomotive") and data.burner then
     invs.fuel = data.burner.inventory

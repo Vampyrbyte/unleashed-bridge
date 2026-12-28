@@ -234,7 +234,10 @@ new port takes over the session, as before.
 | `spider_q` | `l` | The waypoints of these spidertrons (`spd`), while the remote is held |
 | `set_requests` | `u`, `l` | The open requester or buffer chest's requests: `[[item, min, max (-1 none), quality?], ...]`; see "Logistics" |
 | `set_storage_filter` | `u`, `item` | What the open storage chest takes (`""`: anything) |
-| `set_chest_logistics` | `u`, `tu`?, `rb`? | The open requester or buffer chest's, landing pad's or rocket silo's "Trash unrequested" (`tu`, 1/0) and the requester's "Request from buffer chests" (`rb`, 1/0); see "Machine screens" |
+| `set_chest_logistics` | `u`, `tu`?, `rb`?, `on`? | The open requester or buffer chest's, landing pad's or rocket silo's "Trash unrequested" (`tu`, 1/0) and the requester's "Request from buffer chests" (`rb`, 1/0); a car's or spidertron's `tu` and its logistics switch (`on`, 1/0, its requester point's enabled); see "Machine screens" |
+| `set_request` | `u`, `i`, `s`, `item`?, `min`?, `max`? | The open requester or buffer chest's or vehicle's section `i`, slot `s`: the slot asks for `item` between `min` (at least 0) and `max` (absent: none, never below `min`); without `item` the slot is cleared. A slot keeps its item's quality, comparator, import from and minimum delivery when it already holds the item; else normal quality and "=". An item another slot of the section has is refused with a `msg` naming that slot |
+| `swap_requests` | `u`, `i`, `a`, `b` | The open requester or buffer chest's or vehicle's section `i`: slots `a` and `b` exchange their filters whole (gaps kept); both go back if one would conflict |
+| `del_group` | `u`, `g` | The open requester or buffer chest's or vehicle's force: deletes logistic group `g`; its sections keep their requests, in no group |
 | `land` | | From a platform stopped at a planet (in its hub or beside it), down to its surface in a cargo pod: to the force's landing pad there, else beside its spawn; see "Riding to a platform" |
 | `set_char_requests` | `l`?, `on`?, `trash`? | The character's logistic requests (as `set_requests`), whether they are on (1/0), and auto-trash of unrequested items (1/0) |
 | `set_char_color` | `c` | The character's colour `[r, g, b]` in 0-255 (`LuaEntity.color`), and its player's colour and chat colour when a player plays it; `ccol` answers |
@@ -296,7 +299,7 @@ new port takes over the session, as before.
 | `plat_board` | `i` | `i > 0`: move the character onto platform `i`, which must be stopped at the planet the character is on (where a rocket would take it). `i = 0`: drop from the character's platform to the planet it is stopped at. See "Space platforms" |
 | `smap` | | Asks for the solar system; answered by `smap`. See "Space Age's screens" |
 | `plat_new` | `planet`?, `q`? | A new platform over the planet (default: the character's), waiting for one of the character's starter packs (`create_space_platform`) |
-| `set_section` | `u`, `i` (0 adds one), `del`? 1, `f`?, `g`?, `on`?, `m`? | The open hub's, landing pad's, rocket silo's or requester / buffer chest's logistic section `i` (`g` on an existing section puts it in that logistic group, a new name makes one, `""` takes it out): its filters (`[[item, quality, min, max (-1 none), import from ("" anywhere), minimum delivery (-1 default)], ...]`), group, on/off, multiplier; `del: 1` removes it. `u: 0` is the character's own requester point (its sections in `clog.sec`) |
+| `set_section` | `u`, `i` (0 adds one), `del`? 1, `f`?, `g`?, `on`?, `m`? | The open hub's, landing pad's, rocket silo's, requester / buffer chest's or vehicle's logistic section `i` (`g` on an existing section puts it in that logistic group, a new name makes one, `""` takes it out): its filters (`[[item, quality, min, max (-1 none), import from ("" anywhere), minimum delivery (-1 default)], ...]`, written into slots 1, 2, ... in order), group, on/off, multiplier; `del: 1` removes it. `u: 0` is the character's own requester point (its sections in `clog.sec`) |
 | `set_hub` | `u`, `prov`? 0/1, `pa`? 0/1 | The open hub: provide to other platforms; pause the platform |
 | `set_silo` | `u`, `auto` 0/1 | The open rocket silo: send to orbit automatically |
 | `silo_launch` | `u`, `to` (platform index) | Launch the open silo's ready rocket to a platform orbiting this planet: to its hub, or the starter pack it waits for |
@@ -966,7 +969,7 @@ map (`chart`, `tags`) is per surface too: a map open across the change should be
   commands `set_schedule`, `train_go` and `set_interrupts` on the hub's unit. `sec` is its
   logistic sections, the requests from planets: `[{i, g (group), on, m (multiplier), man (1:
   editable), f: [[item, quality ("" any), min, max (-1 none), import from ("" anywhere), minimum
-  delivery count (-1 default)], ...]}]` (`LuaLogisticSection.filters`), set with `set_section`.
+  delivery count (-1 default), slot], ...]}]` (`LuaLogisticSection.filters`; the slot is the filter's key there, which `set_request` and `swap_requests` address), set with `set_section`.
 - **Rocket silo** (`silo`, inventories `input`, `rocket` (the rocket's cargo) and `trash`): `rk`
   adds `st` (`defines.rocket_silo_status` name), `auto` (send to orbit automatically, 0/1) and
   `to`: `[[platform index, name, state], ...]`, the platforms orbiting this planet that
@@ -1172,7 +1175,12 @@ on for the slots holding it (`get_stored_durability`); `lgs`, the force's logist
 rocket silo's `rw`, `[grams in the rocket, grams it lifts]`; `lc` for requester and buffer chests,
 landing pads and rocket silos: `{tu, rb?, sec}`
 (trash unrequested, the requester's request from buffer chests, its logistic sections as in the
-hub's `sec`; `set_section` edits them on a chest too). With `rl` comes `rg`: `[[group, group order,
+hub's `sec`; `set_section` edits them on a chest too). A car or spidertron with a requester point and
+trash slots (and a force with vehicle logistics) has `lc` `{tu, on, sec, gr?}`: `on` is the point's
+switch, `sec` its sections (the same), and `gr`, `[[group, number of sections], ...]` for the force's
+groups in `get_logistic_groups` order, with the lists (every tenth state, and after a command that may
+change them). Its trash slots are the `vtrash` role (in `inv` and `slots`), which `move` and `xfer`
+use as the other roles: `trash` is always the character's. With `rl` comes `rg`: `[[group, group order,
 subgroup order + " " + subgroup, order], ...]` by recipe, for the recipe chooser's item group tabs.
 A rocket silo also has `recipe` and `pr` (its rocket parts). Old clients ignore all of these.
 

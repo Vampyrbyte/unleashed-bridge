@@ -14,7 +14,9 @@ local M = {}
 
 local TURRETS = { ["ammo-turret"] = "turret_ammo", ["artillery-turret"] = "artillery_turret_ammo",
   ["electric-turret"] = false, ["fluid-turret"] = false }
-local VEHICLES = { car = { "car_trunk", "car_ammo" }, ["spider-vehicle"] = { "spider_trunk", "spider_ammo" } }
+-- A vehicle's trunk, ammo and trash (its logistic trash slots, shown as the "vtrash" role).
+local VEHICLES = { car = { "car_trunk", "car_ammo", "car_trash" },
+  ["spider-vehicle"] = { "spider_trunk", "spider_ammo", "spider_trash" } }
 -- Entities with no inventory worth a screen of its own that Factorio still opens: their status,
 -- energy, fluid and circuit signals.
 local STATUS_ONLY = {
@@ -77,6 +79,13 @@ function M.no_output(kind)
     or kind == "pole" or kind == "panel"
 end
 
+-- A car's or spidertron's trash inventory (its logistic trash slots), or nil.
+function M.vehicle_trash(e)
+  local names = VEHICLES[e.type]
+  local index = names and define_index(names[3])
+  return index and e.get_inventory(index) or nil
+end
+
 -- Adds this module's inventories through add(role, inventory).
 function M.add_inventories(e, kind, add)
   if kind == "turret" then
@@ -88,6 +97,7 @@ function M.add_inventories(e, kind, add)
     local trunk, ammo = define_index(names[1]), define_index(names[2])
     add("trunk", trunk and e.get_inventory(trunk))
     add("car_ammo", ammo and e.get_inventory(ammo))
+    add("vtrash", M.vehicle_trash(e))
   elseif kind == "silo" then
     local index = define_index("crafter_input") or define_index("assembling_machine_input")
     add("input", index and e.get_inventory(index))
