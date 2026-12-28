@@ -270,6 +270,14 @@ msgs = take()
 check(have(chest, "iron-plate", "uncommon") == 1 and have(inv, "iron-plate", "uncommon") == 9
       and have(chest, "iron-plate", "normal") == 0 and "You have no iron-plate" in str(msgs),
       "QL2b Z: with only uncommon plates and no slot held, nothing is dropped")
+
+# Z asking for a normal plate when the slot named holds uncommon ones by now (the slots changed on the way): nothing.
+stale = g.find_slot(inv, "iron-plate", "uncommon")
+send({"t": "drop", "item": "iron-plate", "q": "normal", "x": fixed(2.5), "y": fixed(2.5), "hs": stale})
+tick(2)
+take()
+check(have(chest, "iron-plate", "uncommon") == 1 and have(inv, "iron-plate", "uncommon") == 9,
+      "QL2b Z: a normal plate asked for never takes the uncommon ones in the slot named")
 box.destroy()
 clear_all(inv, "iron-plate")
 
@@ -291,6 +299,12 @@ take()
 check(not built_at(6.5, 6.5, "transport-belt") and have(inv, "transport-belt", "rare") == 5
       and have(inv, "transport-belt", "normal") == 0,
       "QL2b build: without q or a held stack, only rare belts held builds nothing")
+stale = g.find_slot(inv, "transport-belt", "rare")
+send({"t": "build", "item": "transport-belt", "q": "normal", "x": fixed(6.5), "y": fixed(6.5), "d": 0, "hs": stale})
+tick(2)
+take()
+check(not built_at(6.5, 6.5, "transport-belt") and have(inv, "transport-belt", "rare") == 5,
+      "QL2b build: a normal belt asked for never takes the rare ones in the slot named")
 clear_all(inv, "transport-belt")
 
 # An equipment put: slot 0 and no q find only normal pieces; with q they find the rare one.
@@ -303,6 +317,12 @@ tick(2)
 take()
 check(len(grid.equipment) == 0 and have(inv, "battery-equipment", "rare") == 1,
       "QL2b equipment: without q, a rare piece in no slot named is left alone")
+stale = g.find_slot(inv, "battery-equipment", "rare")
+send({"t": "eq_put", "kind": "char", "fi": stale, "i": "battery-equipment", "q": "normal", "x": 0, "y": 0})
+tick(2)
+take()
+check(len(grid.equipment) == 0 and have(inv, "battery-equipment", "rare") == 1,
+      "QL2b equipment: a normal piece asked for never takes the rare one in the slot named")
 send({"t": "eq_put", "kind": "char", "fi": 0, "i": "battery-equipment", "q": "rare", "x": 0, "y": 0})
 tick(2)
 take()
