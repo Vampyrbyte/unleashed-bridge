@@ -67,29 +67,6 @@ local function underground_type(surface, proto, position, direction)
   return "input"
 end
 
--- The quality to build with: the one asked for if the character has it, else normal, else the
--- first the character has (by name, so every peer picks the same).
-local function pick_quality(inventory, item_name, wanted)
-  local have = {}
-  for _, it in pairs(inventory.get_contents()) do
-    if it.name == item_name and it.count > 0 then
-      have[it.quality or "normal"] = true
-    end
-  end
-  if wanted and have[wanted] then
-    return wanted
-  end
-  if have.normal then
-    return "normal"
-  end
-  local names = {}
-  for q in pairs(have) do
-    names[#names + 1] = q
-  end
-  table.sort(names)
-  return names[1]
-end
-
 local function quality_name(e)
   local ok, q = pcall(function() return e.quality.name end)
   return ok and q or "normal"
@@ -465,8 +442,9 @@ end
 
 -- A ghost of the entity for robots to build (Shift+click, or a pipette with none in the
 -- inventory), like a player's; no reach limit and no item needed. Super-forced (Ctrl+Shift+click)
--- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does.
-local function build_ghost(c, proto, position, direction, mirror, super, old, ex)
+-- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does. `quality` is the
+-- ghost's (normal, or nil, leaves it out).
+local function build_ghost(c, proto, position, direction, mirror, super, old, ex, quality)
   local surface = puppet.surface(c)
   -- UM1: when the new exit's tile already holds the underground (or its ghost), that one is the exit: the old one
   -- still goes, so the pair isn't left with two.
@@ -503,6 +481,9 @@ local function build_ghost(c, proto, position, direction, mirror, super, old, ex
     force = c.force, raise_built = true }
   if mirror then
     spec.mirror = true
+  end
+  if quality and quality ~= "normal" then
+    spec.quality = quality
   end
   if proto.type == "underground-belt" then
     if ex == 1 then
@@ -715,9 +696,21 @@ local function build_now(cmd, spot)
     end
   end
   local inventory = c.get_main_inventory()
-  local quality = inventory and pick_quality(inventory, item_name,
-    (cmd.q and tostring(cmd.q)) or puppet.held_quality(inventory, cmd.hs, item_name) or nil)
-  local held = quality and puppet.held_stack(inventory, cmd.hs, item_name, quality) or nil
+  local quality
+  if cmd.ghost == 1 then
+    -- A ghost is in the quality asked for (normal when that is absent or unknown), never the one the hand holds.
+    local asked = cmd.q and tostring(cmd.q)
+    quality = asked and prototypes.quality[asked] and asked or "normal"
+  else
+    -- The quality asked for, else the one the hand holds, else normal. Only that quality is built: when the main
+    -- inventory has none of it (an unknown quality counts as none), nothing is built or taken.
+    local wanted = (cmd.q and tostring(cmd.q)) or puppet.held_quality(inventory, cmd.hs, item_name) or "normal"
+    local known = wanted == "normal" or prototypes.quality[wanted] ~= nil
+    if known and inventory and inventory.get_item_count({ name = item_name, quality = wanted }) > 0 then
+      quality = wanted
+    end
+  end
+  local held = quality and inventory and puppet.held_stack(inventory, cmd.hs, item_name, quality) or nil
   if not quality and cmd.ghost ~= 1 then
     return puppet.message("You have no " .. item_name)
   end
@@ -756,7 +749,7 @@ local function build_now(cmd, spot)
     end
   end
   if cmd.ghost == 1 then
-    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex)
+    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex, quality)
   end
   if distance(c.position, position) > c.build_distance + REACH_SLACK then
     return puppet.message("Out of reach")

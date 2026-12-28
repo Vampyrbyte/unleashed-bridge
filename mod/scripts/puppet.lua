@@ -1184,11 +1184,15 @@ function M.craft(cmd)
   if not (recipe and recipe.enabled) then
     return message("Recipe not available: " .. name)
   end
-  local count = math.max(1, math.min(100, math.floor(tonumber(cmd.n) or 1)))
+  -- begin_crafting makes as many as the ingredients allow, so a large count is no harm.
+  local count = math.max(1, math.min(1000000, math.floor(tonumber(cmd.n) or 1)))
   -- The queue grows here, not by crafting: crafting.lua looks at it afresh (see count_crafts).
   storage.f3d.craft_seen = nil
   if c.begin_crafting({ recipe = name, count = count, silent = true }) == 0 then
     message("Missing ingredients for " .. name)
+  else
+    -- The queue and the counts go out in this tick (crafting.tick), not on their interval.
+    storage.f3d.craft_changed = true
   end
 end
 

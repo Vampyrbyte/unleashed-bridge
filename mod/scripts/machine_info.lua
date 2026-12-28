@@ -101,9 +101,42 @@ local REQUESTER_POINTS = {
   ["rocket-silo"] = "rocket_silo_requester",
 }
 
+-- The force's logistic groups as [[group, number of sections], ...], in the order of
+-- get_logistic_groups.
+local function group_counts(force)
+  local out = {}
+  for _, name in ipairs(try(function() return force.get_logistic_groups() end) or {}) do
+    local members = try(function() return #force.get_logistic_group(name).members end) or 0
+    out[#out + 1] = { name, members }
+  end
+  return out
+end
+
+-- {tu, on, sec, gr?} for a car or spidertron with a requester point and trash slots: "Vehicle
+-- logistics" and its trash unrequested. `gr` (the groups) comes with `with_lists`.
+local function vehicle_logistics(e, space, with_lists)
+  local point = space.vehicle_point(e)
+  local trash = entity_ui.vehicle_trash(e)
+  if not (point and trash and #trash > 0) then
+    return nil
+  end
+  local info = {
+    tu = try(function() return point.trash_not_requested end) and 1 or 0,
+    on = try(function() return point.enabled end) and 1 or 0,
+    sec = space.sections_list(point),
+  }
+  if with_lists then
+    info.gr = group_counts(e.force)
+  end
+  return info
+end
+
 -- {tu (trash unrequested), rb? (request from buffers), sec} for requester and buffer chests, landing
--- pads and rocket silos.
-local function chest_logistics(e, space)
+-- pads and rocket silos; a vehicle's (vehicle_logistics).
+local function chest_logistics(e, space, with_lists)
+  if space.is_vehicle(e) then
+    return vehicle_logistics(e, space, with_lists)
+  end
   local point_name = REQUESTER_POINTS[e.type]
   if not point_name then
     return nil
@@ -229,7 +262,7 @@ function M.fill(msg, e, kind, space, with_lists)
       msg.ld = ld
     end
   end
-  msg.lc = chest_logistics(e, space)
+  msg.lc = chest_logistics(e, space, with_lists)
   if kind == "silo" then
     msg.rw = rocket_weight(e)
   end
@@ -248,9 +281,23 @@ function M.bay_owner(e)
   return owner and owner.valid and owner.unit_number and owner or nil
 end
 
--- {u, tu? 0/1, rb? 0/1}: a requester or buffer chest's "Trash unrequested" and "Request from buffer
--- chests" boxes.
-function M.set_chest_logistics(e, cmd)
+-- {u, tu? 0/1, rb? 0/1, on? 0/1}: a requester or buffer chest's "Trash unrequested" and "Request from
+-- buffer chests" boxes; a vehicle's "Trash unrequested" and its logistics switch (`on`, its point's
+-- enabled).
+function M.set_chest_logistics(e, cmd, space)
+  if space.is_vehicle(e) then
+    local point = space.vehicle_point(e)
+    if not point then
+      error("no vehicle logistics")
+    end
+    if cmd.tu ~= nil then
+      point.trash_not_requested = cmd.tu == 1
+    end
+    if cmd.on ~= nil then
+      point.enabled = cmd.on == 1
+    end
+    return
+  end
   local point_name = REQUESTER_POINTS[e.type]
   if not point_name then
     error("nothing with requests")

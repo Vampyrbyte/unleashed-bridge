@@ -126,21 +126,49 @@ end
 -- Logistic sections (the hub's requests from planets, a landing pad's requests from orbit)
 
 -- One filter: [item, quality ("" any), min, max (-1 none), import from ("" anywhere), minimum
--- delivery count (-1 the default)].
-local function filter_out(f)
+-- delivery count (-1 the default), slot (its key in the section's filters)].
+local function filter_out(f, slot)
   local v = f.value
   if type(v) ~= "table" or not v.name then
     return nil
   end
   return {
     name_of(v.name), name_of(v.quality) or "", math.floor(f.min or 0), f.max and math.floor(f.max) or -1,
-    name_of(f.import_from) or "", f.minimum_delivery_count and math.floor(f.minimum_delivery_count) or -1,
+    name_of(f.import_from) or "", f.minimum_delivery_count and math.floor(f.minimum_delivery_count) or -1, slot,
   }
+end
+
+-- Vehicles with logistic sections: their requester point holds them (a car's or spidertron's), by
+-- entity type.
+local VEHICLE_POINTS = { car = "car_requester", ["spider-vehicle"] = "spidertron_requester" }
+
+-- Whether `e` is a vehicle whose logistic sections are its requester point's.
+function M.is_vehicle(e)
+  return VEHICLE_POINTS[e.type] ~= nil
+end
+
+-- A vehicle's requester point (LuaLogisticPoint), or nil: none while its force has no vehicle
+-- logistics.
+function M.vehicle_point(e)
+  local name = VEHICLE_POINTS[e.type]
+  if not name or try(function() return e.force.vehicle_logistics end) == false then
+    return nil
+  end
+  return try(function() return e.get_logistic_point(defines.logistic_member_index[name]) end)
+end
+
+-- The object an entity's sections are edited on: its logistic sections, or a vehicle's requester
+-- point.
+function M.sections_object(e)
+  if M.is_vehicle(e) then
+    return M.vehicle_point(e)
+  end
+  return try(function() return e.get_logistic_sections() end)
 end
 
 -- [{i, g (group), on, m (multiplier), man (can be edited), f = [filter, ...]}, ...]
 function M.sections_of(e)
-  local secs = try(function() return e.get_logistic_sections() end)
+  local secs = M.sections_object(e)
   if not secs then
     return nil
   end
@@ -160,8 +188,9 @@ function M.sections_list(secs)
     if manual == false then
       rec.man = 0
     end
-    for _, f in pairs(sec.filters or {}) do
-      local entry = filter_out(f)
+    -- Keys are the filters' slot numbers; a gap between slots is kept.
+    for slot, f in pairs(sec.filters or {}) do
+      local entry = filter_out(f, slot)
       if entry and #rec.f < MAX_FILTERS then
         rec.f[#rec.f + 1] = entry
       end
@@ -195,7 +224,11 @@ end
 
 -- {u, i (section index, 0 adds one), del? 1, f? [filters], g? group, on? 0/1, m? multiplier}
 function M.set_section(e, cmd)
-  M.write_section(e.get_logistic_sections(), cmd)
+  local secs = M.sections_object(e)
+  if not secs then
+    error("no logistic sections")
+  end
+  M.write_section(secs, cmd)
 end
 
 -- set_section on anything with add_section / get_section / remove_section (an entity's
@@ -244,6 +277,119 @@ function M.write_section(secs, cmd)
   local m = tonumber(cmd.m)
   if m and m >= 0 then
     sec.multiplier = m
+  end
+end
+
+-- Another slot of `sec` that holds `name` in `quality`, or nil. A section can't ask for an item twice.
+local function conflict_of(sec, slot, name, quality)
+  for other, f in pairs(sec.filters or {}) do
+    local v = f.value
+    if other ~= slot and v and name_of(v.name) == name and (name_of(v.quality) or "normal") == quality then
+      return other
+    end
+  end
+  return nil
+end
+
+-- Puts filter `f` in slot `slot` of `sec` unless another slot has its item. Returns the conflicting
+-- slot's number when there is one (nothing is set then), or nil.
+local function put_filter(sec, slot, f)
+  local other = conflict_of(sec, slot, name_of(f.value.name), name_of(f.value.quality) or "normal")
+  if other then
+    return other
+  end
+  local r = sec.set_slot(slot, f)
+  return type(r) == "number" and r or nil
+end
+
+-- Slot `slot` asks for `item` between `min` and `max` (nil for none). A slot that holds the item
+-- keeps its quality and comparator as they are, nil included; otherwise they are normal and "=".
+-- The API needs a concrete quality with "=" when min is above 0, so then a nil quality or a comparator
+-- other than "=" becomes the held quality (or normal) with "=". Returns the conflicting slot's number,
+-- or nil.
+local function set_slot(sec, slot, item, min, max)
+  local old = sec.get_slot(slot)
+  local held = old and old.value and name_of(old.value.name) == item
+  local quality, comparator = "normal", "="
+  if held then
+    quality, comparator = name_of(old.value.quality), old.value.comparator
+  end
+  if (min or 0) > 0 and (comparator ~= "=" or quality == nil) then
+    quality, comparator = quality or "normal", "="
+  end
+  local f = { value = { type = "item", name = item, quality = quality, comparator = comparator }, min = min, max = max }
+  if held then
+    f.import_from = old.import_from
+    f.minimum_delivery_count = old.minimum_delivery_count
+  end
+  return put_filter(sec, slot, f)
+end
+
+-- {i, s, item?, min?, max?}: slot s of section i asks for an item (min at least 0; max absent for
+-- none, never below min). Without an item the slot is cleared.
+function M.write_request(secs, cmd)
+  local sec = secs.get_section(math.floor(tonumber(cmd.i) or 0))
+  if not sec then
+    return puppet.message("No such section")
+  end
+  local slot = math.floor(tonumber(cmd.s) or 0)
+  if slot < 1 then
+    return puppet.message("No such slot")
+  end
+  if type(cmd.item) ~= "string" or cmd.item == "" then
+    sec.clear_slot(slot)
+    return
+  end
+  if not prototypes.item[cmd.item] then
+    return puppet.message("No such item")
+  end
+  local min = math.max(0, math.floor(tonumber(cmd.min) or 0))
+  local max = tonumber(cmd.max)
+  if max and max >= 0 then
+    max = math.max(min, math.floor(max))
+  else
+    max = nil
+  end
+  local other = set_slot(sec, slot, cmd.item, min, max)
+  if other then
+    puppet.message("Slot " .. other .. " already asks for that")
+  end
+end
+
+-- {i, a, b}: exchanges slots a and b of section i, each filter whole. Both are cleared before either
+-- is set; if one would conflict, both go back as they were.
+function M.write_swap(secs, cmd)
+  local sec = secs.get_section(math.floor(tonumber(cmd.i) or 0))
+  if not sec then
+    return puppet.message("No such section")
+  end
+  local a, b = math.floor(tonumber(cmd.a) or 0), math.floor(tonumber(cmd.b) or 0)
+  if a < 1 or b < 1 or a == b then
+    return
+  end
+  local fa, fb = sec.get_slot(a), sec.get_slot(b)
+  sec.clear_slot(a)
+  sec.clear_slot(b)
+  local other = (fb and fb.value and put_filter(sec, a, fb)) or (fa and fa.value and put_filter(sec, b, fa))
+  if other then
+    sec.clear_slot(a)
+    sec.clear_slot(b)
+    if fa and fa.value then
+      sec.set_slot(a, fa)
+    end
+    if fb and fb.value then
+      sec.set_slot(b, fb)
+    end
+    return puppet.message("Slot " .. other .. " already asks for that")
+  end
+end
+
+-- {g}: deletes a logistic group of the force; its sections keep their requests.
+function M.write_del_group(force, cmd)
+  local name = type(cmd.g) == "string" and cmd.g or ""
+  local ok = name ~= "" and pcall(function() force.delete_logistic_group(name) end)
+  if not ok then
+    puppet.message("That group can't be deleted")
   end
 end
 
@@ -836,7 +982,8 @@ end
 function M.add_handlers(handlers, screens)
   handlers.smap = M.smap_request
   handlers.plat_new = M.new_platform
-  handlers.set_section = screens.space_command({ hub = true, pad = true, container = true, silo = true }, M.set_section, "That has no requests")
+  handlers.set_section = screens.space_command({ hub = true, pad = true, container = true, silo = true, vehicle = true },
+    M.set_section, "That has no requests")
   handlers.set_hub = screens.space_command({ hub = true }, M.set_hub, "That isn't a platform hub")
   handlers.set_silo = screens.space_command({ silo = true }, M.set_silo, "That isn't a rocket silo")
   handlers.silo_launch = screens.space_command({ silo = true }, M.launch, "That isn't a rocket silo")

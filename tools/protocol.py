@@ -35,7 +35,7 @@ DICTIONARY_WIDTH = {"protos": 12, "tprotos": 5, "iprotos": 2, "fprotos": 5, "dpr
 GUI_KINDS = {"container", "crafter", "furnace", "lab", "combinator", "train", "stop", "roboport", "other",
              "inserter", "splitter", "switch", "turret", "vehicle", "pole", "silo", "panel", "hub", "pad", "collector"}
 GUI_ROLES = {"chest", "input", "output", "fuel", "burnt", "modules", "cargo", "ammo", "trash", "robots", "repair",
-             "trunk", "turret_ammo", "car_ammo", "rocket"}
+             "trunk", "turret_ammo", "car_ammo", "rocket", "vtrash"}
 LOGISTIC_MODES = {"requester", "active-provider", "passive-provider", "buffer", "storage", "none", "roboport"}
 PRIORITIES = {"left", "none", "right"}
 PLANNER_ITEMS = {"", "blueprint", "blueprint-book", "deconstruction-planner", "upgrade-planner"}
@@ -1146,6 +1146,11 @@ def entity_ui_problems(msg, kind):
         out.append(f"gui: ins must be {{n, f: [item or \"\"] * n, st, max, use?, m?}}: {ins!r}")
     if ins is not None and isinstance(ins, dict) and ins.get("sp", "none") not in ("none", "fresh-first", "spoiled-first"):
         out.append(f"gui: ins.sp is a spoil priority: {ins!r}")
+    if ins is not None and isinstance(ins, dict) and "fq" in ins and not (
+            _list(ins["fq"]) and len(_items(ins["fq"])) == ins.get("n")
+            and all(v == 0 or (isinstance(v, list) and len(v) == 2 and all(isinstance(s, str) for s in v))
+                    for v in _items(ins["fq"]))):
+        out.append(f"gui: ins.fq is [0 or [quality, comparator]] by slot, n long: {ins!r}")
     if ins is not None and isinstance(ins, dict) and "h" in ins and not (
             isinstance(ins["h"], list) and len(ins["h"]) == 2 and isinstance(ins["h"][0], str) and _int(ins["h"][1])):
         out.append(f"gui: ins.h (the hand) is [item, count]: {ins!r}")
@@ -1153,6 +1158,9 @@ def entity_ui_problems(msg, kind):
     if spl is not None and not (isinstance(spl, dict) and spl.get("i") in PRIORITIES and spl.get("o") in PRIORITIES
                                 and isinstance(spl.get("f"), str)):
         out.append(f"gui: spl must be {{i, o: left|none|right, f: item or \"\"}}: {spl!r}")
+    if spl is not None and isinstance(spl, dict) and "fq" in spl and not (
+            isinstance(spl["fq"], list) and len(spl["fq"]) == 2 and all(isinstance(s, str) for s in spl["fq"])):
+        out.append(f"gui: spl.fq is [quality, comparator] when present: {spl!r}")
     if "sw" in msg and msg["sw"] not in (0, 1):
         out.append(f"gui: sw must be 0 or 1: {msg['sw']!r}")
     rk = msg.get("rk")
@@ -1250,14 +1258,18 @@ def machine_info_problems(msg, kind):
             out.append(f"gui: rg must match rl: {msg!r}")
     lc = msg.get("lc")
     if lc is not None:
-        if not (isinstance(lc, dict) and lc.get("tu") in (0, 1) and lc.get("rb", 0) in (0, 1)):
-            out.append(f"gui: lc is {{tu, rb?, sec}}: {lc!r}")
+        # A vehicle's lc is {tu, on, sec, gr?}: gr [[group, sections], ...] with the lists only.
+        gr = lc.get("gr", []) if isinstance(lc, dict) else None
+        if not (isinstance(lc, dict) and lc.get("tu") in (0, 1) and lc.get("rb", 0) in (0, 1)
+                and lc.get("on", 0) in (0, 1) and isinstance(gr, list)
+                and all(isinstance(g, list) and len(g) == 2 and isinstance(g[0], str) and _int(g[1]) for g in gr)):
+            out.append(f"gui: lc is {{tu, rb?, on?, sec, gr?}}: {lc!r}")
         else:
             out += sections_problems(lc.get("sec", []), "gui lc.sec")
     return out
 
 def sections_problems(v, where):
-    """Logistic sections (space.lua): [{i, g, on, m, man, f: [[item, quality, min, max, from, mdc]]}]"""
+    """Logistic sections (space.lua): [{i, g, on, m, man, f: [[item, quality, min, max, from, mdc, slot]]}]"""
     if not _list(v):
         return [f"{where}: sections must be a list: {v!r}"]
     out = []
@@ -1267,9 +1279,10 @@ def sections_problems(v, where):
             out.append(f"{where}: a section is {{i, g, on, m, man, f}}: {sec!r}")
             continue
         for f in _items(sec["f"]):
-            if not (isinstance(f, list) and len(f) == 6 and isinstance(f[0], str) and isinstance(f[1], str) and _int(f[2])
-                    and _int(f[3]) and f[3] >= -1 and isinstance(f[4], str) and _int(f[5]) and f[5] >= -1):
-                out.append(f"{where}: a filter is [item, quality, min, max (-1), import from, min delivery (-1)]: {f!r}")
+            if not (isinstance(f, list) and len(f) == 7 and isinstance(f[0], str) and isinstance(f[1], str) and _int(f[2])
+                    and _int(f[3]) and f[3] >= -1 and isinstance(f[4], str) and _int(f[5]) and f[5] >= -1
+                    and _int(f[6]) and f[6] >= 1):
+                out.append(f"{where}: a filter is [item, quality, min, max (-1), import from, min delivery (-1), slot]: {f!r}")
     return out
 
 
@@ -2526,9 +2539,10 @@ def problems(msg):
                     out.append(f"slots: unknown role {role!r}")
                 out += slot_list_problems(lst, f"slots {role}")
         fl = msg.get("fl", [])
-        if not (_list(fl) and all(isinstance(f, list) and len(f) == 2 and _int(f[0]) and f[0] >= 1 and isinstance(f[1], str)
+        if not (_list(fl) and all(isinstance(f, list) and len(f) in (2, 3) and _int(f[0]) and f[0] >= 1 and isinstance(f[1], str)
+                                  and (len(f) == 2 or (isinstance(f[2], str) and f[2] not in ("", "normal")))
                                   for f in _items(fl))):
-            out.append(f"slots: fl must be [[slot, item], ...]: {fl!r}")
+            out.append(f"slots: fl must be [[slot, item] or [slot, item, quality], ...]: {fl!r}")
         ic = msg.get("ic", [])
         if not (_list(ic) and all(isinstance(e, list) and len(e) == 2 and _int(e[0]) and e[0] >= 1 and _list(e[1])
                                   and all(isinstance(i, list) and len(i) == 2 and all(isinstance(v, str) for v in i) for i in _items(e[1]))
@@ -2540,6 +2554,10 @@ def problems(msg):
         l = msg.get("l")
         if not (isinstance(l, list) and len(l) == 100 and all(isinstance(v, str) for v in l)):
             out.append("qb: l must be 100 item names or \"\"")
+        lq = msg.get("lq", [])
+        if not (_list(lq) and all(isinstance(e, list) and len(e) == 2 and _int(e[0]) and 1 <= e[0] <= 100
+                                  and isinstance(e[1], str) and e[1] not in ("", "normal") for e in _items(lq))):
+            out.append(f"qb: lq must be [[slot, quality], ...] (not normal): {lq!r}")
     elif t == "rdet":
         need("part", "parts")
         need("l", check=_list)
