@@ -271,17 +271,19 @@ local function half(n)
 end
 
 -- The main inventory slot an equipment command means: slot fi when it holds the item named (any
--- item when none is named), else the first slot that does. nil when there is none.
-local function slot_for(main, fi, name)
-  local function holds(k)
+-- item when none is named; with q, only in that quality), else the first slot that does. Without q
+-- the search takes the item in normal quality only. nil when there is none.
+local function slot_for(main, fi, name, q)
+  local function holds(k, quality)
     return k >= 1 and k <= #main and main[k].valid_for_read and (not name or main[k].name == name)
+      and (not quality or quality_name(main[k]) == quality)
   end
-  if holds(fi) then
+  if holds(fi, q) then
     return fi
   end
   if name then
     for k = 1, #main do
-      if holds(k) then
+      if holds(k, q or "normal") then
         return k
       end
     end
@@ -326,9 +328,10 @@ local function put_stack(g, main, fi, eq_name, m)
   return done
 end
 
--- {kind, u?, fi, i?, x?, y?, m?}: equipment from main inventory slot fi into the grid at x, y
+-- {kind, u?, fi, i?, q?, x?, y?, m?}: equipment from main inventory slot fi into the grid at x, y
 -- (without a position: the first place it fits, like Shift+click in Factorio). With i (an item's
--- name) the slot is the first one holding it when fi doesn't. m: 1 (or absent) one piece; 2 to 5 the
+-- name) the slot is the first one holding it when fi doesn't. q: the item's quality when it isn't
+-- normal; the slot must hold it in that quality (slot_for). m: 1 (or absent) one piece; 2 to 5 the
 -- stack, half, all or half of all (put_stack), x and y ignored.
 function M.put(cmd)
   local c, g = grid_for(cmd)
@@ -340,7 +343,8 @@ function M.put(cmd)
     return
   end
   local name = cmd.i and tostring(cmd.i) or nil
-  local fi = slot_for(main, math.floor(tonumber(cmd.fi) or 0), name)
+  local q = cmd.q and tostring(cmd.q) or nil
+  local fi = slot_for(main, math.floor(tonumber(cmd.fi) or 0), name, q)
   if not fi then
     return
   end

@@ -406,10 +406,10 @@ send({"t": "build", "item": "transport-belt", "x": int(1.5 * 256), "y": int(7.5 
 send({"t": "build", "item": "transport-belt", "x": int(2.5 * 256), "y": int(7.5 * 256), "d": 0})
 tick(2)
 adds = [m["e"] for m in of_type(take(), "add")]
-check([a[5].get("q") for a in adds] == ["rare", None, "rare"],
-      f"q picks the stack's quality; without it normal comes first, then what there is: {[a[5] for a in adds]}")
+check([a[5].get("q") for a in adds] == ["rare", None],
+      f"q picks the stack's quality; without it normal comes first; with none of that left nothing is built: {[a[5] for a in adds]}")
 contents = {(it["name"], it["quality"]): it["count"] for it in inv.get_contents().values() if it["name"] == "transport-belt"}
-check(not contents, f"each build used its own stack: {contents}")
+check(contents == {("transport-belt", "rare"): 1}, f"each build used its own stack; the rare belt left is not built with: {contents}")
 for e in list(F.surface.entities.values()):
     if e.name in ("locomotive", "straight-rail") or (e.name == "transport-belt" and e.position.y == 7.5):
         e.destroy()

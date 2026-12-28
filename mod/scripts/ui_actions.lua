@@ -127,14 +127,15 @@ function M.drop(cmd)
     return
   end
   local main = c.get_main_inventory()
-  if not main or main.get_item_count(item) == 0 then
+  -- The item in the quality the hand holds (normal when it holds none): a bare name counts normal only.
+  local hs = math.floor(tonumber(cmd.hs) or 0)
+  local quality = puppet.held_quality(main, hs, item) or "normal"
+  if not main or main.get_item_count({ name = item, quality = quality }) == 0 then
     return puppet.message("You have no " .. item)
   end
   if distance(c.position, at) > c.drop_item_distance + 0.5 then
     return puppet.message("Out of reach")
   end
-  local hs = math.floor(tonumber(cmd.hs) or 0)
-  local quality = puppet.held_quality(main, hs, item) or "normal"
   local stack = { name = item, count = 1 }
   if quality ~= "normal" then
     stack.quality = quality

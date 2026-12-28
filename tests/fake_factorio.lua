@@ -1623,7 +1623,8 @@ local function make_inventory(size)
   -- An item name, or {name, quality} (2.x ItemWithQualityID: only that quality).
   inv.get_item_count = function(name)
     local n = 0
-    local q = nil
+    -- A bare name counts normal quality only, as the game does; {name, quality} counts that quality.
+    local q = false
     if type(name) == "table" then
       q = name.quality ~= "normal" and name.quality or false
       name = name.name

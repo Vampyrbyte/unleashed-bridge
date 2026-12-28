@@ -217,3 +217,95 @@ take()
 slot_filter = zen.get_quick_bar_slot(1, 1).filter
 check(slot_filter.name == "transport-belt" and slot_filter.quality == "rare",
       f"QL0 takeover: the player's quickbar slot takes the bridge's quality: {slot_filter.quality}")
+
+# --- QL2b: what is used is the quality asked for or held, never another -------------------------------
+# (a bare name counts normal quality only, as the game's get_item_count does; `have` counts one quality)
+def have(entity, name, quality):
+    return entity.get_item_count(lua.table_from({"name": name, "quality": quality}))
+
+
+def clear_all(entity, name):
+    for q in ("normal", "uncommon", "rare"):
+        entity.remove(lua.table_from({"name": name, "count": 9999, "quality": q}))
+
+
+def built_at(x, y, name):
+    for e in F.surface.entities.values():
+        if e.name == name and abs(e.position.x - x) < 0.01 and abs(e.position.y - y) < 0.01:
+            return True
+    return False
+
+
+fresh_world()
+F.charted["0,0"] = True
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
+send({"t": "focus", "x": fixed(10.5), "y": fixed(10.5), "r": 32})
+send({"t": "sub", "c": [[0, 0], [0, 1], [1, 0], [1, 1]]})
+tick(10)
+take()
+puppet = g.storage.f3d.puppet
+inv = puppet.get_main_inventory()
+lua.execute(  # (a new runtime: the helper of the first section is gone)
+    "function find_slot(inv, name, quality) for i = 1, #inv do local s = inv[i] "
+    "if s.valid_for_read and s.name == name and ((s.quality and s.quality.name) or 'normal') == quality then return i end end "
+    "return 0 end")
+box = spawn("wooden-chest", 2.5, 2.5, force="player")
+tick(2)
+take()
+chest = box.get_inventory(g.defines.inventory.chest)
+
+# Z with 10 uncommon plates and no normal ones: the uncommon ones go, the hand's stack is the one used.
+clear_all(inv, "iron-plate")
+inv.insert(lua.table_from({"name": "iron-plate", "count": 10, "quality": "uncommon"}))
+send({"t": "drop", "item": "iron-plate", "x": fixed(2.5), "y": fixed(2.5), "hs": g.find_slot(inv, "iron-plate", "uncommon")})
+tick(2)
+take()
+check(have(chest, "iron-plate", "uncommon") == 1 and have(inv, "iron-plate", "uncommon") == 9,
+      f"QL2b Z: an uncommon plate goes into the chest from the hand's stack: {have(chest, 'iron-plate', 'uncommon')}")
+
+# Z with only uncommon plates and no slot held: nothing goes (a bare name counts normal only).
+send({"t": "drop", "item": "iron-plate", "x": fixed(2.5), "y": fixed(2.5)})
+tick(2)
+msgs = take()
+check(have(chest, "iron-plate", "uncommon") == 1 and have(inv, "iron-plate", "uncommon") == 9
+      and have(chest, "iron-plate", "normal") == 0 and "You have no iron-plate" in str(msgs),
+      "QL2b Z: with only uncommon plates and no slot held, nothing is dropped")
+box.destroy()
+clear_all(inv, "iron-plate")
+
+# A build with q of a quality that has run out builds nothing and takes nothing, though normal ones are held.
+clear_all(inv, "transport-belt")
+inv.insert(lua.table_from({"name": "transport-belt", "count": 5}))
+send({"t": "build", "item": "transport-belt", "x": fixed(4.5), "y": fixed(6.5), "d": 0, "q": "rare"})
+tick(2)
+take()
+check(not built_at(4.5, 6.5, "transport-belt") and have(inv, "transport-belt", "normal") == 5,
+      "QL2b build: a quality asked for that has run out builds nothing and takes nothing")
+
+# A build without q and with no stack held builds nothing when only rare belts are held.
+clear_all(inv, "transport-belt")
+inv.insert(lua.table_from({"name": "transport-belt", "count": 5, "quality": "rare"}))
+send({"t": "build", "item": "transport-belt", "x": fixed(6.5), "y": fixed(6.5), "d": 0})
+tick(2)
+take()
+check(not built_at(6.5, 6.5, "transport-belt") and have(inv, "transport-belt", "rare") == 5
+      and have(inv, "transport-belt", "normal") == 0,
+      "QL2b build: without q or a held stack, only rare belts held builds nothing")
+clear_all(inv, "transport-belt")
+
+# An equipment put: slot 0 and no q find only normal pieces; with q they find the rare one.
+puppet.grid = F.make_grid(10, 10)
+grid = puppet.grid
+clear_all(inv, "battery-equipment")
+inv.insert(lua.table_from({"name": "battery-equipment", "count": 1, "quality": "rare"}))
+send({"t": "eq_put", "kind": "char", "fi": 0, "i": "battery-equipment", "x": 0, "y": 0})
+tick(2)
+take()
+check(len(grid.equipment) == 0 and have(inv, "battery-equipment", "rare") == 1,
+      "QL2b equipment: without q, a rare piece in no slot named is left alone")
+send({"t": "eq_put", "kind": "char", "fi": 0, "i": "battery-equipment", "q": "rare", "x": 0, "y": 0})
+tick(2)
+take()
+check(len(grid.equipment) == 1 and have(inv, "battery-equipment", "rare") == 0,
+      "QL2b equipment: with its q, the rare piece goes into the grid")
+clear_all(inv, "battery-equipment")
