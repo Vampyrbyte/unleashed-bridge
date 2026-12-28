@@ -70,11 +70,166 @@ check(not puppet.allow_dispatching_robots and grid.inhibit_movement_bonus and eq
 send({"t": "eq_toggle", "what": "movement", "on": 1})
 tick(1)
 take()
+# --- EQ0: the equipment window's commands (amounts m, the item i, the logistics switch, the roboport and
+# solar fields) on a 6 by 8 grid, a tank's ----------------------------------------------------------
+def eq_fresh(w=6, h=8):
+    # A new grid for the character, sent on the next tick.
+    puppet.grid = F.make_grid(w, h)
+    g.storage.f3d.eq_sent = lua.table_from({})
+    return puppet.grid
+
+
+def eq_put_at(grid_, name, x, y):
+    grid_.put(lua.table_from({"name": name, "position": lua.table_from({"x": x, "y": y})}))
+
+
+def eq_empty_slot():
+    return next(i for i in range(1, 81) if not main[i].valid_for_read)
+
+
+def eq_slots_of(name):
+    return [i for i in range(1, 81) if main[i].valid_for_read and main[i].name == name]
+
+
+def eq_char(msgs):
+    return [m for m in of_type(msgs, "eq") if m["kind"] == "char"]
+
+
+shield = "energy-shield-equipment"
+for i in eq_slots_of(shield):
+    main[i].clear()
+# m 2: the whole stack goes in as far as the grid has room (12 two by twos in 6 by 8); the rest stays.
+tank = eq_fresh()
+slot = eq_empty_slot()
+main[slot].set_stack(lua.table_from({"name": shield, "count": 13}))
+send({"t": "eq_put", "kind": "char", "fi": slot, "m": 2})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 12 and main[slot].valid_for_read and main[slot].count == 1
+      and "No room for that in the grid" not in texts(msgs) and of_type(msgs, "slots"),
+      f"eq_put m 2: the stack goes in as far as it fits, the rest stays, slots at once: {len(tank.equipment)}")
+main[slot].clear()
+# m 3: half of the stack, rounded down (9 gave 4).
+tank = eq_fresh()
+slot = eq_empty_slot()
+main[slot].set_stack(lua.table_from({"name": shield, "count": 9}))
+send({"t": "eq_put", "kind": "char", "fi": slot, "m": 3})
+tick(1)
+take()
+check(len(tank.equipment) == 4 and main[slot].count == 5, f"eq_put m 3: half of the stack: {len(tank.equipment)} in, {main[slot].count} left")
+main[slot].clear()
+# m 5 with i: fi holds nothing, so the first slot with a shield is used; half of all shields (5 gave 2).
+tank = eq_fresh()
+a = eq_empty_slot()
+main[a].set_stack(lua.table_from({"name": shield, "count": 3}))
+b = eq_empty_slot()
+main[b].set_stack(lua.table_from({"name": shield, "count": 2}))
+c_slot = eq_empty_slot()
+send({"t": "eq_put", "kind": "char", "fi": c_slot, "i": shield, "m": 5})
+tick(1)
+take()
+check(len(tank.equipment) == 2 and main[a].count == 1 and main[b].count == 2,
+      f"eq_put m 5 with i: the slot that holds the item is used, half of all of them: {len(tank.equipment)}")
+for i in eq_slots_of(shield):
+    main[i].clear()
+# m 4 with i: every shield, the stack from slot fi first. A full grid refuses the rest, and then nothing goes in.
+tank = eq_fresh()
+a = eq_empty_slot()
+main[a].set_stack(lua.table_from({"name": shield, "count": 12}))
+send({"t": "eq_put", "kind": "char", "fi": a, "i": shield, "m": 2})
+tick(1)
+take()
+check(len(tank.equipment) == 12 and not eq_slots_of(shield), "eq_put m 2 on a full stack: all twelve go in")
+b = eq_empty_slot()
+main[b].set_stack(lua.table_from({"name": shield, "count": 2}))
+send({"t": "eq_put", "kind": "char", "fi": b, "m": 4})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 12 and main[b].count == 2 and "No room for that in the grid" in texts(msgs),
+      f"eq_put: nothing goes in to a full grid, and the message says so: {texts(msgs)}")
+main[b].clear()
+# Take m 2: every piece of the clicked one's name, into the inventory; m 3: half of them, rounded up, the
+# clicked one first, then by y and then x (5 gave 3, and the two left are the far ones).
+tank = eq_fresh()
+for x, y in [(0, 0), (2, 0), (4, 0), (0, 2), (2, 2)]:
+    eq_put_at(tank, shield, x, y)
+before = main.get_item_count(shield)
+send({"t": "eq_take", "kind": "char", "x": 2, "y": 2, "m": 3})
+tick(1)
+take()
+left = sorted((e.position.x, e.position.y) for e in tank.equipment.values())
+check(left == [(0, 2), (4, 0)] and main.get_item_count(shield) == before + 3,
+      f"eq_take m 3: half of five, the clicked one first, then by y and x: {left}")
+send({"t": "eq_take", "kind": "char", "x": 4, "y": 0, "m": 2})
+tick(1)
+take()
+check(len(tank.equipment) == 0 and main.get_item_count(shield) == before + 5, "eq_take m 2: every piece of its name")
+# With a full inventory nothing comes out: "Inventory full", for one or for all.
+main.remove(lua.table_from({"name": shield, "count": main.get_item_count(shield)}))
+main.insert(lua.table_from({"name": "iron-plate", "count": 10000}))
+check(not main.can_insert(lua.table_from({"name": shield, "count": 1})), "the inventory is full for the test")
+F.inventory_space = 0  # the character takes nothing more (the knob its can_insert reads)
+tank = eq_fresh()
+eq_put_at(tank, shield, 0, 0)
+eq_put_at(tank, shield, 2, 0)
+send({"t": "eq_take", "kind": "char", "x": 0, "y": 0, "m": 2})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 2 and "Inventory full" in texts(msgs), f"eq_take m 2 with a full inventory: nothing comes out: {len(tank.equipment)} left, {texts(msgs)}")
+send({"t": "eq_take", "kind": "char", "x": 0, "y": 0, "m": 1})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 2 and "Inventory full" in texts(msgs), "eq_take m 1 with a full inventory: nothing comes out")
+F.inventory_space = float("inf")
+main.remove(lua.table_from({"name": "iron-plate", "count": main.get_item_count("iron-plate")}))
+# The logistics switch and the new fields: the roboport's (without a cell none, then with one), the solar output.
+tank = eq_fresh()
+tick(1)
+eqs = eq_char(take())
+check(eqs and eqs[-1]["w"] == 6 and eqs[-1]["sol"] == 0 and "lm" not in eqs[-1] and "rp" not in eqs[-1],
+      f"eq: no switch, roboport or solar field without them: {eqs[-1:]}")
+send({"t": "eq_toggle", "what": "logistics", "on": 0})
+tick(1)
+eqs = eq_char(take())
+check(puppet.enable_logistics_while_moving == False and eqs and eqs[-1]["lm"] == 0,
+      f"eq_toggle logistics off: the owner's switch and lm 0: {eqs[-1:]}")
+send({"t": "eq_toggle", "what": "logistics", "on": 1})
+tick(1)
+eqs = eq_char(take())
+check(eqs and eqs[-1]["lm"] == 1, f"eq_toggle logistics on: lm 1: {eqs[-1:]}")
+eq_put_at(tank, "personal-roboport-equipment", 0, 0)
+eq_put_at(tank, "solar-panel-equipment", 2, 0)
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+eqs = eq_char(take())
+check(eqs and "rp" not in eqs[-1] and eqs[-1]["sol"] == 60000,
+      f"eq: a roboport with no cell gives no rp, and the solar panel's 60 kW is sol 60000: {eqs[-1:]}")
+puppet.logistic_cell = lua.table_from({"logistic_network": lua.table_from({"robot_limit": 50, "all_construction_robots": 60}),
+                                       "stationed_construction_robot_count": 3, "construction_radius": 25})
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+eqs = eq_char(take())
+rp = eqs[-1].get("rp") if eqs else None
+check(rp == {"out": 57, "limit": 50, "spots": 6, "side": 50}, f"eq: rp from the cell's network, the spots and the side: {rp}")
+puppet.logistic_cell = lua.table_from({"stationed_construction_robot_count": 3, "construction_radius": 25})
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+eqs = eq_char(take())
+rp = eqs[-1].get("rp") if eqs else None
+check(rp == {"out": 0, "limit": 0, "spots": 6, "side": 50}, f"eq: without a network out and limit are 0: {rp}")
+puppet.logistic_cell = None
+puppet.grid = grid
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+take()
 car = F.spawn("car", puppet.position.x + 2, puppet.position.y, lua.table_from({"force": "player"}))
 car.grid = F.make_grid(4, 4)
 send(open_cmd(car))
-tick(31)
-veh = [m for m in of_type(take(), "eq") if m["kind"] == "veh"]
+tick(1)
+early = [m for m in of_type(take(), "eq") if m["kind"] == "veh"]
+check(early and early[-1]["u"] == car.unit_number and early[-1]["w"] == 4,
+      f"eq: the vehicle's grid comes on the next tick after its window opens: {early[-1:]}")
+veh = early
 check(veh and veh[-1]["u"] == car.unit_number and veh[-1]["w"] == 4, f"eq: the open car's grid: {veh[-1:]}")
 send({"t": "eq_put", "kind": "veh", "u": car.unit_number, "fi": gear_slots["battery-equipment"], "x": 0, "y": 0})
 tick(1)
@@ -473,6 +628,14 @@ check(F.quickbar[12] == "transport-belt" and player.get_active_quick_bar_page(1)
 send({"t": "qb_set", "i": 12, "item": ""})
 tick(1)
 check(F.quickbar[12] is None, "hybrid: and qb_set \"\" clears a slot")
+# Row 2 has its own page with the player: the game's row changes, the bridge's first row stays on 3.
+send({"t": "qb_page", "p": 4, "r": 2})
+tick(1)
+qb = of_type(take(), "qb")
+pg = qb[-1].get("pg") if qb else None
+check(pg == [3, 4, 3, 4] and player.get_active_quick_bar_page(2) == 4 and player.get_active_quick_bar_page(1) == 3,
+      f"hybrid: a row above the first changes its own page, the first stays: {pg}")
+take()
 player.set_quick_bar_slot(1, 5, "wood")
 tick(31)
 qb = of_type(take(), "qb")

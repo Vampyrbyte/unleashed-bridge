@@ -353,7 +353,7 @@ local function send_state(c, e, sc)
     local ok5, cc = pcall(circuit_settings.info, e)
     msg.cc = ok5 and cc or nil
   end
-  entity_ui.fill(msg, e, kind, list)
+  entity_ui.fill(msg, e, kind, list, sc)
   space.fill(msg, e, kind)
   machine_info.fill(msg, e, kind, space, sc.sent % RECIPE_LIST_EVERY == 0)
   -- How fast the craft goes, so the client draws the bar on between states (I26).
@@ -499,6 +499,8 @@ function M.open(cmd)
   end
   s.screen = { entity = e, unit = e.unit_number, sent = 0, due = game.tick, remote = remote or nil,
     ai = alt_mode.TYPES[e.type] and select(3, alt_mode.state(e)) or nil }
+  -- The grids go again on the next tick, so the vehicle's grid comes with its window.
+  s.eq_sent = {}
   -- Mods that show their own window for a machine listen for on_gui_opened (as_player.lua).
   if not remote then
     as_player.opened(c, e)

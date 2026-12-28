@@ -128,6 +128,10 @@ F = {
   game_surfaces = {}, -- game.surfaces: index -> LuaSurface
   trains = {}, -- id -> LuaTrain, for game.train_manager
   segments = setmetatable({}, { __mode = "k" }), -- entity -> {fluid, capacity, id?, box?}: its pipeline (fluid segment)
+  -- entity -> the filter of its pipeline (get_fluid_segment_filter), a {name} table; set by the harness.
+  segment_filters = setmetatable({}, { __mode = "k" }),
+  -- entity -> {[box index] = {{entity, index}, ...}}: a pump's or boiler's get_fluid_box_neighbours; set by the harness.
+  box_neighbours = setmetatable({}, { __mode = "k" }),
   -- entity -> {[storage] = {filter = fluid name, conns = {PipeConnection, ...}}}: a crafting machine's fluid storages'
   -- filters and connections (get_fluid_filter, get_fluid_box_pipe_connections), set by the harness (L10).
   fluid_conns = setmetatable({}, { __mode = "k" }),
@@ -208,6 +212,8 @@ defines = strict("defines", {
   build_check_type = strict("defines.build_check_type", { script = 0, manual = 1, manual_ghost = 2 }),
   build_mode = strict("defines.build_mode", { normal = 0, forced = 1, superforced = 2 }),
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
+  inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
+    inventory_split = 4 }),
   logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1 }),
   flow_precision_index = strict("defines.flow_precision_index", {
     five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4, fifty_hours = 5,
@@ -488,6 +494,9 @@ local entity_protos = {
     inserter_pickup_position = { 0, -1 }, inserter_drop_position = { 0, 1.2 },
     get_inserter_rotation_speed = function() return 0.04 end, get_inserter_extension_speed = function() return 0.1 end }),
   -- 2.x lists each pipe connection's position for all four directions (north first).
+  -- A fluid pump (its box is set by the harness; it has no segment of its own).
+  pump = entity_proto("pump", "pump", 1, 2, { rotatable = true,
+    fluidbox_prototypes = { { pipe_connections = {} } } }),
   ["offshore-pump"] = entity_proto("offshore-pump", "offshore-pump", 1, 2, { rotatable = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
       positions = { { x = 0, y = -0.5 }, { x = 0.5, y = 0 }, { x = 0, y = 0.5 }, { x = -0.5, y = 0 } } } } } } }),
@@ -820,7 +829,9 @@ local equipment_protos = {
   ["battery-equipment"] = { type = "battery-equipment", w = 1, h = 2, max_energy = 20000000 },
   ["exoskeleton-equipment"] = { type = "movement-bonus-equipment", w = 2, h = 4, max_energy = 400000, movement = 0.3 },
   ["night-vision-equipment"] = { type = "night-vision-equipment", w = 2, h = 2, max_energy = 120000 },
-  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000 },
+  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000, charging = 6 },
+  -- 60 kW peak (1000 J a tick) per panel, as the grid's max_solar_energy sums them.
+  ["solar-panel-equipment"] = { type = "solar-panel-equipment", w = 1, h = 1, max_energy = 0, solar = 1000 },
 }
 for name, e in pairs(equipment_protos) do
   e.name = name
@@ -1503,7 +1514,7 @@ local function item_stack(slots, i)
     if to then
       to.count = to.count + n
     else
-      slots[i] = { name = from.name, count = n, quality = from.quality }
+      slots[i] = { name = from.name, count = n, quality = from.quality, spoil = from.spoil }
     end
     from.count = from.count - n
     if from.count == 0 then
@@ -1659,6 +1670,21 @@ local function make_inventory(size)
   inv.is_empty = function()
     return next(slots) == nil
   end
+  -- Whether the whole stack fits (LuaInventory.can_insert): room in the stacks of its item and
+  -- quality, then in the empty slots.
+  inv.can_insert = function(stack)
+    local quality = quality_of(stack)
+    local left = stack.count or 1
+    for i = 1, size do
+      local slot = slots[i]
+      if slot and slot.name == stack.name and slot.quality == quality then
+        left = left - (stack_size(stack.name) - slot.count)
+      elseif not slot then
+        left = left - stack_size(stack.name)
+      end
+    end
+    return left <= 0
+  end
   -- (Every slot taken: the alerts' platform storage check, alerts.lua.)
   inv.is_full = function()
     for k = 1, size do
@@ -1764,6 +1790,32 @@ local function make_slots(size)
       end
       local ip = item_protos[slot.name]
       stack.prototype = strict("LuaItemPrototype", { name = slot.name, magazine_size = ip and ip.magazine_size or nil })
+      -- transfer_stack into this slot from another view (2.x): as much as fits, the item's data kept.
+      stack.transfer_stack = function(src, amount)
+        local h = stack_handles[src]
+        local from = h and h[1][h[2]]
+        if not from then
+          return false
+        end
+        local to = slots[k]
+        if to.name and (to.name ~= from.name or (to.quality or "normal") ~= (from.quality or "normal")) then
+          return false
+        end
+        local want = math.min(amount or from.count, from.count)
+        local n = math.min(want, stack_size(from.name) - (to.count or 0))
+        if n <= 0 then
+          return false
+        end
+        if not to.name then
+          to.name, to.count, to.ammo, to.spoil, to.quality = from.name, 0, from.ammo, from.spoil, from.quality
+        end
+        to.count = to.count + n
+        from.count = from.count - n
+        if from.count == 0 then
+          h[1][h[2]] = nil
+        end
+        return n == want
+      end
       return strict("LuaItemStack", stack)
     end,
     __len = function() return size end,
@@ -2516,6 +2568,8 @@ local function make_entity(surface, params)
     shooting_target = true, commandable = true, chain_signal_state = true, item_request_proxy = true, max_health = true,
     -- A character's hub and cargo pod (LuaControl), nil when it sits in neither.
     hub = true, cargo_pod = true, cargo_pod_origin = true,
+    -- A roboport's logistic cell and a vehicle's logistics switch, nil when the test sets none.
+    logistic_cell = true, enable_logistics_while_moving = true,
   }
   local writable = {
     amount = true, walking_state = true, direction = true, health = true, riding_state = true,
@@ -2528,11 +2582,12 @@ local function make_entity(surface, params)
     held_stack = "harness", held_stack_position = "harness", position = "harness", crafting_progress = "harness",
     speed = "harness", shooting_target = "harness", orientation = "harness",
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
-    crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
+    crafting_queue_progress = "harness", begin_crafting = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
     cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
+    enable_logistics_while_moving = true, logistic_cell = "harness",
     ignore_unprioritised_targets = true,
     mirroring = true, use_filters = true, inserter_filter_mode = true, inserter_stack_size_override = true,
     inserter_target_pickup_count = true,
@@ -2625,6 +2680,10 @@ local function make_entity(surface, params)
       return { left_top = { x = p.x + b.left_top.x, y = p.y + b.left_top.y },
         right_bottom = { x = p.x + b.right_bottom.x, y = p.y + b.right_bottom.y } }
     end
+    data.get_fluid_segment_filter = function(i)
+      storage_index(i)
+      return F.segment_filters[data.self]
+    end
     data.clear_fluid_segment_fluid = function(i)
       storage_index(i)
       local old = boxes[i]
@@ -2632,15 +2691,27 @@ local function make_entity(surface, params)
       boxes[i] = nil
       return old
     end
-    data.remove_fluid = function(spec)
-      assert(type(spec) == "table" and type(spec.index) == "number" and type(spec.amount) == "number",
-        "remove_fluid{index, amount}")
-      storage_index(spec.index)
-      local f = boxes[spec.index]
+    data.remove_fluid = function(i, amount)
+      assert(type(i) == "number" and type(amount) == "number", "remove_fluid(index, amount)")
+      storage_index(i)
+      local f = boxes[i]
       if f then
-        local left = f.amount - spec.amount
-        boxes[spec.index] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
+        local left = f.amount - amount
+        boxes[i] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
       end
+    end
+  end
+  -- A pump's or boiler's boxes: no segment (each box is its own), their neighbours from F.box_neighbours,
+  -- and clear_fluid(i) empties one. Their boxes come with F.set_fluid (the count grows with them).
+  if proto.type == "pump" or proto.type == "boiler" then
+    data.has_fluid_segment = function() return false end
+    data.get_fluid_box_neighbours = function(i)
+      local byBox = F.box_neighbours[data.self] or {}
+      return byBox[i] or {}
+    end
+    data.clear_fluid = function(i)
+      storage_index(i)
+      boxes[i] = nil
     end
   end
   -- (L10) A crafting machine's storages' filters and connections, from the harness (F.fluid_conns).
@@ -5495,6 +5566,17 @@ function F.make_player(character)
       end
       return character.mine_entity(target)
     end,
+    -- LuaPlayer::stack_transfers (2.1): the game's own Shift and Ctrl clicks, answered with the moves it
+    -- made. Nothing moves by default (an empty list: a belt has no place in the guns, say); a test sets
+    -- F.stack_transfers to answer another way, and F.stack_transfer_calls keeps the arguments.
+    stack_transfers = function(args)
+      F.stack_transfer_calls = F.stack_transfer_calls or {}
+      F.stack_transfer_calls[#F.stack_transfer_calls + 1] = args
+      if F.stack_transfers then
+        return F.stack_transfers(args)
+      end
+      return {}
+    end,
   }
   local player = setmetatable({}, {
     __index = function(_, k)
@@ -5553,7 +5635,7 @@ function F.make_player(character)
           quickbar[key(page, slot)] = filter
         end
       elseif k == "get_active_quick_bar_page" then
-        return function(i) return active[i] end
+        return function(i) return active[i] or i end
       elseif k == "set_active_quick_bar_page" then
         return function(i, page) active[i] = page end
       end
@@ -5638,7 +5720,7 @@ function F.make_offline_player(index, name, x, y)
   end
   d.get_requester_point = function() return requester end
   d.insert = function(stack) return main.insert(stack) end
-  d.print = function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
+  d.print =function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
   d.get_quick_bar_slot = function(page, slot)
     local n = quickbar[(page - 1) * 10 + slot]
     return n and { type = "filter", filter = { name = n, quality = "normal" } } or nil
@@ -5646,7 +5728,8 @@ function F.make_offline_player(index, name, x, y)
   d.set_quick_bar_slot = function(page, slot, filter)
     quickbar[(page - 1) * 10 + slot] = type(filter) == "table" and filter.name or filter
   end
-  d.get_active_quick_bar_page = function(i) return active[i] end
+  -- Every row answers (2.1 measured), shown or not; row i starts on page i.
+  d.get_active_quick_bar_page = function(i) return active[i] or i end
   d.set_active_quick_bar_page = function(i, page) active[i] = page end
   local player
   -- LuaPlayer::set_controller: only the character controller (L13: a player takes the bridge's character);
@@ -5821,7 +5904,11 @@ function F.make_grid(w, h)
     local pr = equipment_protos[name]
     local d = { name = name, type = pr.type, position = { x = x, y = y }, shape = { width = pr.w, height = pr.h },
       energy = pr.max_energy / 2, max_energy = pr.max_energy, shield = (pr.max_shield or 0) / 2, max_shield = pr.max_shield or 0,
-      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true }
+      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true,
+      solar = pr.solar or 0,
+      -- The prototype: what taking it out gives (the item of the same name) and a roboport's charging spots.
+      prototype = { name = name, take_result = { name = name },
+        logistic_parameters = pr.charging and { charging_station_count = pr.charging } or nil } }
     return setmetatable({}, {
       __index = function(_, k)
         if d[k] == nil then
@@ -5919,6 +6006,12 @@ function F.make_grid(w, h)
         return n
       elseif k == "inventory_bonus" then
         return 0
+      elseif k == "max_solar_energy" then
+        local n = 0
+        for _, e in ipairs(list) do
+          n = n + e.solar
+        end
+        return n
       end
       error("LuaEquipmentGrid doesn't contain key " .. tostring(k), 2)
     end,
