@@ -8,12 +8,15 @@
 -- only, like screens.lua's.
 
 local circuit_settings = require("scripts.circuit_settings")
+local fluid_system = require("scripts.fluid_system")
 
 local M = {}
 
 local TURRETS = { ["ammo-turret"] = "turret_ammo", ["artillery-turret"] = "artillery_turret_ammo",
   ["electric-turret"] = false, ["fluid-turret"] = false }
-local VEHICLES = { car = { "car_trunk", "car_ammo" }, ["spider-vehicle"] = { "spider_trunk", "spider_ammo" } }
+-- A vehicle's trunk, ammo and trash (its logistic trash slots, shown as the "vtrash" role).
+local VEHICLES = { car = { "car_trunk", "car_ammo", "car_trash" },
+  ["spider-vehicle"] = { "spider_trunk", "spider_ammo", "spider_trash" } }
 -- Entities with no inventory worth a screen of its own that Factorio still opens: their status,
 -- energy, fluid and circuit signals.
 local STATUS_ONLY = {
@@ -76,6 +79,13 @@ function M.no_output(kind)
     or kind == "pole" or kind == "panel"
 end
 
+-- A car's or spidertron's trash inventory (its logistic trash slots), or nil.
+function M.vehicle_trash(e)
+  local names = VEHICLES[e.type]
+  local index = names and define_index(names[3])
+  return index and e.get_inventory(index) or nil
+end
+
 -- Adds this module's inventories through add(role, inventory).
 function M.add_inventories(e, kind, add)
   if kind == "turret" then
@@ -87,6 +97,7 @@ function M.add_inventories(e, kind, add)
     local trunk, ammo = define_index(names[1]), define_index(names[2])
     add("trunk", trunk and e.get_inventory(trunk))
     add("car_ammo", ammo and e.get_inventory(ammo))
+    add("vtrash", M.vehicle_trash(e))
   elseif kind == "silo" then
     local index = define_index("crafter_input") or define_index("assembling_machine_input")
     add("input", index and e.get_inventory(index))
@@ -264,8 +275,52 @@ function M.pipeline_info(e)
   return { f and f.name or "", f and math.floor(f.amount + 0.5) or 0, math.floor(e.get_fluid_segment_capacity(1) + 0.5) }
 end
 
--- Adds the kind's own fields to a `gui` message.
-function M.fill(msg, e, kind, inventories)
+-- A fluid amount in thousandths, rounded (0 for none).
+local function milli(x)
+  if not x then
+    return 0
+  end
+  return math.floor(x * 1000 + 0.5)
+end
+
+-- gui.tk for a storage tank or pipe: {f (the fluid: the entity's, else its pipeline's, else the
+-- pipeline's filter, else ""), a and c (the entity's own amount in thousandths and capacity), pa and
+-- pc (the pipeline's), t (the temperature in tenths of the fluid that gave f; absent for a filter or
+-- none), s (the fluid system's contents, see fluid_system.lua; absent when nil)}. The system is
+-- worked out at most once a second: sc.sys and sc.sys_at keep it.
+function M.tank_info(e, sc)
+  local own = e.get_fluid(1)
+  local own_c = e.get_fluid_capacity(1)
+  local pipe_f, pipe_c = own, own_c
+  if e.has_fluid_segment(1) then
+    pipe_f, pipe_c = e.get_fluid_segment_fluid(1), e.get_fluid_segment_capacity(1)
+  end
+  local info = { f = "", a = milli(own and own.amount), c = math.floor(own_c + 0.5),
+    pa = milli(pipe_f and pipe_f.amount), pc = math.floor(pipe_c + 0.5) }
+  local src = own or pipe_f
+  if src then
+    info.f = src.name
+    info.t = math.floor((tonumber(src.temperature) or 0) * 10 + 0.5)
+  else
+    local okf, filter = pcall(function() return e.get_fluid_segment_filter(1) end)
+    if okf and filter then
+      info.f = filter.name
+    end
+  end
+  if sc then
+    local now = game.tick
+    if not sc.sys_at or now - sc.sys_at >= 60 then
+      local oks, sys = pcall(fluid_system.contents, e)
+      sc.sys = oks and sys or nil
+      sc.sys_at = now
+    end
+    info.s = sc.sys
+  end
+  return info
+end
+
+-- Adds the kind's own fields to a `gui` message. sc is the open screen (its fluid system cache).
+function M.fill(msg, e, kind, inventories, sc)
   local okb, left = pcall(M.burner_left, e)
   msg.bu = okb and left or nil
   if kind == "inserter" then
@@ -309,6 +364,8 @@ function M.fill(msg, e, kind, inventories)
   if PIPELINE[e.type] then
     local okp, pl = pcall(M.pipeline_info, e)
     msg.pl = okp and pl or nil
+    local okt, tk = pcall(M.tank_info, e, sc)
+    msg.tk = okt and tk or nil
   end
   local t = e.type
   if t == "lamp" or t == "train-stop" or t == "locomotive" or t == "spider-vehicle" then
@@ -470,16 +527,25 @@ function M.set_artillery(e, cmd)
   e.artillery_auto_targeting = cmd.on == 1
 end
 
--- {u, pipe (0/1)}: flush the open tank's or pipe's fluid (pipe 1: its whole fluid segment, as
--- Factorio's "Pipeline contents" button; else what the entity itself holds).
+-- {u, pipe (0/1/2), f?}: flush the open tank's or pipe's fluid (pipe 1: its whole fluid segment, as
+-- Factorio's "Pipeline contents" button; pipe 2: the whole fluid system, only fluid f when given;
+-- else what the entity itself holds). The system's contents are worked out again on the next state.
 function M.flush(e, cmd)
+  local sc = storage.f3d and storage.f3d.screen
+  if sc then
+    sc.sys_at = nil
+  end
+  if cmd.pipe == 2 then
+    fluid_system.clear(e, type(cmd.f) == "string" and cmd.f or nil)
+    return
+  end
   if cmd.pipe == 1 then
     e.clear_fluid_segment_fluid(1)
     return
   end
   local f = e.get_fluid(1)
   if f and f.amount > 0 then
-    e.remove_fluid({ index = 1, amount = f.amount })
+    e.remove_fluid(1, f.amount)
   end
 end
 
