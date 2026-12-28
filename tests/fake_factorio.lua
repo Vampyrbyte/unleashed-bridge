@@ -3418,14 +3418,24 @@ local function make_entity(surface, params)
     data.inserter_filter_mode = "whitelist"
     data.inserter_stack_size_override = 0
     data.inserter_target_pickup_count = 1
+    -- Each slot's ItemFilter as the game has it: a name, a quality ("" any) and a comparator.
     data.get_filter = function(i)
       assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
-      return filters[i] and { name = filters[i], quality = "normal", comparator = "=" } or nil
+      local f = filters[i]
+      return f and { name = f.name, quality = f.quality, comparator = f.comparator } or nil
     end
     data.set_filter = function(i, f)
       assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
-      assert(f == nil or type(f) == "string", "set_filter: an item name or nil")
-      filters[i] = f
+      assert(f == nil or type(f) == "string" or type(f) == "table", "set_filter: an item name, an ItemFilter or nil")
+      if type(f) == "string" then
+        f = { name = f, quality = "normal", comparator = "=" }
+      end
+      if f then
+        assert(f.quality == nil or f.quality == "" or qualities[f.quality], "set_filter: unknown quality " .. tostring(f.quality))
+        filters[i] = { name = f.name, quality = f.quality or "", comparator = f.comparator or "=" }
+      else
+        filters[i] = nil
+      end
     end
     -- An empty hand resting over the pickup side.
     local d = data.direction / 16 * 2 * math.pi
@@ -5546,6 +5556,8 @@ end
 
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
+  -- Each slot's quality where it isn't normal (quickbar[k] is the name).
+  local quick_quality = {}
   local selected = nil
   local gui = {}
   for _, root in ipairs({ "top", "left", "center", "screen", "relative", "goal" }) do
@@ -5718,16 +5730,20 @@ function F.make_player(character)
       elseif k == "get_quick_bar_slot" then
         return function(page, slot)
           local name = quickbar[key(page, slot)]
-          return name and { type = "filter", filter = { name = name, quality = "normal" } } or nil
+          return name and { type = "filter", filter = { name = name, quality = quick_quality[key(page, slot)] or "normal" } } or nil
         end
       elseif k == "set_quick_bar_slot" then
         return function(page, slot, filter)
           assert(select("#", page, slot, filter) == 3 or filter == nil, "set_quick_bar_slot(page, slot, filter)")
+          local quality = "normal"
           if type(filter) == "table" then
+            quality = filter.quality or "normal"
             filter = filter.name
           end
           assert(filter == nil or item_protos[filter], "set_quick_bar_slot: unknown item " .. tostring(filter))
+          assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
           quickbar[key(page, slot)] = filter
+          quick_quality[key(page, slot)] = quality ~= "normal" and filter and quality or nil
         end
       elseif k == "get_active_quick_bar_page" then
         return function(i) return active[i] or i end
@@ -5797,6 +5813,7 @@ function F.make_offline_player(index, name, x, y)
   local main, guns, ammo, armor, trash = make_inventory(80), make_inventory(3), make_inventory(3), make_inventory(1), make_inventory(10)
   local requester = make_sections(true)
   local quickbar, active = {}, { 1 }
+  local quick_quality = {}
   local d = {
     index = index, name = name, connected = false, admin = false, controller_type = defines.controllers.character,
     last_online = 50, physical_surface = surfaces[1], physical_position = { x = x, y = y },
@@ -5818,10 +5835,14 @@ function F.make_offline_player(index, name, x, y)
   d.print =function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
   d.get_quick_bar_slot = function(page, slot)
     local n = quickbar[(page - 1) * 10 + slot]
-    return n and { type = "filter", filter = { name = n, quality = "normal" } } or nil
+    return n and { type = "filter", filter = { name = n, quality = quick_quality[(page - 1) * 10 + slot] or "normal" } } or nil
   end
   d.set_quick_bar_slot = function(page, slot, filter)
-    quickbar[(page - 1) * 10 + slot] = type(filter) == "table" and filter.name or filter
+    local quality = type(filter) == "table" and filter.quality or "normal"
+    assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
+    local i = (page - 1) * 10 + slot
+    quickbar[i] = type(filter) == "table" and filter.name or filter
+    quick_quality[i] = quality ~= "normal" and quickbar[i] and quality or nil
   end
   -- Every row answers (2.1 measured), shown or not; row i starts on page i.
   d.get_active_quick_bar_page = function(i) return active[i] or i end

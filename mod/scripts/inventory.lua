@@ -63,6 +63,24 @@ local function quality_of(stack)
   return ok and q or "normal"
 end
 
+-- A quality as its name when it is one that isn't normal (a prototype or its name), else nil: what the wire
+-- and the quickbar's qualities keep, where nil is normal.
+local function non_normal(q)
+  if type(q) == "table" then
+    q = q.name
+  end
+  if type(q) == "string" and q ~= "" and q ~= "normal" then
+    return q
+  end
+  return nil
+end
+
+-- The quality a command names: a known quality that isn't normal, else nil (normal, or unknown).
+local function quality_in(q)
+  local name = non_normal(q and tostring(q) or nil)
+  return name and prototypes.quality[name] and name or nil
+end
+
 local function same_item(a, b)
   return a.name == b.name and quality_of(a) == quality_of(b)
 end
@@ -113,7 +131,8 @@ local function signature(lists)
   return table.concat(parts, ";")
 end
 
--- The main inventory's slot filters (Factorio's middle click): [[slot, item], ...].
+-- The main inventory's slot filters (Factorio's middle click): [[slot, item]], or [slot, item, quality] for a
+-- quality that isn't normal.
 local function filter_list(inventory)
   local out = {}
   local ok, supports = pcall(function() return inventory.supports_filters() end)
@@ -123,11 +142,12 @@ local function filter_list(inventory)
   for i = 1, #inventory do
     local f = inventory.get_filter(i)
     local name = type(f) == "table" and f.name or f
+    local quality = type(f) == "table" and non_normal(f.quality) or nil
     if type(name) == "table" then
       name = name.name
     end
     if type(name) == "string" then
-      out[#out + 1] = { i, name }
+      out[#out + 1] = quality and { i, name, quality } or { i, name }
     end
   end
   return out
@@ -176,7 +196,7 @@ local function send_slots(c, s)
   local filters = main and filter_list(main) or {}
   local fsig = {}
   for i, f in ipairs(filters) do
-    fsig[i] = f[1] .. "=" .. f[2]
+    fsig[i] = table.concat(f, "=")
   end
   local icons, isig = {}, ""
   if main then
@@ -202,6 +222,8 @@ end
 local function quickbar()
   local s = storage.f3d
   s.quickbar = s.quickbar or { page = 1, sel = 0, items = {} }
+  -- The qualities (slot -> quality, only those that aren't normal); saves from before qualities have none.
+  s.quickbar.quality = s.quickbar.quality or {}
   return s.quickbar
 end
 
@@ -216,14 +238,19 @@ local function page_and_slot(i)
   return math.ceil(i / 10), (i - 1) % 10 + 1
 end
 
--- The item in the player's slot i, or "" (empty, or something that isn't an item filter).
+-- The item in the player's slot i and its quality (nil for normal): "" and nil when empty, or when it is
+-- something that isn't an item filter.
 local function player_slot(p, i)
   local ok, slot = pcall(p.get_quick_bar_slot, page_and_slot(i))
   if not (ok and slot) then
-    return ""
+    return "", nil
   end
   local ok2, name = pcall(function() return slot.filter and slot.filter.name end)
-  return ok2 and name or ""
+  if not (ok2 and name) then
+    return "", nil
+  end
+  local ok3, quality = pcall(function() return slot.filter.quality end)
+  return name, ok3 and non_normal(quality) or nil
 end
 
 -- The page each of the quickbar's rows shows (`pg`, rows 1 to 4). With a quickbar player the game answers
@@ -240,31 +267,54 @@ local function quickbar_pages(p, page)
   return pages
 end
 
+-- The names, the qualities (nil for normal) and the page of the quickbar, and the page each row shows.
 local function quickbar_state()
   local qb = quickbar()
   local p = quickbar_player()
-  local list = {}
+  local list, quals = {}, {}
   for i = 1, QUICKBAR_SIZE do
-    list[i] = p and player_slot(p, i) or (qb.items[i] or "")
+    if p then
+      list[i], quals[i] = player_slot(p, i)
+    else
+      list[i], quals[i] = qb.items[i] or "", non_normal(qb.quality[i])
+    end
+    if list[i] == "" then
+      quals[i] = nil
+    end
   end
   local page = qb.page
   if p then
     local ok, active = pcall(p.get_active_quick_bar_page, 1)
     page = ok and active or page
   end
-  return list, page, quickbar_pages(p, page)
+  return list, quals, page, quickbar_pages(p, page)
 end
 
 -- What the quickbar looks like to the client: when it changes, `qb` is sent again.
-local function quickbar_sig(list, pages, sel)
-  return table.concat(list, ",") .. "|" .. table.concat(pages, ",") .. "|" .. sel
+local function quickbar_sig(list, quals, pages, sel)
+  local q = {}
+  for i = 1, QUICKBAR_SIZE do
+    q[i] = quals[i] or ""
+  end
+  return table.concat(list, ",") .. "|" .. table.concat(q, ",") .. "|" .. table.concat(pages, ",") .. "|" .. sel
 end
 
 local function send_quickbar()
   local qb = quickbar()
-  local list, page, pages = quickbar_state()
-  qb.sig = quickbar_sig(list, pages, qb.sel)
-  transport.send_reliable_priority({ t = "qb", p = page, pg = pages, sel = qb.sel, held = list[qb.sel] or "", l = list })
+  local list, quals, page, pages = quickbar_state()
+  qb.sig = quickbar_sig(list, quals, pages, qb.sel)
+  -- `lq`: [[slot, quality], ...] for the slots whose item isn't normal quality; absent when there are none.
+  local lq = {}
+  for i = 1, QUICKBAR_SIZE do
+    if quals[i] then
+      lq[#lq + 1] = { i, quals[i] }
+    end
+  end
+  local msg = { t = "qb", p = page, pg = pages, sel = qb.sel, held = list[qb.sel] or "", l = list }
+  if #lq > 0 then
+    msg.lq = lq
+  end
+  transport.send_reliable_priority(msg)
 end
 
 -- The slots now, if they changed (ui_actions.lua's Ctrl+clicks: the client's hand and its sound
@@ -476,8 +526,8 @@ function M.xfer(cmd)
   changed()
 end
 
--- {i, item}: sets the filter of slot i of the character's main inventory ("" clears it), like
--- Factorio's middle click on a slot.
+-- {i, item, q?}: sets the filter of slot i of the character's main inventory ("" clears it), in quality q
+-- (normal when absent or unknown), like Factorio's middle click on a slot.
 function M.set_filter(cmd)
   local c = puppet.get()
   local main = c and c.get_main_inventory()
@@ -486,11 +536,12 @@ function M.set_filter(cmd)
     return
   end
   local item = tostring(cmd.item or "")
+  local quality = quality_in(cmd.q) or "normal"
   local ok, set = pcall(function()
     if item == "" then
       return main.set_filter(i, nil)
     end
-    return main.set_filter(i, item)
+    return main.set_filter(i, { name = item, quality = quality, comparator = "=" })
   end)
   if not (ok and set ~= false) then
     puppet.message("Can't filter that slot")
@@ -508,7 +559,8 @@ function M.sort(cmd)
   end
 end
 
--- Puts an item in quickbar slot i (1-100), or clears it with "".
+-- {i, item, q?}: puts an item in quickbar slot i (1-100), in quality q (normal when absent or unknown), or
+-- clears it with "".
 function M.qb_set(cmd)
   local qb = quickbar()
   local i = math.floor(tonumber(cmd.i) or 0)
@@ -516,16 +568,19 @@ function M.qb_set(cmd)
   if i < 1 or i > QUICKBAR_SIZE or (item ~= "" and not prototypes.item[item]) then
     return
   end
+  local quality = item ~= "" and quality_in(cmd.q) or nil
   local p = quickbar_player()
   if p then
     local page, slot = page_and_slot(i)
     -- The filter is required but may be nil (clears the slot).
-    local ok, err = pcall(p.set_quick_bar_slot, page, slot, item ~= "" and item or nil)
+    local filter = item ~= "" and { name = item, quality = quality or "normal" } or nil
+    local ok, err = pcall(p.set_quick_bar_slot, page, slot, filter)
     if not ok then
       puppet.message("Can't set the quickbar: " .. tostring(err))
     end
   else
     qb.items[i] = item ~= "" and item or nil
+    qb.quality[i] = quality
   end
   send_quickbar()
 end
@@ -567,9 +622,9 @@ function M.tick()
     send_slots(c, storage.f3d)
     -- In hybrid mode the player can change the quickbar in the Factorio window too.
     if quickbar_player() then
-      local list, _, pages = quickbar_state()
+      local list, quals, _, pages = quickbar_state()
       local qb = quickbar()
-      if quickbar_sig(list, pages, qb.sel) ~= qb.sig then
+      if quickbar_sig(list, quals, pages, qb.sel) ~= qb.sig then
         send_quickbar()
       end
     end

@@ -121,13 +121,48 @@ local function filter_name(f)
   return name or ""
 end
 
+-- A filter as the wire has it (`fq`): 0 for no filter, or the normal quality with "=", ["", ""] for any
+-- quality, else [quality, comparator]. A string filter is the item in normal quality with "=".
+local function filter_wire(f)
+  local name, quality, comparator
+  if type(f) == "string" then
+    name, quality, comparator = f, "normal", "="
+  elseif type(f) == "table" then
+    name, quality, comparator = f.name, f.quality, f.comparator
+    if type(name) == "table" then
+      name = name.name
+    end
+    if type(quality) == "table" then
+      quality = quality.name
+    end
+    quality = quality or ""
+    comparator = comparator or "="
+  end
+  if type(name) ~= "string" or name == "" then
+    return 0
+  end
+  if quality == "" then
+    return { "", "" }
+  end
+  if quality == "normal" and comparator == "=" then
+    return 0
+  end
+  return { quality, comparator }
+end
+
 local function inserter_info(e)
   local n = e.filter_slot_count
-  local filters = {}
+  local filters, wires, any = {}, {}, false
   for i = 1, n do
-    filters[i] = filter_name(e.get_filter(i))
+    local f = e.get_filter(i)
+    filters[i] = filter_name(f)
+    wires[i] = filter_wire(f)
+    any = any or wires[i] ~= 0
   end
   local info = { n = n, f = filters, st = e.inserter_stack_size_override }
+  if any then
+    info.fq = wires
+  end
   -- What the hand holds: [item, count], or nothing.
   local okh, held = pcall(function() return e.held_stack end)
   if okh and held and held.valid_for_read then
@@ -328,7 +363,9 @@ function M.fill(msg, e, kind, inventories, sc)
     msg.ins = ok and info or nil
   elseif kind == "splitter" then
     local ok, info = pcall(function()
-      return { i = e.splitter_input_priority, o = e.splitter_output_priority, f = filter_name(e.splitter_filter) }
+      local fq = filter_wire(e.splitter_filter)
+      return { i = e.splitter_input_priority, o = e.splitter_output_priority, f = filter_name(e.splitter_filter),
+        fq = fq ~= 0 and fq or nil }
     end)
     msg.spl = ok and info or nil
   elseif kind == "switch" then
@@ -402,15 +439,41 @@ end
 ---------------------------------------------------------------------------------------------
 -- Commands on the open screen (screens.lua checks it is open and in reach)
 
--- {u, f?: [item or "", ...] (filters by slot), m?: "whitelist"|"blacklist", use?: 0/1, st?: stack size (0 default)}
+-- The filter an entry of `f` (set_inserter, set_splitter) sets, given the item the slot has now (`current`).
+-- A name is the item in normal quality with "=", and keeps the slot's filter when it is the same item
+-- (false: leave it). [item, quality, comparator] sets that item in the quality ("": any quality) and
+-- comparator; an unknown quality or comparator gives normal and "=". Nothing clears.
+local function filter_from(entry, current)
+  if type(entry) == "string" then
+    if entry == "" or not prototypes.item[entry] then
+      return nil
+    end
+    if entry == current then
+      return false
+    end
+    return entry
+  end
+  if type(entry) ~= "table" or type(entry[1]) ~= "string" or entry[1] == "" or not prototypes.item[entry[1]] then
+    return nil
+  end
+  local item, quality, comparator = entry[1], entry[2], entry[3]
+  if quality == "" then
+    return { name = item }
+  end
+  if type(quality) ~= "string" or not prototypes.quality[quality] or not circuit_settings.COMPARATORS[comparator] then
+    quality, comparator = "normal", "="
+  end
+  return { name = item, quality = quality, comparator = comparator }
+end
+
+-- {u, f?: [entry, ...] (filters by slot), m?: "whitelist"|"blacklist", use?: 0/1, st?: stack size (0 default)};
+-- an entry is an item name or [item, quality, comparator] (filter_from).
 function M.set_inserter(e, cmd)
   if type(cmd.f) == "table" then
     for i = 1, e.filter_slot_count do
-      local name = cmd.f[i]
-      if type(name) == "string" and name ~= "" and prototypes.item[name] then
-        e.set_filter(i, name)
-      else
-        e.set_filter(i, nil)
+      local value = filter_from(cmd.f[i], filter_name(e.get_filter(i)))
+      if value ~= false then
+        e.set_filter(i, value)
       end
     end
   end
@@ -430,7 +493,7 @@ end
 
 local PRIORITIES = { left = true, none = true, right = true }
 
--- {u, i?, o?: "left"|"none"|"right", f?: item or "" (no filter)}
+-- {u, i?, o?: "left"|"none"|"right", f?: item or "" (no filter), or [item, quality, comparator] (filter_from)}
 function M.set_splitter(e, cmd)
   if PRIORITIES[cmd.i] then
     e.splitter_input_priority = cmd.i
@@ -438,11 +501,10 @@ function M.set_splitter(e, cmd)
   if PRIORITIES[cmd.o] then
     e.splitter_output_priority = cmd.o
   end
-  if type(cmd.f) == "string" then
-    if cmd.f ~= "" and prototypes.item[cmd.f] then
-      e.splitter_filter = { name = cmd.f }
-    else
-      e.splitter_filter = nil
+  if type(cmd.f) == "string" or type(cmd.f) == "table" then
+    local value = filter_from(cmd.f, filter_name(e.splitter_filter))
+    if value ~= false then
+      e.splitter_filter = value
     end
   end
 end
