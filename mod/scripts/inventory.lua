@@ -572,8 +572,9 @@ function M.qb_set(cmd)
   local p = quickbar_player()
   if p then
     local page, slot = page_and_slot(i)
-    -- The filter is required but may be nil (clears the slot).
-    local filter = item ~= "" and { name = item, quality = quality or "normal" } or nil
+    -- The filter is required but may be nil (clears the slot). The game takes a table as a whole quickbar slot
+    -- (QuickBarSlot), so it needs its type; a bare {name, quality} is refused.
+    local filter = item ~= "" and { type = "filter", filter = { name = item, quality = quality or "normal" } } or nil
     local ok, err = pcall(p.set_quick_bar_slot, page, slot, filter)
     if not ok then
       puppet.message("Can't set the quickbar: " .. tostring(err))

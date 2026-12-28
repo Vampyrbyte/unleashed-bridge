@@ -5554,6 +5554,14 @@ local function mine_run_between(character, e)
   end
 end
 
+-- The filter in a table given to set_quick_bar_slot: the game reads the table as a QuickBarSlot, so a bare
+-- {name, quality} is refused with its message.
+function F.quick_slot_filter(slot)
+  assert(slot.type ~= nil, "value for required field 'type' is missing")
+  assert(slot.type == "filter" and type(slot.filter) == "table", "set_quick_bar_slot: the fake only takes filters")
+  return slot.filter
+end
+
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
   -- Each slot's quality where it isn't normal (quickbar[k] is the name).
@@ -5737,6 +5745,7 @@ function F.make_player(character)
           assert(select("#", page, slot, filter) == 3 or filter == nil, "set_quick_bar_slot(page, slot, filter)")
           local quality = "normal"
           if type(filter) == "table" then
+            filter = F.quick_slot_filter(filter)
             quality = filter.quality or "normal"
             filter = filter.name
           end
@@ -5838,6 +5847,9 @@ function F.make_offline_player(index, name, x, y)
     return n and { type = "filter", filter = { name = n, quality = quick_quality[(page - 1) * 10 + slot] or "normal" } } or nil
   end
   d.set_quick_bar_slot = function(page, slot, filter)
+    if type(filter) == "table" then
+      filter = F.quick_slot_filter(filter)
+    end
     local quality = type(filter) == "table" and filter.quality or "normal"
     assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
     local i = (page - 1) * 10 + slot
