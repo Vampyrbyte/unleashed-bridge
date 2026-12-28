@@ -2684,7 +2684,7 @@ class MockGame(mock_info.InfoMixin):
                     cl["sec"].append(target)
                 for sec in cl["sec"]:
                     sec["f"] = []
-                target["f"] = [[r[0], "normal", int(r[1]), int(r[2]), "", -1] for r in msg["l"]
+                target["f"] = [[r[0], "normal", int(r[1]), int(r[2]), "", -1, k] for k, r in enumerate(msg["l"], 1)
                                if isinstance(r, list) and len(r) >= 3 and r[0] in ITEM_PROTOS]
             for key in ("on", "trash"):
                 if key in msg:
@@ -3578,7 +3578,7 @@ class MockGame(mock_info.InfoMixin):
             m["lg"] = {"mode": mode, **({"requests": []} if mode == "requester" else {"filter": ""})}
             m["inv"] = {"chest": {"iron-plate": 120, "copper-plate": 60}} if mode == "storage" else {"chest": {}, "trash": {}}
             if mode == "requester":  # its request sections and settings (machine_info.lua's lc)
-                m["sec"] = [{"i": 1, "g": "", "on": 1, "m": 1, "man": 1, "f": [["iron-plate", "", 100, -1, "", -1]]}]
+                m["sec"] = [{"i": 1, "g": "", "on": 1, "m": 1, "man": 1, "f": [["iron-plate", "", 100, -1, "", -1, 1]]}]
                 m["tu"], m["rb"] = 0, 0
         self.machines[entity.unit] = m
         return m
@@ -6172,8 +6172,9 @@ class MockGame(mock_info.InfoMixin):
             if 1 <= i <= len(secs):
                 sec = secs[i - 1]
                 if isinstance(msg.get("f"), list):
-                    sec["f"] = [[str(f[0]), str(f[1] or "normal"), int(f[2]), int(f[3]), str(f[4]), int(f[5])]
-                                for f in msg["f"] if isinstance(f, list) and len(f) == 6 and f[0] in ITEM_PROTOS]
+                    sec["f"] = [[str(f[0]), str(f[1] or "normal"), int(f[2]), int(f[3]), str(f[4]), int(f[5]), k]
+                                for k, f in enumerate(msg["f"], 1)
+                                if isinstance(f, list) and len(f) == 6 and f[0] in ITEM_PROTOS]
                 if isinstance(msg.get("g"), str) and int(msg.get("i", 0)):
                     sec["g"] = msg["g"]
                     if msg["g"] and msg["g"] not in self.char_logistics["lgs"]:

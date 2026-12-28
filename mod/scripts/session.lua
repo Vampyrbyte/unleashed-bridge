@@ -850,6 +850,9 @@ handlers.train_mode_id = trains.set_mode_by_id
 handlers.set_requests = screens.set_requests
 handlers.set_storage_filter = screens.set_storage_filter
 handlers.set_chest_logistics = screens.set_chest_logistics
+handlers.set_request = screens.set_request
+handlers.swap_requests = screens.swap_requests
+handlers.del_group = screens.del_group
 handlers.set_char_requests = logistics.set_char_requests
 handlers.land = planets.land
 handlers.move = inventory.move
@@ -970,7 +973,8 @@ handlers.set_section = function(cmd)
   if tonumber(cmd.u) == 0 then
     return logistics.set_char_section(cmd)
   end
-  return entity_section(cmd)
+  entity_section(cmd)
+  screens.refresh_groups()
 end
 handlers.set_char_color = logistics.set_char_color
 handlers.gfx = gfx.ask
