@@ -23,6 +23,7 @@ local world = require("scripts.world")
 local puppet = require("scripts.puppet")
 local platforms = require("scripts.platforms")
 local modules = require("scripts.modules")
+local circuit_settings = require("scripts.circuit_settings")
 
 local M = {}
 
@@ -126,15 +127,18 @@ end
 -- Logistic sections (the hub's requests from planets, a landing pad's requests from orbit)
 
 -- One filter: [item, quality ("" any), min, max (-1 none), import from ("" anywhere), minimum
--- delivery count (-1 the default), slot (its key in the section's filters)].
+-- delivery count (-1 the default), slot (its key in the section's filters), comparator (only when it
+-- isn't "=")].
 local function filter_out(f, slot)
   local v = f.value
   if type(v) ~= "table" or not v.name then
     return nil
   end
+  local comparator = type(v.comparator) == "string" and v.comparator ~= "=" and v.comparator or nil
   return {
     name_of(v.name), name_of(v.quality) or "", math.floor(f.min or 0), f.max and math.floor(f.max) or -1,
     name_of(f.import_from) or "", f.minimum_delivery_count and math.floor(f.minimum_delivery_count) or -1, slot,
+    comparator,
   }
 end
 
@@ -280,11 +284,62 @@ function M.write_section(secs, cmd)
   end
 end
 
--- Another slot of `sec` that holds `name` in `quality`, or nil. A section can't ask for an item twice.
-local function conflict_of(sec, slot, name, quality)
+-- How a comparator takes a quality's level against the filter's quality's level.
+local COMPARE = {
+  ["="] = function(a, b) return a == b end,
+  [">"] = function(a, b) return a > b end,
+  ["<"] = function(a, b) return a < b end,
+  ["≥"] = function(a, b) return a >= b end,
+  [">="] = function(a, b) return a >= b end,
+  ["≤"] = function(a, b) return a <= b end,
+  ["<="] = function(a, b) return a <= b end,
+  ["≠"] = function(a, b) return a ~= b end,
+  ["!="] = function(a, b) return a ~= b end,
+}
+
+-- The qualities that aren't hidden, as {name, level}.
+local function visible_qualities()
+  local out = {}
+  pcall(function()
+    for name, q in pairs(prototypes.quality) do
+      if not q.hidden then
+        out[#out + 1] = { name = name, level = q.level }
+      end
+    end
+  end)
+  return out
+end
+
+-- Whether a filter of `quality` (nil or "": any quality) and `comparator` takes the quality `q`
+-- ({name, level}). Any quality takes all; another quality is compared by its level.
+local function takes(quality, comparator, q)
+  if quality == nil or quality == "" then
+    return true
+  end
+  local ref = try(function() return prototypes.quality[quality] end)
+  if not ref then
+    return false
+  end
+  return (COMPARE[comparator] or COMPARE["="])(q.level, ref.level)
+end
+
+-- Whether two filters for one item both take some quality (a conflict). Nil or "" is any quality.
+local function overlap(qa, ca, qb, cb)
+  for _, q in ipairs(visible_qualities()) do
+    if takes(qa, ca, q) and takes(qb, cb, q) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Another slot of `sec` that holds `name` and takes a quality in common with the filter (`quality`,
+-- `comparator`), or nil. A section can't ask for an item twice.
+local function conflict_of(sec, slot, name, quality, comparator)
   for other, f in pairs(sec.filters or {}) do
     local v = f.value
-    if other ~= slot and v and name_of(v.name) == name and (name_of(v.quality) or "normal") == quality then
+    if other ~= slot and v and name_of(v.name) == name
+        and overlap(quality, comparator, name_of(v.quality), v.comparator or "=") then
       return other
     end
   end
@@ -294,7 +349,7 @@ end
 -- Puts filter `f` in slot `slot` of `sec` unless another slot has its item. Returns the conflicting
 -- slot's number when there is one (nothing is set then), or nil.
 local function put_filter(sec, slot, f)
-  local other = conflict_of(sec, slot, name_of(f.value.name), name_of(f.value.quality) or "normal")
+  local other = conflict_of(sec, slot, name_of(f.value.name), name_of(f.value.quality), f.value.comparator or "=")
   if other then
     return other
   end
@@ -325,8 +380,23 @@ local function set_slot(sec, slot, item, min, max)
   return put_filter(sec, slot, f)
 end
 
--- {i, s, item?, min?, max?}: slot s of section i asks for an item (min at least 0; max absent for
--- none, never below min). Without an item the slot is cleared.
+-- Like set_slot, with the quality and comparator asked for (nil quality: any quality). An edit of the
+-- same item keeps its import from and minimum delivery count.
+local function set_spec(sec, slot, item, quality, comparator, min, max)
+  local old = sec.get_slot(slot)
+  local held = old and old.value and name_of(old.value.name) == item
+  local f = { value = { type = "item", name = item, quality = quality, comparator = comparator }, min = min, max = max }
+  if held then
+    f.import_from = old.import_from
+    f.minimum_delivery_count = old.minimum_delivery_count
+  end
+  return put_filter(sec, slot, f)
+end
+
+-- {i, s, item?, min?, max?, q?, c?}: slot s of section i asks for an item (min at least 0; max absent for
+-- none, never below min). Without an item the slot is cleared. With q (the quality asked for; "" any
+-- quality) and c (the comparator, "=" when left out) the slot asks for that quality, and with any
+-- quality or a comparator other than "=" its minimum is 0. An unknown q or c is refused.
 function M.write_request(secs, cmd)
   local sec = secs.get_section(math.floor(tonumber(cmd.i) or 0))
   if not sec then
@@ -343,14 +413,32 @@ function M.write_request(secs, cmd)
   if not prototypes.item[cmd.item] then
     return puppet.message("No such item")
   end
+  local quality, comparator
+  if cmd.q ~= nil and cmd.q ~= "" then
+    quality, comparator = cmd.q, cmd.c == nil and "=" or cmd.c
+    if not quality_ok(quality) then
+      return puppet.message("No such quality")
+    end
+    if not circuit_settings.COMPARATORS[comparator] then
+      return puppet.message("No such comparator")
+    end
+  end
   local min = math.max(0, math.floor(tonumber(cmd.min) or 0))
+  if cmd.q ~= nil and (quality == nil or comparator ~= "=") then
+    min = 0
+  end
   local max = tonumber(cmd.max)
   if max and max >= 0 then
     max = math.max(min, math.floor(max))
   else
     max = nil
   end
-  local other = set_slot(sec, slot, cmd.item, min, max)
+  local other
+  if cmd.q == nil then
+    other = set_slot(sec, slot, cmd.item, min, max)
+  else
+    other = set_spec(sec, slot, cmd.item, quality, comparator, min, max)
+  end
   if other then
     puppet.message("Slot " .. other .. " already asks for that")
   end

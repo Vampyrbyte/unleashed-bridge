@@ -1279,10 +1279,12 @@ def sections_problems(v, where):
             out.append(f"{where}: a section is {{i, g, on, m, man, f}}: {sec!r}")
             continue
         for f in _items(sec["f"]):
-            if not (isinstance(f, list) and len(f) == 7 and isinstance(f[0], str) and isinstance(f[1], str) and _int(f[2])
-                    and _int(f[3]) and f[3] >= -1 and isinstance(f[4], str) and _int(f[5]) and f[5] >= -1
-                    and _int(f[6]) and f[6] >= 1):
-                out.append(f"{where}: a filter is [item, quality, min, max (-1), import from, min delivery (-1), slot]: {f!r}")
+            if not (isinstance(f, list) and len(f) in (7, 8) and isinstance(f[0], str) and isinstance(f[1], str)
+                    and _int(f[2]) and _int(f[3]) and f[3] >= -1 and isinstance(f[4], str) and _int(f[5])
+                    and f[5] >= -1 and _int(f[6]) and f[6] >= 1
+                    and (len(f) == 7 or (isinstance(f[7], str) and f[7] != "="))):
+                out.append(f"{where}: a filter is [item, quality, min, max (-1), import from, min delivery (-1), slot"
+                           f"(, comparator unless =)]: {f!r}")
     return out
 
 

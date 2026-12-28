@@ -329,3 +329,154 @@ take()
 check(len(grid.equipment) == 1 and have(inv, "battery-equipment", "rare") == 0,
       "QL2b equipment: with its q, the rare piece goes into the grid")
 clear_all(inv, "battery-equipment")
+
+# --- QP0: filters without an item, requests with a quality and a comparator, conflicts by quality ------
+fresh_world()
+F.charted["0,0"] = True
+send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
+send({"t": "focus", "x": fixed(10.5), "y": fixed(10.5), "r": 32})
+send({"t": "sub", "c": [[0, 0], [0, 1], [1, 0], [1, 1]]})
+tick(10)
+take()
+
+# Filters without an item: a quality and a comparator, normal with = too; kept while another slot changes.
+fins = spawn("fast-inserter", 2.5, 4.5, force="player")
+send(open_cmd(fins))
+send({"t": "set_inserter", "u": fins.unit_number,
+      "f": [["", "rare", "="], ["copper-plate", "", ""], ["", "normal", "="]]})
+tick(2)
+gui = guis(take(), fins)
+check(gui and gui[-1]["ins"]["fq"] == [["rare", "="], ["", ""], ["normal", "="], 0, 0]
+      and gui[-1]["ins"]["f"][:3] == ["", "copper-plate", ""],
+      f"QP0 filters: an item-less filter comes as fq, normal with = too: {gui[-1:]}")
+q1 = fins.get_filter(1)
+check(q1["name"] is None and q1["quality"] == "rare" and q1["comparator"] == "=",
+      f"QP0 filters: an item-less filter is set with its quality and comparator: {q1}")
+send({"t": "set_inserter", "u": fins.unit_number,
+      "f": [["", "rare", "="], "iron-gear-wheel", ["", "normal", "="]]})
+tick(2)
+gui = guis(take(), fins)
+q1, q2, q3 = fins.get_filter(1), fins.get_filter(2), fins.get_filter(3)
+check(q1["name"] is None and q1["quality"] == "rare" and q3["name"] is None and q3["quality"] == "normal"
+      and q2["name"] == "iron-gear-wheel" and gui and gui[-1]["ins"]["fq"] == [["rare", "="], 0, ["normal", "="], 0, 0],
+      f"QP0 filters: item-less filters kept while another slot changes: {gui[-1:]}")
+send({"t": "set_inserter", "u": fins.unit_number, "f": ["", "iron-gear-wheel", ["", "no-such-quality", "="]]})
+tick(2)
+gui = guis(take(), fins)
+check(fins.get_filter(1) is None and fins.get_filter(3) is None and fins.get_filter(2)["name"] == "iron-gear-wheel"
+      and gui and gui[-1]["ins"].get("fq") is None,
+      f"QP0 filters: a bare \"\" clears, an unknown quality clears, a kept item stays: {gui[-1:]}")
+
+# A splitter's item-less filter: the same rules; its priority and filter are left alone when not sent.
+spl = spawn("splitter", 6.0, 2.5, force="player")
+send(open_cmd(spl))
+send({"t": "set_splitter", "u": spl.unit_number, "o": "right", "f": ["", "rare", ">"]})
+tick(2)
+gui = guis(take(), spl)
+check(gui and gui[-1]["spl"] == {"i": "none", "o": "right", "f": "", "fq": ["rare", ">"]},
+      f"QP0 splitter: an item-less filter comes as f \"\" and fq: {gui[-1:]}")
+send({"t": "set_splitter", "u": spl.unit_number, "i": "left"})
+tick(2)
+gui = guis(take(), spl)
+check(gui and gui[-1]["spl"] == {"i": "left", "o": "right", "f": "", "fq": ["rare", ">"]},
+      f"QP0 splitter: the item-less filter stays when only the input priority is sent: {gui[-1:]}")
+send({"t": "set_splitter", "u": spl.unit_number, "f": ""})
+tick(2)
+gui = guis(take(), spl)
+check(gui and gui[-1]["spl"] == {"i": "left", "o": "right", "f": ""}, f"QP0 splitter: \"\" clears it: {gui[-1:]}")
+
+# Requests with a quality and a comparator (the car's section 1).
+vcar = spawn("car", -4.5, 4.5, force="player")  # within the character's reach, as the other entities here
+send(open_cmd(vcar))
+send({"t": "set_section", "u": vcar.unit_number, "i": 0})
+tick(2)
+take()
+lp_sec = vcar.get_logistic_point(g.defines.logistic_member_index.car_requester).get_section(1)
+
+
+def car_req(msgs):
+    """The car's requests by slot (each its wire list), and the messages."""
+    gui = guis(msgs, vcar)
+    lc = gui[-1].get("lc", {}) if gui else {}
+    slots = {f_[6]: f_ for f_ in (lc.get("sec") or [{"f": []}])[0]["f"]}
+    return slots, texts(msgs)
+
+
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 1, "item": "iron-plate", "min": 2, "q": "rare"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(1) == ["iron-plate", "rare", 2, -1, "", -1, 1],
+      f"QP0 requests: a request for rare comes with its quality and =: {slots.get(1)}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 2, "item": "iron-plate", "min": 0, "q": "normal", "c": ">"})
+tick(2)
+slots, msgs = car_req(take())
+check(2 not in slots and "Slot 1 already asks for that" in msgs,
+      f"QP0 conflicts: rare against normal with > conflicts: {msgs}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 2, "item": "iron-plate", "q": "normal"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(2, [None, None])[1] == "normal" and "Slot 1 already asks for that" not in msgs,
+      f"QP0 conflicts: rare against normal = does not conflict: {slots.get(2)}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 2})
+tick(2)
+take()
+
+# An edit that changes only the quality keeps the minimum delivery count (set here by the fake's API).
+lp_sec.set_slot(1, lua.table_from({"value": lua.table_from({"type": "item", "name": "iron-plate", "quality": "rare",
+                                                             "comparator": "="}),
+                                    "min": 2, "minimum_delivery_count": 3}))
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 1, "item": "iron-plate", "min": 2, "q": "uncommon"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(1) == ["iron-plate", "uncommon", 2, -1, "", 3, 1],
+      f"QP0 requests: an edit that changes only the quality keeps the minimum delivery count: {slots.get(1)}")
+
+# Any quality: the minimum is 0. Then any against rare conflicts.
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 3, "item": "copper-plate", "min": 4, "q": ""})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(3) == ["copper-plate", "", 0, -1, "", -1, 3],
+      f"QP0 requests: any quality is a request with no quality and minimum 0: {slots.get(3)}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 4, "item": "copper-plate", "min": 1, "q": "rare"})
+tick(2)
+slots, msgs = car_req(take())
+check(4 not in slots and "Slot 3 already asks for that" in msgs, f"QP0 conflicts: any quality against rare conflicts: {msgs}")
+
+# A comparator other than = asks for no minimum: >= uncommon at 0.
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 5, "item": "iron-gear-wheel", "min": 5,
+      "q": "uncommon", "c": "≥"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(5) == ["iron-gear-wheel", "uncommon", 0, -1, "", -1, 5, "≥"],
+      f"QP0 requests: >= uncommon comes with its comparator, and its minimum is 0: {slots.get(5)}")
+
+# An unknown quality or comparator is refused and changes nothing.
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 6, "item": "firearm-magazine", "q": "no-such-quality"})
+tick(2)
+slots, msgs = car_req(take())
+check(6 not in slots and "No such quality" in msgs, f"QP0 requests: an unknown quality is refused: {msgs}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 6, "item": "firearm-magazine", "q": "rare", "c": "~"})
+tick(2)
+slots, msgs = car_req(take())
+check(6 not in slots and "No such comparator" in msgs, f"QP0 requests: an unknown comparator is refused: {msgs}")
+
+# Rare against rare with < (no conflict, the two overlap nowhere).
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 6, "item": "firearm-magazine", "min": 2, "q": "rare"})
+tick(2)
+take()
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7, "item": "firearm-magazine", "q": "rare", "c": "<"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(7) == ["firearm-magazine", "rare", 0, -1, "", -1, 7, "<"] and "Slot 6 already asks for that" not in msgs,
+      f"QP0 conflicts: < rare against rare does not conflict: {slots.get(7)} {msgs}")
+
+# A swap of a rare and a normal slot of one item succeeds.
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 8, "item": "wood", "min": 1, "q": "rare"})
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 9, "item": "wood", "min": 1, "q": "normal"})
+tick(2)
+take()
+send({"t": "swap_requests", "u": vcar.unit_number, "i": 1, "a": 8, "b": 9})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(8, [None, None])[1] == "normal" and slots.get(9, [None, None])[1] == "rare" and not msgs,
+      f"QP0 conflicts: a swap of a rare and a normal slot of one item succeeds: {slots.get(8)} {slots.get(9)} {msgs}")

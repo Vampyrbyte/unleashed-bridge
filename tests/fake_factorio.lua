@@ -2237,10 +2237,13 @@ local function make_section(group)
       elseif k == "set_slot" then
         return function(i, f)
           check_filter(f)
-          -- Another slot with the item and quality refuses it: its number comes back.
-          local quality = f.value.quality
+          -- Another slot with the same item, quality and comparator refuses it: its number comes back.
+          -- (The bridge's own rule, by quality levels, is checked before this; a different comparator
+          -- of the same quality, such as < rare beside = rare, is not a duplicate.)
+          local quality, comparator = f.value.quality, f.value.comparator
           for other, g in pairs(current()) do
-            if other ~= i and g.value and g.value.name == f.value.name and g.value.quality == quality then
+            if other ~= i and g.value and g.value.name == f.value.name and g.value.quality == quality
+                and g.value.comparator == comparator then
               return other
             end
           end

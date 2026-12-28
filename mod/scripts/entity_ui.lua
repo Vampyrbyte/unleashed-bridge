@@ -122,7 +122,8 @@ local function filter_name(f)
 end
 
 -- A filter as the wire has it (`fq`): 0 for no filter, or the normal quality with "=", ["", ""] for any
--- quality, else [quality, comparator]. A string filter is the item in normal quality with "=".
+-- quality, else [quality, comparator]. A filter with a quality and no item is always [quality,
+-- comparator], also normal with "=". A string filter is the item in normal quality with "=".
 local function filter_wire(f)
   local name, quality, comparator
   if type(f) == "string" then
@@ -135,8 +136,11 @@ local function filter_wire(f)
     if type(quality) == "table" then
       quality = quality.name
     end
-    quality = quality or ""
     comparator = comparator or "="
+    if (type(name) ~= "string" or name == "") and type(quality) == "string" and quality ~= "" then
+      return { quality, comparator }
+    end
+    quality = quality or ""
   end
   if type(name) ~= "string" or name == "" then
     return 0
@@ -442,7 +446,8 @@ end
 -- The filter an entry of `f` (set_inserter, set_splitter) sets, given the item the slot has now (`current`).
 -- A name is the item in normal quality with "=", and keeps the slot's filter when it is the same item
 -- (false: leave it). [item, quality, comparator] sets that item in the quality ("": any quality) and
--- comparator; an unknown quality or comparator gives normal and "=". Nothing clears.
+-- comparator; an unknown quality or comparator gives normal and "=". ["", quality, comparator] with a
+-- known quality and comparator sets a filter with a quality and no item; any other "" clears.
 local function filter_from(entry, current)
   if type(entry) == "string" then
     if entry == "" or not prototypes.item[entry] then
@@ -453,10 +458,19 @@ local function filter_from(entry, current)
     end
     return entry
   end
-  if type(entry) ~= "table" or type(entry[1]) ~= "string" or entry[1] == "" or not prototypes.item[entry[1]] then
+  if type(entry) ~= "table" or type(entry[1]) ~= "string" then
     return nil
   end
   local item, quality, comparator = entry[1], entry[2], entry[3]
+  if item == "" then
+    if type(quality) == "string" and prototypes.quality[quality] and circuit_settings.COMPARATORS[comparator] then
+      return { quality = quality, comparator = comparator }
+    end
+    return nil
+  end
+  if not prototypes.item[item] then
+    return nil
+  end
   if quality == "" then
     return { name = item }
   end
