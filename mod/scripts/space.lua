@@ -297,16 +297,21 @@ local COMPARE = {
   ["!="] = function(a, b) return a ~= b end,
 }
 
--- The qualities that aren't hidden, as {name, level}.
+-- The qualities that aren't hidden, as {name, level}, with normal always among them: without the quality mod
+-- every quality is hidden, and two filters for one item must still conflict.
 local function visible_qualities()
-  local out = {}
+  local out, has_normal = {}, false
   pcall(function()
     for name, q in pairs(prototypes.quality) do
-      if not q.hidden then
+      if name == "normal" or not q.hidden then
         out[#out + 1] = { name = name, level = q.level }
+        has_normal = has_normal or name == "normal"
       end
     end
   end)
+  if not has_normal then
+    out[#out + 1] = { name = "normal", level = 0 }
+  end
   return out
 end
 

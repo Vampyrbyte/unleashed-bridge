@@ -480,3 +480,35 @@ tick(2)
 slots, msgs = car_req(take())
 check(slots.get(8, [None, None])[1] == "normal" and slots.get(9, [None, None])[1] == "rare" and not msgs,
       f"QP0 conflicts: a swap of a rare and a normal slot of one item succeeds: {slots.get(8)} {slots.get(9)} {msgs}")
+
+# Every quality hidden (no quality mod): normal is still compared, so two requests for one item conflict.
+# The fake's qualities are put back afterwards.
+lua.execute("hidden_saved = {} for n, q in pairs(prototypes.quality) do hidden_saved[n] = q.hidden; q.hidden = true end")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 10, "item": "transport-belt", "min": 1, "q": "normal"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(10, [None, None])[1] == "normal",
+      f"QP0 conflicts, all hidden: a normal request is kept: {slots.get(10)}")
+# Normal beside normal, with a comparator: >= normal takes normal too, so it conflicts with = normal (the fake
+# refuses only an identical pair, so this one shows the bridge's rule).
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 11, "item": "transport-belt", "q": "normal", "c": "≥"})
+tick(2)
+slots, msgs = car_req(take())
+check(11 not in slots and "Slot 10 already asks for that" in msgs,
+      f"QP0 conflicts, all hidden: normal >= against normal = conflicts: {msgs}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 12, "item": "transport-belt", "min": 1, "q": "normal"})
+tick(2)
+slots, msgs = car_req(take())
+check(12 not in slots and "Slot 10 already asks for that" in msgs,
+      f"QP0 conflicts, all hidden: the same normal request twice conflicts: {msgs}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 13, "item": "transport-belt", "min": 1, "q": ""})
+tick(2)
+slots, msgs = car_req(take())
+check(13 not in slots and "Slot 10 already asks for that" in msgs,
+      f"QP0 conflicts, all hidden: any quality against normal conflicts: {msgs}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 14, "item": "pipe", "min": 1, "q": "normal"})
+tick(2)
+slots, msgs = car_req(take())
+check(slots.get(14, [None, None])[0] == "pipe" and "already asks for that" not in msgs,
+      f"QP0 conflicts, all hidden: an ordinary request for another item still works: {slots.get(14)} {msgs}")
+lua.execute("for n, q in pairs(prototypes.quality) do q.hidden = hidden_saved[n] end")
