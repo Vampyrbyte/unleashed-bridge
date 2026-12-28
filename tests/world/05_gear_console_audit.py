@@ -1416,6 +1416,24 @@ gui = guis(take(), vcar)
 lc = gui[-1].get("lc", {}) if gui else {}
 check(slots_of(lc["sec"][0]) == {1: ["iron-plate", "uncommon", 70, -1, "", -1]},
       f"an edit of a slot keeps its item's quality: {lc.get('sec')}")
+# A held request with no quality and no comparator keeps both nil at min 0; at min 3 the API needs normal and "=".
+lp_sec = vcar.get_logistic_point(g.defines.logistic_member_index.car_requester).get_section(1)
+lp_sec.set_slot(7, lua.table_from({"value": lua.table_from({"type": "item", "name": "pipe"}), "min": 0}))
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7, "item": "pipe", "min": 0})
+tick(2)
+take()
+v7 = lp_sec.get_slot(7)["value"]
+check(v7["quality"] is None and v7["comparator"] is None,
+      f"an edit at min 0 keeps a held request's nil quality and comparator: {v7['quality']}, {v7['comparator']}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7, "item": "pipe", "min": 3})
+tick(2)
+take()
+v7 = lp_sec.get_slot(7)["value"]
+check(v7["quality"] == "normal" and v7["comparator"] == "=",
+      f"an edit at min 3 gives a held request with no quality normal and '=': {v7['quality']}, {v7['comparator']}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7})
+tick(2)
+take()
 send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 4, "item": "wood", "min": 5})
 tick(1)
 send({"t": "swap_requests", "u": vcar.unit_number, "i": 1, "a": 1, "b": 4})

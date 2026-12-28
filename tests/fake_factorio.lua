@@ -2195,7 +2195,10 @@ F.logistic_groups = {}
 -- Each group's sections, in the order they joined (LuaLogisticGroup.members).
 F.logistic_group_members = {}
 local function check_filter(f)
-  assert(f.value and f.value.name and f.value.type and f.value.quality, "a logistic filter needs value {type, name, quality}")
+  assert(f.value and f.value.name and f.value.type, "a logistic filter needs value {type, name}")
+  -- Above a minimum of 0 the game needs a concrete quality and the "=" comparator; at 0 they may be nil.
+  assert(not (f.min and f.min > 0) or (f.value.quality and f.value.comparator == "="),
+    "a logistic filter above min 0 needs a quality and the '=' comparator")
   assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
   assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
 end

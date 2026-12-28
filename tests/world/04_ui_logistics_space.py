@@ -1423,7 +1423,7 @@ lua.execute("""local e = ...
   local sec = secs.get_section(1) or secs.add_section()
   local list = {}
   for _, name in ipairs({ "iron-gear-wheel", "wood", "transport-belt", "stone-furnace", "wooden-chest" }) do
-    list[#list + 1] = { value = { type = "item", name = name, quality = "normal" }, min = 1 }
+    list[#list + 1] = { value = { type = "item", name = name, quality = "normal", comparator = "=" }, min = 1 }
   end
   sec.filters = list""", req5)
 icon5 = alt_mod.icon(req5)

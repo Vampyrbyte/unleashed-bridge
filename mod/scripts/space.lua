@@ -291,8 +291,8 @@ local function conflict_of(sec, slot, name, quality)
   return nil
 end
 
--- Puts filter `f` in slot `slot` of `sec` unless another slot has its item. Returns that slot's
--- number (nothing set), or nil. (The game's set_slot returns nothing; the fake returns the number.)
+-- Puts filter `f` in slot `slot` of `sec` unless another slot has its item. Returns the conflicting
+-- slot's number when there is one (nothing is set then), or nil.
 local function put_filter(sec, slot, f)
   local other = conflict_of(sec, slot, name_of(f.value.name), name_of(f.value.quality) or "normal")
   if other then
@@ -303,13 +303,21 @@ local function put_filter(sec, slot, f)
 end
 
 -- Slot `slot` asks for `item` between `min` and `max` (nil for none). A slot that holds the item
--- keeps its quality, comparator, import from and minimum delivery; otherwise it is normal quality
--- and "=". Returns the conflicting slot's number, or nil.
+-- keeps its quality and comparator as they are, nil included; otherwise they are normal and "=".
+-- The API needs a concrete quality with "=" when min is above 0, so then a nil quality or a comparator
+-- other than "=" becomes the held quality (or normal) with "=". Returns the conflicting slot's number,
+-- or nil.
 local function set_slot(sec, slot, item, min, max)
   local old = sec.get_slot(slot)
   local held = old and old.value and name_of(old.value.name) == item
-  local f = { value = { type = "item", name = item, quality = held and name_of(old.value.quality) or "normal",
-    comparator = held and old.value.comparator or "=" }, min = min, max = max }
+  local quality, comparator = "normal", "="
+  if held then
+    quality, comparator = name_of(old.value.quality), old.value.comparator
+  end
+  if (min or 0) > 0 and (comparator ~= "=" or quality == nil) then
+    quality, comparator = quality or "normal", "="
+  end
+  local f = { value = { type = "item", name = item, quality = quality, comparator = comparator }, min = min, max = max }
   if held then
     f.import_from = old.import_from
     f.minimum_delivery_count = old.minimum_delivery_count
