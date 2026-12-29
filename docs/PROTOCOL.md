@@ -503,7 +503,7 @@ loader's filters (`more`: the others after the first), a splitter's, storage che
 drill's filter, a requester or buffer chest's first four requested items (`more`: the three after
 the first; the client draws them as a 2 x 2 grid of quarter-size icons); left out when it shows none. Every loaded machine has its icon with its record,
 whether Alt-mode is on or not, so the client shows them all at once with no scanning. What
-changes it without a new record comes in `aiu`. With hello `av`, `"av"` (a view, `avu`) comes in its place, with no `ai`, `fa` or `fc` (entity ghosts too, by their ghost type). `"fa"`: on an assembling machine or furnace whose
+changes it without a new record comes in `aiu`. With hello `av`, `"av"` (a view, `avu`) comes in its place, with no `ai`, `fa` or `fc` (entity ghosts too, by their ghost type). A rocket silo's recipe is sent too; the client leaves it out by its prototype's `show_recipe_icon` (from its own data). `"fa"`: on an assembling machine or furnace whose
 recipe uses fluid, 1 it takes fluid, 2 it makes fluid, 3 both: Alt-mode's machine arrows show at
 the prototype's `eprops` `fb` connections of that kind only (all inputs, all outputs), as Factorio
 2.1.23 draws them; left out with none. 2.1 has no `LuaEntity.fluidbox`, so it comes from the recipe.

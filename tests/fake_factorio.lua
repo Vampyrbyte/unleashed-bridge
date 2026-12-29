@@ -1611,6 +1611,31 @@ end
 -- What LuaEntity.get_inventory(i) returns per entity type, by 2.1.24's numbers (read live), as roles of the
 -- fake's inventories (a list: the first it has). Inventory 1 is a chest's, a burner's fuel, a wagon's cargo,
 -- a turret's ammo, the hub's main...; 2 a crafter's or lab's input, a chest's trash, a trunk; 3 an output.
+-- An inserter's filter slots as get_filter and set_filter, for data.filter_slot_count slots: each slot's ItemFilter
+-- as the game has it, a name, a quality ("" any) and a comparator.
+local function inserter_filter_slots(data)
+  local filters = {}
+  local get = function(i)
+    assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
+    local f = filters[i]
+    return f and { name = f.name, quality = f.quality, comparator = f.comparator } or nil
+  end
+  local set = function(i, f)
+    assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
+    assert(f == nil or type(f) == "string" or type(f) == "table", "set_filter: an item name, an ItemFilter or nil")
+    if type(f) == "string" then
+      f = { name = f, quality = "normal", comparator = "=" }
+    end
+    if f then
+      assert(f.quality == nil or f.quality == "" or qualities[f.quality], "set_filter: unknown quality " .. tostring(f.quality))
+      filters[i] = { name = f.name, quality = f.quality or "", comparator = f.comparator or "=" }
+    else
+      filters[i] = nil
+    end
+  end
+  return get, set
+end
+
 local INVENTORY_ROLES = {
   default = { { "chest", "fuel" }, "input", "output" },
   container = { "chest" },
@@ -2590,6 +2615,16 @@ local function make_entity(surface, params)
     data.ghost_name = params.inner_name
     data.ghost_prototype = entity_protos[params.inner_name]
     data.ghost_type = entity_protos[params.inner_name].type
+    -- A ghost of an inserter or a splitter keeps its settings as the entity has them (LuaEntity's functions work in a
+    -- ghost): an inserter's filters and "Use filters", a splitter's priorities (filter and priorities set by the test).
+    if data.ghost_type == "inserter" then
+      data.filter_slot_count = data.ghost_prototype.filter_count or 0
+      data.use_filters = false
+      data.inserter_filter_mode = "whitelist"
+      data.get_filter, data.set_filter = inserter_filter_slots(data)
+    elseif data.ghost_type == "splitter" or data.ghost_type == "lane-splitter" then
+      data.splitter_input_priority, data.splitter_output_priority = "none", "none"
+    end
     -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
     -- it by reviving the ghost, as a real assembler's recipe reads.
     data.ghost_recipe = params.ghost_recipe or false
@@ -3459,31 +3494,12 @@ local function make_entity(surface, params)
     data.splitter_input_priority, data.splitter_output_priority = "none", "none"
   elseif t == "inserter" then
     -- Filters by slot (fast and bulk inserters have five); the rest have none.
-    local filters = {}
     data.filter_slot_count = proto.filter_count or 0
     data.use_filters = false
     data.inserter_filter_mode = "whitelist"
     data.inserter_stack_size_override = 0
     data.inserter_target_pickup_count = 1
-    -- Each slot's ItemFilter as the game has it: a name, a quality ("" any) and a comparator.
-    data.get_filter = function(i)
-      assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
-      local f = filters[i]
-      return f and { name = f.name, quality = f.quality, comparator = f.comparator } or nil
-    end
-    data.set_filter = function(i, f)
-      assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
-      assert(f == nil or type(f) == "string" or type(f) == "table", "set_filter: an item name, an ItemFilter or nil")
-      if type(f) == "string" then
-        f = { name = f, quality = "normal", comparator = "=" }
-      end
-      if f then
-        assert(f.quality == nil or f.quality == "" or qualities[f.quality], "set_filter: unknown quality " .. tostring(f.quality))
-        filters[i] = { name = f.name, quality = f.quality or "", comparator = f.comparator or "=" }
-      else
-        filters[i] = nil
-      end
-    end
+    data.get_filter, data.set_filter = inserter_filter_slots(data)
     -- An empty hand resting over the pickup side.
     local d = data.direction / 16 * 2 * math.pi
     data.held_stack_position = { x = data.position.x - math.sin(d), y = data.position.y + math.cos(d) }
@@ -3844,10 +3860,19 @@ local function make_entity(surface, params)
     -- 2.x returns the recipe and its quality.
     data.get_recipe = function()
       if t == "furnace" then
-        local r = invs.input.get_item_count("iron-ore") > 0 and forces.player.recipes["iron-plate"] or nil
-        -- (previous_recipe: the last recipe it had, which the game keeps when the input runs out)
-        data.f3d_prev_recipe = r or data.f3d_prev_recipe
-        return r, qualities.normal
+        -- The recipe takes the quality of the ore in the input. (previous_recipe: the last recipe it had, with its
+        -- quality, which the game keeps when the input runs out.)
+        local ore
+        for _, it in ipairs(invs.input.get_contents()) do
+          if it.name == "iron-ore" then
+            ore = it.quality
+          end
+        end
+        local r = ore and forces.player.recipes["iron-plate"] or nil
+        if r then
+          data.f3d_prev_recipe, data.f3d_prev_quality = r, ore
+        end
+        return r, qualities[r and ore or "normal"]
       end
       return recipe, recipe and recipe_quality or nil
     end
@@ -4219,7 +4244,7 @@ local function make_entity(surface, params)
       if k == "previous_recipe" and t == "furnace" then
         data.get_recipe()
         local r = data.f3d_prev_recipe
-        return r and { name = prototypes.recipe[r.name], quality = qualities.normal } or nil
+        return r and { name = prototypes.recipe[r.name], quality = qualities[data.f3d_prev_quality or "normal"] } or nil
       end
       local v = data[k]
       if v == nil and not optional[k] and not (spider and k == "autopilot_destination") then

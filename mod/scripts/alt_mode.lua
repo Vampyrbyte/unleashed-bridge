@@ -330,15 +330,9 @@ local function kind_of(e)
   return e.type
 end
 
--- The recipe view: nothing for a prototype that says show_recipe_icon = false (the rocket silo).
+-- The recipe view. A rocket silo has one too: the client leaves it out by the prototype's show_recipe_icon
+-- (its own data), as the runtime API doesn't tell it here.
 local function recipe_view(e)
-  local ok, show = pcall(function()
-    local proto = e.type == "entity-ghost" and e.ghost_prototype or e.prototype
-    return proto.show_recipe_icon
-  end)
-  if ok and show == false then
-    return nil
-  end
   local recipe, quality = shown_recipe(e)
   if not recipe then
     return nil
@@ -869,6 +863,8 @@ local CONTENTS_SHOWN = 4
 local CONTENTS_PER_TICK = 32
 -- A chest's read: its inventory's contents, about a record's worth (budget.lua's units).
 local CONTENTS_PRICE = 2
+-- A tie's slot read (M.top_items) costs a unit per this many slots, rounded up, on top of CONTENTS_PRICE.
+local SLOTS_PER_UNIT = 16
 -- A machine's: its module inventory slot by slot, a lab's packs too.
 local MACHINE_PRICE = 3
 -- The search of the focus square for chests (and for machines), at the start of a round.
@@ -882,6 +878,7 @@ local container_types
 local av_container_types
 local machine_names
 local av_machine_names
+local av_turret_names
 
 local function present_container_types(av)
   if not container_types then
@@ -938,29 +935,33 @@ local function present_machine_names(stock, loco)
   return machine_names[stock and (loco and 3 or 2) or 1]
 end
 
--- With `av`: the names of the machines whose Alt-mode shows modules or science packs, and the ammo
--- turrets (their ammunition, names only).
-local function present_av_machine_names()
+-- With `av`: the names of the machines whose Alt-mode shows modules or science packs; with `turrets`
+-- (/f3d-perf alt_ammo_fuel) the ammo turrets too (their ammunition, names only).
+local function present_av_machine_names(turrets)
   if not av_machine_names then
-    av_machine_names = {}
+    av_machine_names, av_turret_names = {}, {}
     for name, proto in pairs(prototypes.entity) do
-      if (SEQUENCE_TYPES[proto.type] and M.sequences(proto)) or proto.type == "ammo-turret" then
+      if SEQUENCE_TYPES[proto.type] and M.sequences(proto) then
         av_machine_names[#av_machine_names + 1] = name
+        av_turret_names[#av_turret_names + 1] = name
+      elseif proto.type == "ammo-turret" then
+        av_turret_names[#av_turret_names + 1] = name
       end
     end
     table.sort(av_machine_names)
+    table.sort(av_turret_names)
   end
-  return av_machine_names
+  return turrets and av_turret_names or av_machine_names
 end
 
 -- The machines a round reads: those of Alt-mode's modules and packs (`alt_machines`), with `av` the
--- ones of present_av_machine_names.
+-- ones of present_av_machine_names, and its ammo turrets only with `alt_ammo_fuel`.
 local function round_machines(c)
   if not perf.on("alt_machines") then
     return {}
   end
   if c.av then
-    return present_av_machine_names()
+    return present_av_machine_names(perf.on("alt_ammo_fuel"))
   end
   return present_machine_names(perf.on("alt_ammo_fuel"), c.lf)
 end
@@ -1080,14 +1081,16 @@ end
 
 -- The items an inventory holds most of, for a client with `av`: each kind is a name and quality (a
 -- name alone when normal), most first, up to `n`. Kinds with equal counts keep the order of their
--- first slot; the slots are looked at only when such a tie reaches the first `n`.
+-- first slot. Returns the list and the number of slots read (the work budget pays for them, see
+-- SLOTS_PER_UNIT): slots are read only for the kinds of a tie that starts within the first `n`, and
+-- only up to the last of their first slots.
 function M.top_items(inv, n)
   if not inv then
-    return nil
+    return nil, 0
   end
   local ok_c, list = pcall(function() return inv.get_contents() end)
   if not (ok_c and type(list) == "table") then
-    return nil
+    return nil, 0
   end
   local kinds, order = {}, {}
   for _, it in pairs(list) do
@@ -1109,7 +1112,7 @@ function M.top_items(inv, n)
     end
   end
   if #order == 0 then
-    return nil
+    return nil, 0
   end
   table.sort(order, function(a, b)
     if a.count ~= b.count then
@@ -1117,41 +1120,62 @@ function M.top_items(inv, n)
     end
     return a.key < b.key
   end)
-  local tie = false
-  for i = 1, math.min(n, #order - 1) do
-    if order[i].count == order[i + 1].count then
-      tie = true
+  -- Every kind of a group of equal counts that starts within the first n needs its first slot (the
+  -- group's members beyond n may move up into the first n by it).
+  local need, missing = {}, 0
+  local start = 1
+  while start <= math.min(n, #order) do
+    local stop = start
+    while stop < #order and order[stop + 1].count == order[start].count do
+      stop = stop + 1
+    end
+    if stop > start then
+      for x = start, stop do
+        need[order[x].key] = order[x]
+      end
+      missing = missing + (stop - start + 1)
+    end
+    start = stop + 1
+  end
+  local reads = 0
+  for s = 1, #inv do
+    if missing == 0 then
       break
     end
-  end
-  if tie then
-    for i = 1, #inv do
-      local stack = inv[i]
-      if stack.valid_for_read then
-        local k = kinds[stack.name .. "@" .. (quality_name(stack.quality) or "normal")]
-        if k and not k.first then
-          k.first = i
-        end
+    reads = s
+    local stack = inv[s]
+    if stack.valid_for_read then
+      local k = need[stack.name .. "@" .. (quality_name(stack.quality) or "normal")]
+      if k and not k.first then
+        k.first = s
+        missing = missing - 1
       end
     end
-    table.sort(order, function(a, b)
-      if a.count ~= b.count then
-        return a.count > b.count
-      end
-      return (a.first or math.huge) < (b.first or math.huge)
-    end)
   end
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    local fa, fb = a.first or math.huge, b.first or math.huge
+    if fa ~= fb then
+      return fa < fb
+    end
+    return a.key < b.key
+  end)
   local out = {}
   for i = 1, math.min(n, #order) do
     out[i] = item_of(order[i].name, order[i].quality, false)
   end
-  return out
+  return out, reads
 end
 
--- The items a chest shows for a client with `av` (M.top_items, its four most).
+-- The items a chest shows for a client with `av` (M.top_items, its four most), and the slots read for them.
 function M.av_contents(e)
   local ok, inv = pcall(function() return e.get_inventory(defines.inventory.chest) end)
-  return ok and M.top_items(inv, CONTENTS_SHOWN) or nil
+  if not ok then
+    return nil, 0
+  end
+  return M.top_items(inv, CONTENTS_SHOWN)
 end
 
 -- {on, g, lf?}: the client's Alt-mode on (1) or off (0); g, its count of turnings on, comes back in each
@@ -1379,7 +1403,10 @@ local function contents_tick()
       elseif chest then
         local names
         if c.av then
-          names = M.av_contents(e)
+          local reads
+          names, reads = M.av_contents(e)
+          -- The slots a tie read, paid after the read (the count isn't known before it).
+          budget.spend(math.ceil((reads or 0) / SLOTS_PER_UNIT), "altc")
         else
           names = M.contents(e)
         end
