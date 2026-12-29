@@ -100,10 +100,9 @@ end
 -- Signals, train stops and rolling stock are refused (FLIP_REFUSED): which side of the track they
 -- stand on changes, and that hasn't been checked against the game.
 -- Types whose prototypes have use_mirroring (crafting machines, mining drills, inserters): reading it on
--- another type may raise. A storage tank, generator or fusion reactor has two_direction_only instead.
+-- another type may raise.
 local USE_MIRRORING_TYPES = { ["assembling-machine"] = true, furnace = true, ["rocket-silo"] = true,
   ["mining-drill"] = true, inserter = true }
-local TWO_DIRECTION_TYPES = { ["storage-tank"] = true, generator = true, ["fusion-reactor"] = true }
 local FLIP_REFUSED = { ["rail-signal"] = true, ["rail-chain-signal"] = true, ["train-stop"] = true, ["locomotive"] = true,
   ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
 local RAIL_MIRROR = {
@@ -145,8 +144,9 @@ local function mirrored(bp)
     local d = e.direction or 0
     if RAIL_MIRROR[t] then
       e.direction = RAIL_MIRROR[t](d)
-    elseif TWO_DIRECTION_TYPES[t] and proto.two_direction_only then
-      -- Such a tank faces north or east only: the two swap, in place of a reflection.
+    elseif t == "storage-tank" and proto.two_direction_only then
+      -- Such a tank faces north or east only: the two swap, in place of a reflection. Generators have
+      -- two_direction_only too, but look the same flipped: a steam engine keeps its direction (seen in the game).
       e.direction = d == 0 and 4 or (d == 4 and 0 or (16 - d) % 16)
     else
       e.direction = (16 - d) % 16
