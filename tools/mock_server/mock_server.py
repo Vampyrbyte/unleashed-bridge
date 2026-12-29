@@ -4098,7 +4098,9 @@ class MockGame(mock_info.InfoMixin):
             mx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
             my = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
             self.clipboard = [[EID[e.name], fixed(e.x - mx), fixed(e.y - my), e.dir] for e in found]
-            self.send_reliable({"t": "clip", "l": self.clipboard})
+            size = [round(max(b[2] for b in boxes) - min(b[0] for b in boxes)),
+                    round(max(b[3] for b in boxes) - min(b[1] for b in boxes))]
+            self.send_reliable({"t": "clip", "l": self.clipboard, "s": size})
             if msg.get("cut") == 1:
                 for e in found:
                     e.extra["d"] = 1

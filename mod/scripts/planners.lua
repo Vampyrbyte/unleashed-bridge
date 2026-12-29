@@ -99,7 +99,11 @@ end
 -- to other directions of the same rail (found in the real game: tools/live_check.py check_flips).
 -- Signals, train stops and rolling stock are refused (FLIP_REFUSED): which side of the track they
 -- stand on changes, and that hasn't been checked against the game.
-local MIRROR_TYPES = { ["assembling-machine"] = true, ["furnace"] = true }
+-- Types whose prototypes have use_mirroring (crafting machines, mining drills, inserters): reading it on
+-- another type may raise. A storage tank, generator or fusion reactor has two_direction_only instead.
+local USE_MIRRORING_TYPES = { ["assembling-machine"] = true, furnace = true, ["rocket-silo"] = true,
+  ["mining-drill"] = true, inserter = true }
+local TWO_DIRECTION_TYPES = { ["storage-tank"] = true, generator = true, ["fusion-reactor"] = true }
 local FLIP_REFUSED = { ["rail-signal"] = true, ["rail-chain-signal"] = true, ["train-stop"] = true, ["locomotive"] = true,
   ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
 local RAIL_MIRROR = {
@@ -138,8 +142,18 @@ local function mirrored(bp)
       return nil, "Blueprints with " .. t .. " can't be flipped here"
     end
     e.position = mirror_vector(e.position)
-    e.direction = RAIL_MIRROR[t] and RAIL_MIRROR[t](e.direction or 0) or (16 - (e.direction or 0)) % 16
-    if MIRROR_TYPES[t] then
+    local d = e.direction or 0
+    if RAIL_MIRROR[t] then
+      e.direction = RAIL_MIRROR[t](d)
+    elseif TWO_DIRECTION_TYPES[t] and proto.two_direction_only then
+      -- Such a tank faces north or east only: the two swap, in place of a reflection.
+      e.direction = d == 0 and 4 or (d == 4 and 0 or (16 - d) % 16)
+    else
+      e.direction = (16 - d) % 16
+    end
+    -- An inserter with its own pickup or drop place keeps its mirror flag; the places are reflected.
+    local own_places = t == "inserter" and (e.pickup_position or e.drop_position)
+    if USE_MIRRORING_TYPES[t] and proto.use_mirroring and not own_places then
       e.mirror = not e.mirror or nil
     end
     if t == "splitter" or t == "lane-splitter" then

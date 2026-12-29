@@ -803,8 +803,8 @@ tick(2)
 take()
 built = {b.name: b for b in F.last_built.values()}
 belt_b, asm_b2 = built.get("transport-belt"), built.get("assembling-machine-1")
-check(belt_b and belt_b.position.x == 1.5 and belt_b.direction == 12 and asm_b2 and asm_b2.position.x == -2.5 and asm_b2.mirror is True,
-      "m: 1 places the blueprint mirrored: x negated, east becomes west, the assembler's mirror flag set")
+check(belt_b and belt_b.position.x == 1.5 and belt_b.direction == 12 and asm_b2 and asm_b2.position.x == -2.5 and not asm_b2.mirror,
+      "m: 1 places the blueprint mirrored: x negated, east becomes west; an assembling machine is not mirrored (no use_mirroring)")
 check(lib.get_blueprint_entities()[1].position.x == -1.5, "and the held blueprint itself is unchanged")
 for e in list(F.surface.entities.values()):
     if e.position.y == 40.5 or e.position.y == 41.5 or e.position.y == 39.5:

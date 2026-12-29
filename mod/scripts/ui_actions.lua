@@ -581,6 +581,7 @@ end
 -- be around the middle of their footprints, where Factorio holds a blueprint at the cursor. A tile's
 -- position is its north-west corner, so its middle is half a tile further.
 local CLIP_ROWS = 1000 -- rows of `clip` in one part
+local CLIP_BYTES = 30000 -- bytes of names (tile names, qualities) in one part
 
 local function send_clip(bp)
   local found, tiles = {}, {}
@@ -613,33 +614,45 @@ local function send_clip(bp)
   for _, t in ipairs(tiles) do
     tl[#tl + 1] = { t.name, world.fixed(t.position.x + 0.5 - cx), world.fixed(t.position.y + 0.5 - cy) }
   end
-  -- Parts of at most CLIP_ROWS rows, `l` first, then `tl`; reliable, so they arrive in order.
-  local rows = {}
+  -- Rows in order, `l` first, then `tl`; a part ends at CLIP_ROWS rows or CLIP_BYTES of names.
+  local parts, part, names = {}, nil, 0
+  local function add(row, size)
+    if not part or #part >= CLIP_ROWS or names + size > CLIP_BYTES then
+      part = {}
+      parts[#parts + 1] = part
+      names = 0
+    end
+    part[#part + 1] = row
+    names = names + size
+  end
   for _, e in ipairs(l) do
-    rows[#rows + 1] = { e = e }
+    add({ e = e }, e[5] and e[5].q and #e[5].q or 0)
   end
   for _, t in ipairs(tl) do
-    rows[#rows + 1] = { t = t }
+    add({ t = t }, #t[1])
   end
-  local parts = math.max(1, math.ceil(#rows / CLIP_ROWS))
-  for p = 1, parts do
+  if #parts == 0 then
+    parts[1] = {}
+  end
+  -- Reliable, so the parts arrive in order.
+  for p, rows in ipairs(parts) do
     local msg = { t = "clip", l = {} }
-    for i = (p - 1) * CLIP_ROWS + 1, math.min(p * CLIP_ROWS, #rows) do
-      if rows[i].e then
-        msg.l[#msg.l + 1] = rows[i].e
+    for _, row in ipairs(rows) do
+      if row.e then
+        msg.l[#msg.l + 1] = row.e
       else
         msg.tl = msg.tl or {}
-        msg.tl[#msg.tl + 1] = rows[i].t
+        msg.tl[#msg.tl + 1] = row.t
       end
     end
     if p == 1 and x1 < math.huge then
       msg.s = { math.floor(x2 - x1 + 0.5), math.floor(y2 - y1 + 0.5) }
     end
-    if parts > 1 then
+    if #parts > 1 then
       msg.p = p
-      msg.n = parts
+      msg.n = #parts
     end
-    transport.send_reliable(msg)
+    transport.send_reliable_priority(msg)
   end
 end
 
@@ -682,7 +695,7 @@ function M.copy(cmd)
   end
   local area, why = area_of(cmd)
   if not area then
-    transport.send_reliable({ t = "clip", l = {} })
+    transport.send_reliable_priority({ t = "clip", l = {} })
     return puppet.message(why)
   end
   local work = copy_work()
@@ -694,7 +707,7 @@ function M.copy(cmd)
   end
   if not work.is_blueprint_setup() then
     work.clear()
-    transport.send_reliable({ t = "clip", l = {} })
+    transport.send_reliable_priority({ t = "clip", l = {} })
     return puppet.message("Nothing to copy there")
   end
   -- The copy has something: it becomes the clipboard (an empty one leaves the clipboard as it was).
@@ -738,6 +751,10 @@ function M.copy(cmd)
     local surface = puppet.surface(c)
     local targets = cut_targets(mapping)
     local tiles = listed(function() return stack.get_blueprint_tiles() end)
+    local at_tile = {}
+    for _, t in pairs(tiles) do
+      at_tile[math.floor(t.position.x) .. "," .. math.floor(t.position.y)] = true
+    end
     tracker.deconstructing(surface, area, c.force, function()
       for _, e in ipairs(targets) do
         if e.valid then
@@ -748,8 +765,14 @@ function M.copy(cmd)
           end
         end
       end
+      -- Floor alone: the copied floor is marked, and the own floor ghosts on its places go at once.
       for _, t in pairs(tiles) do
         surface.get_tile(math.floor(t.position.x), math.floor(t.position.y)).order_deconstruction(c.force)
+      end
+      for _, g in pairs(surface.find_entities_filtered({ area = area, type = "tile-ghost", force = c.force })) do
+        if at_tile[math.floor(g.position.x) .. "," .. math.floor(g.position.y)] then
+          g.destroy()
+        end
       end
     end)
     history.marks(c, targets, false, false)

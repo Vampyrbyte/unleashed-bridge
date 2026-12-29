@@ -624,7 +624,7 @@ local entity_protos = {
   ["flamethrower-turret"] = entity_proto("flamethrower-turret", "fluid-turret", 2, 3),
   tank = entity_proto("tank", "car", 3, 4),
   -- 2.1's storage tank: four connections at two corners (base data: north and west at {-1, -1}, east and south at {1, 1}).
-  ["storage-tank"] = entity_proto("storage-tank", "storage-tank", 3, 3, { rotatable = true,
+  ["storage-tank"] = entity_proto("storage-tank", "storage-tank", 3, 3, { rotatable = true, two_direction_only = true,
     fluidbox_prototypes = { { pipe_connections = {
       { connection_type = "normal", flow_direction = "input-output", direction = 0, positions = { { x = -1, y = -1 }, { x = 1, y = -1 }, { x = 1, y = 1 }, { x = -1, y = 1 } } },
       { connection_type = "normal", flow_direction = "input-output", direction = 4, positions = { { x = 1, y = 1 }, { x = -1, y = 1 }, { x = -1, y = -1 }, { x = 1, y = -1 } } },
@@ -5126,6 +5126,13 @@ F.stack_blueprint = {
           slot.tiles[#slot.tiles + 1] = { name = name, position = { x = x, y = y } }
         end
       end
+      -- The player's floor ghosts in the area are copied as floor too (the game's rule for floor alone).
+      for _, e in ipairs(p.surface.entities) do
+        local q = e.position
+        if e.type == "tile-ghost" and e.force == p.force and q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] then
+          slot.tiles[#slot.tiles + 1] = { name = e.ghost_name, position = { x = math.floor(q.x), y = math.floor(q.y) } }
+        end
+      end
     end
     return mapping
   end,
@@ -5159,18 +5166,41 @@ F.stack_blueprint = {
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
     F.last_build_mode = p.build_mode
     local made = {}
+    -- The blueprint turns by `direction` (quarter turns, (x, y) -> (-y, x), as the client's turned does): each
+    -- entity's place and direction, and the footprint's sizes turned.
+    local turns = math.floor((tonumber(p.direction) or 0) / 4) % 4
+    local rotated = {}
     local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
-    for _, b in ipairs(slot.bp) do
-      local bx, by = b.position.x or b.position[1], b.position.y or b.position[2]
-      x1, y1, x2, y2 = math.min(x1, bx), math.min(y1, by), math.max(x2, bx), math.max(y2, by)
+    for i, b in ipairs(slot.bp) do
+      local x, y = b.position.x or b.position[1], b.position.y or b.position[2]
+      for _ = 1, turns do
+        x, y = -y, x
+      end
+      rotated[i] = { x = x, y = y, direction = ((b.direction or 0) + (tonumber(p.direction) or 0)) % 16 }
+      local proto = entity_protos[b.name]
+      local w, h = proto and proto.tile_width or 1, proto and proto.tile_height or 1
+      if rotated[i].direction % 8 == 4 then
+        w, h = h, w
+      end
+      x1, y1, x2, y2 = math.min(x1, x - w / 2), math.min(y1, y - h / 2), math.max(x2, x + w / 2), math.max(y2, y + h / 2)
     end
-    local cx, cy = math.floor((x1 + x2) / 2), math.floor((y1 + y2) / 2)
+    -- The footprint's middle goes where the game puts it (`snap` in the client): an odd size at the middle of
+    -- the tile, an even one at the nearest corner.
+    local function snap(v, size)
+      if size % 2 == 1 then
+        return math.floor(v) + 0.5
+      end
+      return math.floor(v + 0.5)
+    end
+    local mx, my = (x1 + x2) / 2, (y1 + y2) / 2
     local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
-    for _, b in ipairs(slot.bp) do
+    local tx, ty = snap(px, math.floor(x2 - x1 + 0.5)), snap(py, math.floor(y2 - y1 + 0.5))
+    for i, b in ipairs(slot.bp) do
+      local r = rotated[i]
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = px + (b.position.x or b.position[1]) - cx, y = py + (b.position.y or b.position[2]) - cy },
-        direction = b.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
+        position = { x = tx + r.x - mx, y = ty + r.y - my },
+        direction = r.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
       })
       if #made == 1 then F.last_built = {} end
       F.last_built[#made] = b
