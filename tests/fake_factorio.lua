@@ -814,6 +814,8 @@ item_protos.rocket = { name = "rocket", type = "ammo", place_result = nil }
 entity_protos["burner-inserter"].items_to_place_this = { { name = "burner-inserter", count = 1 } }
 -- The electric drill's item builds it (placing one over uranium ore: the "Uranium mining" research's rule).
 item_protos["electric-mining-drill"] = { name = "electric-mining-drill", place_result = entity_protos["electric-mining-drill"] }
+-- A car's item (QW0 review: a car of another quality is not replaced by a build or a ghost's mark).
+item_protos.car = { name = "car", place_result = entity_protos.car }
 for _, n in pairs({ "iron-plate", "copper-plate", "wood", "pistol", "firearm-magazine", "burner-mining-drill", "iron-ore", "iron-gear-wheel",
   "space-platform-starter-pack" }) do
   item_protos[n] = { name = n, place_result = nil }

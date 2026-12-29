@@ -500,7 +500,8 @@ local function build_ghost(c, proto, position, direction, mirror, super, old, ex
   -- still goes, so the pair isn't left with two.
   local real = same_entity(surface, proto, position)
   if real then
-    if quality_name(real) ~= want and real.force == c.force then
+    -- Vehicles and rolling stock are not marked or replaced in another quality (as before QW0): the build is left out.
+    if quality_name(real) ~= want and real.force == c.force and not history.VEHICLES[proto.type] then
       -- QW0: another quality of the same building is marked for this one (and turned), as a player's build does.
       if mark_other_quality(c, surface, proto, real, position, direction, want, record) and old then
         remove_old_exit(c, proto, old, position)
@@ -884,7 +885,8 @@ local function build_now(cmd, spot)
   local olds = replaced_entities(surface, proto, position, w, h)
   -- QW0: the same building in another quality of the force is replaced whatever its group (a chest may have none),
   -- and can_fast_replace isn't asked, as it says no to the same direction; create_entity decides.
-  local same_other = same ~= nil and same.force == c.force
+  -- Vehicles and rolling stock are left out (as before QW0): a car of another quality is refused, not replaced.
+  local same_other = same ~= nil and same.force == c.force and not history.VEHICLES[proto.type]
   if same_other then
     local listed = false
     for _, o in ipairs(olds) do

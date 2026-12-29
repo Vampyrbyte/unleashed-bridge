@@ -109,6 +109,19 @@ msgs = build("splitter", 16.0, 6.5, d=8, ghost=1, q="rare")
 check(F.upgrade_quality[sp_b] == "rare" and sp_b.direction == 8,
       f"a splitter in the opposite direction is marked and turned: {F.upgrade_quality[sp_b]} {sp_b.direction}")
 
+# --- vehicles (QW0 review): a car of another quality is neither replaced nor marked, as before QW0 ----
+car_a = spawn("car", 6.0, 16.5, force="player", direction=0)
+puppet.insert(lua.table_from({"name": "car", "count": 1, "quality": "rare"}))
+car_before = inv_count("car", "rare")
+msgs = build("car", 6.0, 16.5, d=0, q="rare")
+check(at(6.0, 16.5, "car", False, "normal") is not None and inv_count("car", "rare") == car_before
+      and "Can't place that there" in texts(msgs),
+      f"a rare car over a normal car is refused, the normal one kept and nothing taken: {texts(msgs)}")
+car_b = spawn("car", 16.0, 20.5, force="player", direction=0)
+msgs = build("car", 16.0, 20.5, d=0, ghost=1, q="rare")
+check(F.upgrade_marks[car_b] is None and "uq" not in upd_extra(msgs, car_b),
+      f"Shift over a car of another quality marks nothing: {F.upgrade_quality[car_b]}")
+
 # --- a ghost replaced by one of another quality, and kept when the build is refused ------------
 spawn("entity-ghost", 4.5, 8.5, force="player", inner_name="wooden-chest")
 before = inv_count("wooden-chest", "rare")
