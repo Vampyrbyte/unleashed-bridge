@@ -100,6 +100,7 @@ F = {
   stop_trains = setmetatable({}, { __mode = "k" }), -- train stop -> {LuaTrain-like, ...} (get_train_stop_trains)
   decon_marks = setmetatable({}, { __mode = "k" }), -- entity -> true when marked for deconstruction
   upgrade_marks = setmetatable({}, { __mode = "k" }), -- entity -> target prototype
+  upgrade_quality = setmetatable({}, { __mode = "k" }), -- entity -> target quality name (QW0; absent: normal)
   blueprint = {}, -- what the blueprint item holds: {{name, x, y}, ...} relative to its centre
   upgrades = {}, -- what the upgrade planner maps: entity name -> entity name
   game_blueprints = {}, -- game.blueprints: LuaRecords (F.make_record)
@@ -463,6 +464,14 @@ local function reactor_connections()
   return out
 end
 
+-- How much a pole's reach grows with its quality (QW0): the medium pole's numbers (normal 9 and 3.5, uncommon 11
+-- and 4.5, rare 13 and 5.5, legendary 19 and 8.5) as the change from normal, added to each pole's own. [wire, supply].
+local POLE_GROWTH = { uncommon = { 2, 1 }, rare = { 4, 2 }, legendary = { 10, 5 } }
+local function pole_growth(q, i)
+  local name = type(q) == "table" and q.name or q or "normal"
+  return POLE_GROWTH[name] and POLE_GROWTH[name][i] or 0
+end
+
 local entity_protos = {
   character = entity_proto("character", "character", 0.4, 0.4, { mining_speed = 0.5, crafting_categories = { crafting = true } }),
   ["transport-belt"] = entity_proto("transport-belt", "transport-belt", 1, 1, { rotatable = true, fast_replaceable_group = "transport-belt" }),
@@ -530,10 +539,12 @@ local entity_protos = {
   ["rail-support"] = entity_proto("rail-support", "rail-support", 2, 2, { rotatable = true }),
   -- 2.x reads the supply area and wire reach through methods (they depend on quality).
   ["small-electric-pole"] = entity_proto("small-electric-pole", "electric-pole", 1, 1, {
-    get_max_wire_distance = function() return 7.5 end, get_supply_area_distance = function() return 2.5 end,
+    get_max_wire_distance = function(q) return 7.5 + pole_growth(q, 1) end,
+    get_supply_area_distance = function(q) return 2.5 + pole_growth(q, 2) end,
   }),
   ["big-electric-pole"] = entity_proto("big-electric-pole", "electric-pole", 2, 2, {
-    get_max_wire_distance = function() return 30 end, get_supply_area_distance = function() return 2 end,
+    get_max_wire_distance = function(q) return 30 + pole_growth(q, 1) end,
+    get_supply_area_distance = function(q) return 2 + pole_growth(q, 2) end,
   }),
   ["gun-turret"] = entity_proto("gun-turret", "ammo-turret", 2, 2, { attack_parameters = { range = 18 } }),
   roboport = entity_proto("roboport", "roboport", 4, 4, { logistic_radius = 25, construction_radius = 55 }),
@@ -2523,7 +2534,14 @@ local function make_entity(surface, params)
   end
   data.to_be_deconstructed = function() return F.decon_marks[data.self] == true end
   data.to_be_upgraded = function() return F.upgrade_marks[data.self] ~= nil end
-  data.get_upgrade_target = function() return F.upgrade_marks[data.self] end
+  -- Two values, as the game gives them (QW0): the target prototype and its quality.
+  data.get_upgrade_target = function()
+    local target = F.upgrade_marks[data.self]
+    if target then
+      return target, qualities[F.upgrade_quality[data.self] or "normal"]
+    end
+    return nil
+  end
   data.order_deconstruction = function(force)
     assert(force, "order_deconstruction(force)")
     F.decon_marks[data.self] = true
@@ -2537,13 +2555,17 @@ local function make_entity(surface, params)
   end
   data.order_upgrade = function(p)
     assert(p.force and p.target and p.target.name, "order_upgrade{target, force}")
+    -- The target's quality is kept (QW0); a mark in another quality of the same prototype is a new mark (true).
+    local tq = p.target.quality
     F.upgrade_marks[data.self] = entity_protos[p.target.name]
+    F.upgrade_quality[data.self] = type(tq) == "table" and tq.name or tq ~= "normal" and tq or nil
     raise("on_marked_for_upgrade", { entity = data.self, target = entity_protos[p.target.name] })
     return true
   end
   data.cancel_upgrade = function(force)
     assert(force, "cancel_upgrade(force)")
     F.upgrade_marks[data.self] = nil
+    F.upgrade_quality[data.self] = nil
     raise("on_cancelled_upgrade", { entity = data.self })
     return true
   end
@@ -3711,7 +3733,7 @@ local function make_entity(surface, params)
       for _, other in ipairs(surface.entities) do
         local a, b = data.position, other.position
         if other.type == "electric-pole" and other.force == data.force
-            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) then
+            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) + pole_growth(data.quality, 1) then
           F.connect(e, other, wire_type)
         end
       end
@@ -4584,12 +4606,29 @@ local function make_surface(index, name, default_tile)
     end
     local out = {}
     for _, e in ipairs(surface.entities) do
-      if group and e.prototype.fast_replaceable_group == group and math.abs(e.position.x - x) < w / 2
+      -- The same building in another quality is replaced whatever its group (QW0).
+      local same_name = e.name == p.name and e.quality.name ~= (p.quality or "normal")
+      if (group and e.prototype.fast_replaceable_group == group or same_name) and math.abs(e.position.x - x) < w / 2
           and math.abs(e.position.y - y) < h / 2 and (e.name ~= p.name or e.quality.name ~= (p.quality or "normal")) then
         out[#out + 1] = e
       end
     end
     return out[1] and out or nil
+  end
+  -- The game's table for the same building in another quality (QW0): a splitter in the same or the opposite
+  -- direction, an underground entrance in the same direction, an exit in the opposite one, anything else in any.
+  local function same_name_replaces(old, p)
+    local d, od = old.direction, p.direction or 0
+    local opposite = (d + 8) % 16
+    if old.type == "splitter" then
+      return od == d or od == opposite
+    elseif old.type == "underground-belt" then
+      if old.belt_to_ground_type == "output" then
+        return od == opposite
+      end
+      return od == d
+    end
+    return true
   end
   -- A ghost's footprint (its inner prototype's tile size, turned for east and west) overlaps an existing ghost's.
   local function ghost_over_ghost(p)
@@ -4612,9 +4651,16 @@ local function make_surface(index, name, default_tile)
     end
     return false
   end
+  -- Says no where only the same building in the same direction would be replaced (QW0: it has no quality parameter).
   surface.can_fast_replace = function(p)
     assert(p.build_check_type == nil, "can_fast_replace takes no build_check_type")
-    return replaceable(p) ~= nil
+    local olds = replaceable(p)
+    for _, old in ipairs(olds or {}) do
+      if old.name ~= p.name or old.direction ~= p.direction then
+        return true
+      end
+    end
+    return false
   end
   surface.create_entity = function(p)
     if p.fast_replace then
@@ -4624,6 +4670,11 @@ local function make_surface(index, name, default_tile)
         "fast_replace without a player: pass spill = false, or the character to give the items to")
       local olds = replaceable(p)
       assert(olds, "create_entity: nothing to fast-replace")
+      for _, old in ipairs(olds) do
+        if old.name == p.name and not same_name_replaces(old, p) then
+          return nil -- refused, as the game's table says: nothing is removed
+        end
+      end
       for _, old in ipairs(olds) do
         if p.character then
           local inv = p.character.get_main_inventory()
@@ -4746,6 +4797,7 @@ local function make_surface(index, name, default_tile)
       local target = map[e.name] and entity_protos[map[e.name]]
       if target and (F.upgrade_marks[e] ~= nil) ~= on then
         F.upgrade_marks[e] = on and target or nil
+        F.upgrade_quality[e] = nil
         raise(on and "on_marked_for_upgrade" or "on_cancelled_upgrade", { entity = e, target = target })
       end
     end

@@ -642,6 +642,8 @@ LOD_BUILDING = {
 EID = {p[0]: i + 1 for i, p in enumerate(ENTITY_PROTOS)}
 mock_creature_showcase.EID.update(EID)
 mock_enemy_showcase.EID.update(EID)
+# `pq` (QW0): the small pole's reach and area in the rare quality, as the game gives them (the bridge's list).
+POLE_QUALITIES = [[EID["small-electric-pole"], "rare", 11.5, 4.5]]
 # `eprops`, as Factorio 2.1.23 sends them: reaches, and the overlays drawn on hover and while placing.
 EPROPS = [
     [EID["underground-belt"], 5, 0, 0], [EID["small-electric-pole"], 0, 7.5, 2.5, {"cw": 7.5}], [EID["pipe-to-ground"], 10, 0, 0],
@@ -2170,6 +2172,7 @@ class MockGame(mock_info.InfoMixin):
                                     for name in ITEM_PROTOS])
         self.send_reliable({"t": "ready"})
         self.send_reliable({"t": "eprops", "l": EPROPS})
+        self.send_reliable({"t": "pq", "l": POLE_QUALITIES})
         self.send_reliable({"t": "steps", **STEPS})
         self.send_reliable({"t": "quals", "l": [["normal", 0, 1, "cccccc"], ["uncommon", 1, 1, "33e633"], ["rare", 2, 0, "1a66ff"],
                                                 ["epic", 3, 0, "b23aff"], ["legendary", 5, 0, "ff7f00"]]})

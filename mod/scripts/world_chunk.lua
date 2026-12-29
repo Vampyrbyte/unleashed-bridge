@@ -444,7 +444,8 @@ local function quality_of(entity)
   return entity.quality.name
 end
 
--- Marked for deconstruction (d = 1) or for an upgrade (up = the target's prototype id).
+-- Marked for deconstruction (d = 1) or for an upgrade (up = the target's prototype id, uq = its quality when it
+-- isn't normal, QW0).
 local function marks(entity)
   local out
   if entity.to_be_deconstructed() then
@@ -452,7 +453,12 @@ local function marks(entity)
   end
   if entity.to_be_upgraded() then
     out = out or {}
-    out.up = registry.entity_id(entity.get_upgrade_target().name)
+    local target, quality = entity.get_upgrade_target()
+    out.up = registry.entity_id(target.name)
+    local qname = quality and quality.name
+    if qname and qname ~= "normal" then
+      out.uq = qname
+    end
   end
   return out
 end

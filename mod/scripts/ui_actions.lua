@@ -1165,6 +1165,42 @@ function M.send_eprops(warm_only)
   end
 end
 
+-- `pq` (QW0): [[proto id, quality, wire reach, supply area], ...] for the electric poles in every visible quality
+-- but normal, as the game reads them for that quality (get_max_wire_distance(quality), get_supply_area_distance
+-- (quality)); rounded as eprops rounds. Made once per load, as eprops is. Empty without such a quality.
+local pole_qualities_cache
+
+local function tenth(v)
+  return math.floor(v * 10 + 0.5) / 10
+end
+
+function M.send_pole_qualities(warm_only)
+  if pole_qualities_cache then
+    if not warm_only then
+      transport.send_reliable({ t = "pq", l = pole_qualities_cache })
+    end
+    return
+  end
+  local l = {}
+  pole_qualities_cache = l
+  for name, proto in pairs(prototypes.entity) do
+    if proto.type == "electric-pole" then
+      for qname, q in pairs(prototypes.quality) do
+        if qname ~= "normal" and not q.hidden then
+          local okw, wire = pcall(function() return proto.get_max_wire_distance(qname) end)
+          local oks, supply = pcall(function() return proto.get_supply_area_distance(qname) end)
+          if okw and oks and type(wire) == "number" and type(supply) == "number" then
+            l[#l + 1] = { registry.entity_id(name), qname, tenth(wire), tenth(supply) }
+          end
+        end
+      end
+    end
+  end
+  if not warm_only then
+    transport.send_reliable({ t = "pq", l = l })
+  end
+end
+
 function M.reset()
   storage.f3d.alt = nil
 end

@@ -205,6 +205,7 @@ local HANDSHAKE_STAGES = {
   { 100, function()
     transport.send_reliable({ t = "ready" })
     ui_actions.send_eprops()
+    ui_actions.send_pole_qualities()
     -- The steps' sounds from the prototypes (step_sounds.lua), in parts; none without the list.
     for _, msg in ipairs(step_sounds.messages(registry)) do
       transport.send_reliable(msg)

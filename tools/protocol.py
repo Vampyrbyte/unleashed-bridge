@@ -5,7 +5,7 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 """
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
-            "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "surfs", "planet",
+            "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "pq", "surfs", "planet",
             "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
@@ -685,6 +685,8 @@ def entity_record_problems(rec, where):
         out.append(f"{where}: extra.q is a quality name: {rec!r}")
     elif len(rec) == 6 and any(k in rec[5] and not _int(rec[5][k]) for k in ("gh", "up", "tg")):
         out.append(f"{where}: extra.gh (ghost's entity) and extra.up (upgrade target) are prototype ids: {rec!r}")
+    elif len(rec) == 6 and "uq" in rec[5] and not (isinstance(rec[5]["uq"], str) and "up" in rec[5] and rec[5]["uq"] != "normal"):
+        out.append(f"{where}: extra.uq is the upgrade target's quality (not normal), with extra.up: {rec!r}")
     elif len(rec) == 6 and "d" in rec[5] and rec[5]["d"] != 1:
         out.append(f"{where}: extra.d (marked for deconstruction) is 1 when present: {rec!r}")
     elif len(rec) == 6 and any(k in rec[5] and not (_list(rec[5][k]) and all(_int(u) for u in _items(rec[5][k])))
@@ -2588,6 +2590,12 @@ def problems(msg):
                 out.append(f"eprops: entry must be [proto id, underground reach, wire reach, supply area, overlay?]: {rec!r}")
             elif len(rec) == 5:
                 out += [f"eprops: overlay of {rec[0]}: {p}" for p in eprops_overlay_problems(rec[4])]
+    elif t == "pq":
+        need("l", check=_list)
+        for rec in _items(msg.get("l")):
+            if not (isinstance(rec, list) and len(rec) == 4 and _int(rec[0]) and isinstance(rec[1], str) and rec[1] != "normal"
+                    and all(_num(v) and v >= 0 for v in rec[2:4])):
+                out.append(f"pq: entry must be [proto id, quality (not normal), wire reach, supply area]: {rec!r}")
     elif t == "iuse":
         need("part", "parts")
         need("l", check=_list)

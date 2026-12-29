@@ -440,15 +440,73 @@ local function refusal(surface, proto, position, force)
   return "Can't place that there"
 end
 
+-- The quality a building is marked to be upgraded to, as `proto` in `quality`: true when it already is.
+local function marked_for(e, proto, quality)
+  local ok, target, q = pcall(function() return e.get_upgrade_target() end)
+  return ok and target ~= nil and target.name == proto.name and (q and q.name or "normal") == quality
+end
+
+-- The area a building of `proto` covers at `position` in `direction` (the footprint's inner edge, as ghosts_under reads it).
+local function footprint(proto, position, direction)
+  local w, h = proto.tile_width, proto.tile_height
+  if direction == defines.direction.east or direction == defines.direction.west then
+    w, h = h, w
+  end
+  local hx, hy = w / 2 - 0.05, h / 2 - 0.05
+  return { { position.x - hx, position.y - hy }, { position.x + hx, position.y + hy } }
+end
+
+-- QW0: a ghost build over the same building in another quality, of the character's force. The building is marked
+-- for an upgrade to `quality` (once for that quality; an upgrade planner's mark, recorded for undo when `record`) and
+-- turned to `direction` when it can turn (an underground keeps its way, read back). A splitter that faces neither
+-- `direction` nor its opposite is refused, and so is a mark the game won't take: refused builds change nothing.
+-- Returns true when it went through.
+local function mark_other_quality(c, surface, proto, real, position, direction, quality, record)
+  if real.type == "splitter" and direction ~= real.direction and direction ~= (real.direction + 8) % 16 then
+    puppet.message(refusal(surface, proto, position, c.force))
+    return false
+  end
+  if not marked_for(real, proto, quality) then
+    local area = footprint(proto, position, direction)
+    local before = record and history.unmarked(surface, area, true) or nil
+    local ok, done = pcall(function()
+      return real.order_upgrade({ target = { name = proto.name, quality = quality }, force = c.force })
+    end)
+    if not (ok and done) then
+      puppet.message(refusal(surface, proto, position, c.force))
+      return false
+    end
+    if before then
+      history.marks(c, before, true, false)
+    end
+  end
+  if real.direction ~= direction and real.rotatable and real.type ~= "underground-belt" then
+    pcall(function() real.direction = direction end)
+    if real.direction == direction then
+      tracker.rotated(real)
+    end
+  end
+  return true
+end
+
 -- A ghost of the entity for robots to build (Shift+click, or a pipette with none in the
 -- inventory), like a player's; no reach limit and no item needed. Super-forced (Ctrl+Shift+click)
 -- marks what stands in the way for deconstruction and puts the ghost there anyway, as 2.x does. `quality` is the
--- ghost's (normal, or nil, leaves it out).
-local function build_ghost(c, proto, position, direction, mirror, super, old, ex, quality)
+-- ghost's (normal, or nil, leaves it out). `record`: the build is recorded for undo (a `a` came with it).
+local function build_ghost(c, proto, position, direction, mirror, super, old, ex, quality, record)
   local surface = puppet.surface(c)
+  local want = quality or "normal"
   -- UM1: when the new exit's tile already holds the underground (or its ghost), that one is the exit: the old one
   -- still goes, so the pair isn't left with two.
-  if same_entity(surface, proto, position) then
+  local real = same_entity(surface, proto, position)
+  if real then
+    if quality_name(real) ~= want and real.force == c.force then
+      -- QW0: another quality of the same building is marked for this one (and turned), as a player's build does.
+      if mark_other_quality(c, surface, proto, real, position, direction, want, record) and old then
+        remove_old_exit(c, proto, old, position)
+      end
+      return
+    end
     if old then
       remove_old_exit(c, proto, old, position)
     end
@@ -457,8 +515,9 @@ local function build_ghost(c, proto, position, direction, mirror, super, old, ex
   -- A ghost of it already here is turned to the new way (a mid-drag turn of a ghost head belt), else
   -- left as it is. Undergrounds keep their entrance and exit, so they are not turned. Whether the
   -- ghost turns is read back, not asked of its prototype: a ghost that can't turn keeps its direction.
+  -- A ghost in another quality is replaced below, as a build over a ghost of it is (QW0).
   local ghost = ghost_at(surface, proto, position)
-  if ghost then
+  if ghost and quality_name(ghost) == want then
     if old then
       remove_old_exit(c, proto, old, position)
     end
@@ -749,7 +808,7 @@ local function build_now(cmd, spot)
     end
   end
   if cmd.ghost == 1 then
-    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex, quality)
+    return build_ghost(c, proto, position, direction, cmd.m == 1, cmd.sf == 1, old, cmd.ex, quality, spot ~= nil)
   end
   if distance(c.position, position) > c.build_distance + REACH_SLACK then
     return puppet.message("Out of reach")
@@ -776,9 +835,10 @@ local function build_now(cmd, spot)
     end
   end
 
-  -- Building over a ghost of it fills the ghost in (keeping its settings), like a player does.
+  -- Building over a ghost of it fills the ghost in (keeping its settings), like a player does. Only a ghost in the
+  -- quality built is filled in (QW0): another quality's is destroyed with the other ghosts under the build.
   local ghost = ghost_at(surface, proto, position)
-  if ghost then
+  if ghost and quality_name(ghost) == quality then
     local removal = tracker.removal_message(ghost)
     local ok, collided, revived = pcall(function() return ghost.revive({ raise_revive = true }) end)
     if ok and revived then
@@ -796,6 +856,8 @@ local function build_now(cmd, spot)
       return
     end
   end
+  -- The ghost the build keeps (in the quality built), if any; the others under it go once it has gone through.
+  local kept = ghost and quality_name(ghost) == quality and ghost or nil
 
   -- The same entity already there: turn it (like building a belt over itself), costing nothing.
   local same = same_entity(surface, proto, position)
@@ -820,9 +882,21 @@ local function build_now(cmd, spot)
   -- Fast-replace first: can_place_entity also answers true where the entity would replace what
   -- stands there (2.1), but create_entity without fast_replace then builds nothing.
   local olds = replaced_entities(surface, proto, position, w, h)
+  -- QW0: the same building in another quality of the force is replaced whatever its group (a chest may have none),
+  -- and can_fast_replace isn't asked, as it says no to the same direction; create_entity decides.
+  local same_other = same ~= nil and same.force == c.force
+  if same_other then
+    local listed = false
+    for _, o in ipairs(olds) do
+      listed = listed or o == same
+    end
+    if not listed then
+      olds[#olds + 1] = same
+    end
+  end
   local entity
   local upgrade = false
-  if #olds > 0 and surface.can_fast_replace({ name = proto.name, position = position, direction = direction, force = c.force }) then
+  if #olds > 0 and (same_other or surface.can_fast_replace({ name = proto.name, position = position, direction = direction, force = c.force })) then
     -- Fast-replace without a player: the old entities' items are ours to hand back, and their
     -- removal ours to report (the game raises no destroy event for them).
     local gone = {}
@@ -840,7 +914,7 @@ local function build_now(cmd, spot)
     else
       spec.spill = false
     end
-    local under = ghosts_under(surface, proto, position, direction, ghost_at(surface, proto, position))
+    local under = ghosts_under(surface, proto, position, direction, kept)
     entity = surface.create_entity(spec)
     if entity then
       destroy_ghosts(under, c, proto, position)
@@ -865,7 +939,7 @@ local function build_now(cmd, spot)
     name = proto.name, position = position, direction = direction, force = c.force,
     build_check_type = defines.build_check_type.manual,
   }) then
-    local under = ghosts_under(surface, proto, position, direction, ghost_at(surface, proto, position))
+    local under = ghosts_under(surface, proto, position, direction, kept)
     entity = surface.create_entity(spec)
     if entity then
       destroy_ghosts(under, c, proto, position)
@@ -875,7 +949,7 @@ local function build_now(cmd, spot)
     return puppet.message(refusal(surface, proto, position, c.force))
   end
   if not entity then
-    return puppet.message("Can't place that there")
+    return puppet.message(refusal(surface, proto, position, c.force))
   end
   puppet.take_held(inventory, cmd.hs, item_name, 1, quality)
   inventory_slots.send_slots_now()
