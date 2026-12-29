@@ -1369,7 +1369,7 @@ send({"t": "set_char_requests", "on": 0})
 tick(1)
 clog = of_type(take(), "clog")
 check(clog and clog[-1]["on"] == 0 and clog[-1]["l"] == [["iron-plate", 100, 200]], "and turns them off, keeping them")
-check(clog and [s_["f"] for s_ in clog[-1].get("sec", [])] == [[["iron-plate", "normal", 100, 200, "", -1]]],
+check(clog and [s_["f"] for s_ in clog[-1].get("sec", [])] == [[["iron-plate", "normal", 100, 200, "", -1, 1]]],
       f"clog.sec: the character's sections one by one: {clog[-1:]}")
 send({"t": "set_section", "u": 0, "i": 0, "g": "Mall"})
 tick(1)
@@ -1423,7 +1423,7 @@ lua.execute("""local e = ...
   local sec = secs.get_section(1) or secs.add_section()
   local list = {}
   for _, name in ipairs({ "iron-gear-wheel", "wood", "transport-belt", "stone-furnace", "wooden-chest" }) do
-    list[#list + 1] = { value = { type = "item", name = name, quality = "normal" }, min = 1 }
+    list[#list + 1] = { value = { type = "item", name = name, quality = "normal", comparator = "=" }, min = 1 }
   end
   sec.filters = list""", req5)
 icon5 = alt_mod.icon(req5)
@@ -1434,7 +1434,7 @@ req5.destroy()
 check(lg.get("net", {}).get("items") == [["copper-plate", 80], ["iron-plate", 50]] and "trash" in gui[-1]["slots"],
       f"and its network's contents (most first) and its trash slots: {gui[-1:]}")
 lc = gui[-1].get("lc", {}) if gui else {}
-check(lc.get("tu") == 0 and lc.get("rb") == 0 and lc.get("sec", [{}])[0].get("f", [[None]])[0][::2] == ["iron-gear-wheel", 10, ""],
+check(lc.get("tu") == 0 and lc.get("rb") == 0 and lc.get("sec", [{}])[0].get("f", [[None]])[0][::2][:3] == ["iron-gear-wheel", 10, ""],
       f"lc: the requester's sections, trash unrequested and request from buffers (machine_info.lua): {lc}")
 send({"t": "set_chest_logistics", "u": req.unit_number, "tu": 1, "rb": 1})
 send({"t": "set_section", "u": req.unit_number, "i": 0})
@@ -2239,7 +2239,7 @@ send({"t": "set_section", "u": pad.unit_number, "i": 0, "f": [["iron-plate", "no
 tick(31)
 gs = guis(take(), pad)
 p_ = gs[-1].get("pad", {}) if gs else {}
-check(p_.get("cb") == {"read": 0, "req": 1, "empty": 0} and p_.get("sec", [{}])[0].get("f") == [["iron-plate", "normal", 200, -1, "", -1]],
+check(p_.get("cb") == {"read": 0, "req": 1, "empty": 0} and p_.get("sec", [{}])[0].get("f") == [["iron-plate", "normal", 200, -1, "", -1, 1]],
       f"set_pad and set_section on a landing pad: {p_}")
 send({"t": "close"})
 
@@ -2298,7 +2298,7 @@ tick(31)
 gs = guis(take(), hub)
 h = gs[-1].get("hub", {}) if gs else {}
 sec = (h.get("sec") or [{}])[0]
-check(sec.get("f") == [["iron-plate", "uncommon", 100, 400, "vulcanus", 50]] and sec.get("on") == 1 and sec.get("man") == 1,
+check(sec.get("f") == [["iron-plate", "uncommon", 100, 400, "vulcanus", 50, 1]] and sec.get("on") == 1 and sec.get("man") == 1,
       f"set_section on a hub: a request from a planet with quality, max and a minimum delivery: {h.get('sec')}")
 check(hub.providing_to_other_platforms and h.get("prov") == 1, "set_hub: provide to other platforms")
 sched = h.get("sched", {})
