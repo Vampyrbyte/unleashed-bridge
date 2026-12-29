@@ -17,6 +17,18 @@ names = {rec[0]: rec[1] for rec in session_protos}
 eid = {rec[1]: rec[0] for rec in session_protos}
 puppet = g.storage.f3d.puppet
 puppet.teleport(lua.table_from({"x": 0.0, "y": 0.0}))
+# Every `clip` goes through send_reliable_priority; the spy keeps the part numbers (a string, as Lua keeps it).
+lua.execute("""
+CLIP_PRIO = ""
+do
+  local tr = package.loaded["scripts.transport"]
+  local orig = tr.send_reliable_priority
+  tr.send_reliable_priority = function(msg, cx, cy)
+    if msg.t == "clip" then CLIP_PRIO = CLIP_PRIO .. (msg.p or 1) .. "," end
+    return orig(msg, cx, cy)
+  end
+end
+""")
 
 
 def copy_area(x1, y1, x2, y2, cut=0):
@@ -145,37 +157,42 @@ take()
 check(len(ghosts_named("wooden-chest")) == before + 1,
       "an empty copy, then paste: the copy from before is pasted (the clipboard kept)")
 
-# A large copy: 2,500 floor tiles come in three parts (1,000, 1,000 and 500 rows), in order, `s` in the first.
+# A large copy: 2,500 floor tiles come in four parts, in order, `s` in the first. A concrete row counts 8 + 30 bytes,
+# so a part holds 789 rows (789 * 38 = 29,982 bytes, 790 would be 30,020): 789, 789, 789 and 133.
 for x in range(200, 250):
     for y in range(200, 250):
         F.surface.set_tile(x, y, "concrete")
+prio_before = lua.eval("CLIP_PRIO")
 send({"t": "copy", "x1": fixed(200), "y1": fixed(200), "x2": fixed(250), "y2": fixed(250), "cut": 0, "bp": 0})
 tick(6)
 parts = of_type(take(), "clip")
-check([p.get("p") for p in parts] == [1, 2, 3] and all(p.get("n") == 3 for p in parts),
-      f"2,500 rows come in three parts, numbered: {[(p.get('p'), p.get('n')) for p in parts]}")
-check([len(p.get("tl", [])) for p in parts] == [1000, 1000, 500] and all(p["l"] == [] for p in parts),
-      f"the parts hold 1,000, 1,000 and 500 tiles: {[len(p.get('tl', [])) for p in parts]}")
+check([p.get("p") for p in parts] == [1, 2, 3, 4] and all(p.get("n") == 4 for p in parts),
+      f"2,500 rows come in four parts, numbered: {[(p.get('p'), p.get('n')) for p in parts]}")
+check([len(p.get("tl", [])) for p in parts] == [789, 789, 789, 133] and all(p["l"] == [] for p in parts),
+      f"the parts hold 789, 789, 789 and 133 tiles: {[len(p.get('tl', [])) for p in parts]}")
 check(parts and parts[0].get("s") == [50, 50] and all("s" not in p for p in parts[1:]),
       "s is in the first part only")
+check(lua.eval("CLIP_PRIO")[len(prio_before):] == "1,2,3,4,",
+      f"every part of the copy went by send_reliable_priority: {lua.eval('CLIP_PRIO')[len(prio_before):]}")
 
-# 1,500 tiles of a 25-letter tile name come in 1,000 and 500: the row limit ends the first part. The 30,000 bytes
-# of names are a bound for longer names; tile names of 25 letters make 25,000 bytes in 1,000 rows, so it isn't reached.
+# 1,500 tiles of a 25-letter tile name: a row counts 25 + 30 bytes, so a part holds 545 rows (545 * 55 = 29,975).
 for x in range(500, 530):
     for y in range(500, 550):
         F.surface.set_tile(x, y, "space-platform-foundation")
 send({"t": "copy", "x1": fixed(500), "y1": fixed(500), "x2": fixed(530), "y2": fixed(550), "cut": 0, "bp": 0})
 tick(6)
 parts = of_type(take(), "clip")
-check([len(p.get("tl", [])) for p in parts] == [1000, 500] and [p.get("p") for p in parts] == [1, 2],
-      f"1,500 tiles come in parts of 1,000 and 500: {[len(p.get('tl', [])) for p in parts]}")
+check([len(p.get("tl", [])) for p in parts] == [545, 545, 410] and [p.get("p") for p in parts] == [1, 2, 3],
+      f"1,500 tiles come in parts of 545, 545 and 410: {[len(p.get('tl', [])) for p in parts]}")
 
 # The copies of each shape, made once: their clip is read with this session's names.
 shapes = {}
 areas = {}
+# Each shape turns its directions when flipped, so a flip shows in the grid: the inserters face east (a flip faces them
+# west), and the boiler too; an assembler looks the same flipped and would hide a missing flip.
 for label, spawns, area in [
-    ("one", [("assembling-machine-1", 300.5, 300.5, {})], (297, 297, 304, 304)),
-    ("two", [("assembling-machine-1", 310.5, 320.5, {}), ("assembling-machine-1", 313.5, 320.5, {})], (307, 317, 317, 324)),
+    ("one", [("inserter", 300.5, 300.5, {"direction": 4})], (299, 299, 302, 302)),
+    ("two", [("inserter", 310.5, 320.5, {"direction": 4}), ("inserter", 311.5, 320.5, {"direction": 4})], (309, 319, 313, 322)),
     ("boiler", [("boiler", 400.0, 340.5, {"direction": 4})], (397, 337, 403, 344)),
     ("mixed", [("wooden-chest", 420.5, 360.5, {}), ("assembling-machine-1", 423.5, 360.5, {})], (417, 357, 427, 364)),
 ]:
@@ -192,20 +209,25 @@ def snap(v, size):
     return math.floor(v) + 0.5 if size % 2 else math.floor(v + 0.5)
 
 
-def turned_offsets(clip, d, flip):
-    """Each entry's offset from the paste's place, as the client's turned says: flipped first, then d / 4 quarter turns."""
+def turned_entries(clip, d, flip):
+    """Each entry's name, offset from the paste's place and direction, as the client's turned says: flipped first (the
+    direction reflected; a building without one stays north), then d / 4 quarter turns. Its direction is then d more."""
     out = []
     for e in clip["l"]:
         x, y = e[1] / 256, e[2] / 256
+        nodir = len(e) == 5 and bool(e[4].get("nd"))
+        direction = e[3]
         if flip:
             x = -x
+            direction = (16 - direction) % 16
         for _ in range(d // 4):
             x, y = -y, x
-        out.append((names[e[0]], x, y))
+        out.append((names[e[0]], x, y, 0 if nodir else (direction + d) % 16))
     return out
 
 
-# Each shape pasted turned four ways, flipped or not: every ghost stands at the paste's place plus its offset.
+# Each shape pasted turned four ways, flipped or not: every ghost stands at the paste's place plus its offset, and
+# faces the direction the turn and the flip give it.
 for row, label in enumerate(["one", "two", "boiler", "mixed"]):
     col = 0
     for d in (0, 4, 8, 12):
@@ -218,12 +240,13 @@ for row, label in enumerate(["one", "two", "boiler", "mixed"]):
             send({"t": "paste", "x": fixed(at[0]), "y": fixed(at[1]), "d": d, **({"m": 1} if flip else {})})
             tick(2)
             take()
-            expect = sorted((n, round(at[0] + x, 4), round(at[1] + y, 4)) for n, x, y in turned_offsets(clip, d, flip))
-            got = sorted((e.ghost_name, round(e.position.x, 4), round(e.position.y, 4))
+            expect = sorted((n, round(at[0] + x, 4), round(at[1] + y, 4), dr)
+                            for n, x, y, dr in turned_entries(clip, d, flip))
+            got = sorted((e.ghost_name, round(e.position.x, 4), round(e.position.y, 4), e.direction)
                          for e in F.surface.entities.values()
                          if e.valid and e.name == "entity-ghost" and abs(e.position.x - at[0]) < 6.5
                          and abs(e.position.y - at[1]) < 6.5)
-            check(got == expect, f"{label} turned {d}, flipped {flip}: ghosts at the paste's place plus offsets: {got} / {expect}")
+            check(got == expect, f"{label} turned {d}, flipped {flip}: ghosts at the paste's place plus offsets and directions: {got} / {expect}")
             col += 1
 
 # Flips by prototype: a drill and a chemical plant are mirrored, an assembling machine isn't; a tank with two
@@ -262,3 +285,69 @@ tick(2)
 take()
 check(beside_ghost.valid and F.surface.tile_marks["23,21"] is None,
       "beside a building a cut marks no floor and removes no floor ghost")
+
+# A flip swaps only a storage tank's two directions (0 and 4, and 8 and 12 in the other half turn). A generator with
+# two_direction_only, the steam engine, is reflected as any other's direction is: facing east, it faces west.
+spawn("steam-engine", 700.5, 700.5, force="player", direction=4)
+copy_area(698, 697, 703, 703)
+send({"t": "paste", "x": fixed(40.5), "y": fixed(140.5), "d": 0, "m": 1})
+tick(2)
+take()
+engine = [e.direction for e in ghosts_named("steam-engine") if e.position.y == 140.5]
+check(engine == [12], f"a flipped steam engine facing east faces west (reflected, not swapped): {engine}")
+
+# A tank facing 8 or 12 flips too: 8 gives 12, 12 gives 8.
+spawn("storage-tank", 760.5, 700.5, force="player", direction=8)
+copy_area(758, 698, 763, 703)
+send({"t": "paste", "x": fixed(60.5), "y": fixed(140.5), "d": 0, "m": 1})
+tick(2)
+take()
+spawn("storage-tank", 780.5, 700.5, force="player", direction=12)
+copy_area(778, 698, 783, 703)
+send({"t": "paste", "x": fixed(80.5), "y": fixed(140.5), "d": 0, "m": 1})
+tick(2)
+take()
+tanks = {e.position.x: e.direction for e in ghosts_named("storage-tank") if e.position.y == 140.5}
+check(tanks == {60.5: 12, 80.5: 8}, f"a flipped tank at 8 faces 12, at 12 faces 8: {tanks}")
+
+# An inserter's own pickup and drop places are reflected and its mirror flag kept; one without its own places is
+# mirrored (the flag toggles). Read from the flipped copy the paste would place.
+spawn("inserter", 720.5, 720.5, force="player", direction=4)
+placed = spawn("inserter", 722.5, 720.5, force="player", direction=4, mirror=True)
+placed.pickup_position = lua.table_from({"x": 722.5, "y": 718.5})
+placed.drop_position = lua.table_from({"x": 722.5, "y": 722.5})
+copy_area(719, 717, 724, 723)
+flipped = g.package.loaded["scripts.ui_actions"].mirrored(g.storage.f3d.clipboard[1])
+by_x = {b["position"]["x"]: b for b in flipped.get_blueprint_entities().values() if b["name"] == "inserter"}
+own, bare = by_x[-722.5], by_x[-720.5]  # the flipped copy's places are reflected about x = 0
+check(bare["mirror"] is True and bare["direction"] == 12,
+      f"an inserter without its own places is mirrored and faces west: {bare['mirror']} {bare['direction']}")
+check(own["mirror"] is True and own["direction"] == 12 and own["pickup_position"]["x"] == -722.5
+      and own["pickup_position"]["y"] == 718.5 and own["drop_position"]["x"] == -722.5
+      and own["drop_position"]["y"] == 722.5,
+      f"an inserter with its own places keeps its mirror and has the places reflected: {own['mirror']}")
+
+# 1,000 chests of a quality with a 30-letter name: a row counts 30 + 60 bytes, so a part holds 333 rows (333 * 90 =
+# 29,970): 333, 333, 333 and 1. Each part stays under 60,000 bytes of JSON.
+Q30 = "q" * 30
+for i in range(1000):
+    spawn("wooden-chest", 700.5 + i % 40, 740.5 + i // 40, force="player", quality=Q30)
+send({"t": "copy", "x1": fixed(700), "y1": fixed(740), "x2": fixed(740), "y2": fixed(765), "cut": 0, "bp": 0})
+tick(6)
+parts = of_type(take(), "clip")
+sizes = [len(p["l"]) for p in parts]
+encoded = [len(json.dumps(p, separators=(",", ":"))) for p in parts]
+check(sizes == [333, 333, 333, 1] and max(encoded) < 60000,
+      f"1,000 chests of a 30-letter quality: parts of 333, 333, 333 and 1 rows, under 60,000 bytes: {sizes} {encoded}")
+
+# 1,050 floor tiles with a 40-letter name: a row counts 40 + 30 bytes, so a part holds 428 rows (428 * 70 = 29,960)
+# and ends before the 1,000-row limit: 428, 428 and 194.
+T40 = "t" * 40
+for x in range(760, 790):
+    for y in range(760, 795):
+        F.surface.set_tile(x, y, T40)
+send({"t": "copy", "x1": fixed(760), "y1": fixed(760), "x2": fixed(790), "y2": fixed(795), "cut": 0, "bp": 0})
+tick(6)
+parts = of_type(take(), "clip")
+check([len(p.get("tl", [])) for p in parts] == [428, 428, 194],
+      f"1,050 floor tiles of a 40-letter name: parts of 428, 428 and 194: {[len(p.get('tl', [])) for p in parts]}")

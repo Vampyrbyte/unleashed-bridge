@@ -581,7 +581,7 @@ end
 -- be around the middle of their footprints, where Factorio holds a blueprint at the cursor. A tile's
 -- position is its north-west corner, so its middle is half a tile further.
 local CLIP_ROWS = 1000 -- rows of `clip` in one part
-local CLIP_BYTES = 30000 -- bytes of names (tile names, qualities) in one part
+local CLIP_BYTES = 30000 -- bytes of a part, counted by its rows (see send_clip)
 
 local function send_clip(bp)
   local found, tiles = {}, {}
@@ -614,22 +614,24 @@ local function send_clip(bp)
   for _, t in ipairs(tiles) do
     tl[#tl + 1] = { t.name, world.fixed(t.position.x + 0.5 - cx), world.fixed(t.position.y + 0.5 - cy) }
   end
-  -- Rows in order, `l` first, then `tl`; a part ends at CLIP_ROWS rows or CLIP_BYTES of names.
-  local parts, part, names = {}, nil, 0
+  -- Rows in order, `l` first, then `tl`; a part ends at CLIP_ROWS rows or CLIP_BYTES counted per row.
+  local parts, part, bytes = {}, nil, 0
   local function add(row, size)
-    if not part or #part >= CLIP_ROWS or names + size > CLIP_BYTES then
+    if not part or #part >= CLIP_ROWS or bytes + size > CLIP_BYTES then
       part = {}
       parts[#parts + 1] = part
-      names = 0
+      bytes = 0
     end
     part[#part + 1] = row
-    names = names + size
+    bytes = bytes + size
   end
+  -- A row's share of a part's bytes: an entity row its quality name and 60 for the rest of the row (its numbers
+  -- and brackets), a tile row its name and 30. Counting by rows keeps each part's JSON well under 60,000 bytes.
   for _, e in ipairs(l) do
-    add({ e = e }, e[5] and e[5].q and #e[5].q or 0)
+    add({ e = e }, #(e[5] and e[5].q or "") + 60)
   end
   for _, t in ipairs(tl) do
-    add({ t = t }, #t[1])
+    add({ t = t }, #t[1] + 30)
   end
   if #parts == 0 then
     parts[1] = {}
@@ -751,10 +753,6 @@ function M.copy(cmd)
     local surface = puppet.surface(c)
     local targets = cut_targets(mapping)
     local tiles = listed(function() return stack.get_blueprint_tiles() end)
-    local at_tile = {}
-    for _, t in pairs(tiles) do
-      at_tile[math.floor(t.position.x) .. "," .. math.floor(t.position.y)] = true
-    end
     tracker.deconstructing(surface, area, c.force, function()
       for _, e in ipairs(targets) do
         if e.valid then
@@ -769,9 +767,16 @@ function M.copy(cmd)
       for _, t in pairs(tiles) do
         surface.get_tile(math.floor(t.position.x), math.floor(t.position.y)).order_deconstruction(c.force)
       end
-      for _, g in pairs(surface.find_entities_filtered({ area = area, type = "tile-ghost", force = c.force })) do
-        if at_tile[math.floor(g.position.x) .. "," .. math.floor(g.position.y)] then
-          g.destroy()
+      local ghosts = surface.find_entities_filtered({ area = area, type = "tile-ghost", force = c.force })
+      if next(ghosts) then
+        local at_tile = {}
+        for _, t in pairs(tiles) do
+          at_tile[math.floor(t.position.x) .. "," .. math.floor(t.position.y)] = true
+        end
+        for _, g in pairs(ghosts) do
+          if at_tile[math.floor(g.position.x) .. "," .. math.floor(g.position.y)] then
+            g.destroy()
+          end
         end
       end
     end)

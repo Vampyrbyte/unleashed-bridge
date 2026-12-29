@@ -144,10 +144,11 @@ local function mirrored(bp)
     local d = e.direction or 0
     if RAIL_MIRROR[t] then
       e.direction = RAIL_MIRROR[t](d)
-    elseif t == "storage-tank" and proto.two_direction_only then
-      -- Such a tank faces north or east only: the two swap, in place of a reflection. Generators have
-      -- two_direction_only too, but look the same flipped: a steam engine keeps its direction (seen in the game).
-      e.direction = d == 0 and 4 or (d == 4 and 0 or (16 - d) % 16)
+    elseif t == "storage-tank" and proto.two_direction_only and (d % 8 == 0 or d % 8 == 4) then
+      -- Such a tank faces north or east only, so a flip swaps the two in place of a reflection: 0 and 4, and 8
+      -- and 12 (the same pair in the other half turn). Generators have two_direction_only too, but their
+      -- direction is reflected as any other's (a steam engine facing north looks the same flipped, seen in the game).
+      e.direction = d + 4 - 2 * (d % 8)
     else
       e.direction = (16 - d) % 16
     end

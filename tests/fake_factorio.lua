@@ -631,6 +631,8 @@ local entity_protos = {
       { connection_type = "normal", flow_direction = "input-output", direction = 8, positions = { { x = 1, y = 1 }, { x = -1, y = 1 }, { x = -1, y = -1 }, { x = 1, y = -1 } } },
       { connection_type = "normal", flow_direction = "input-output", direction = 12, positions = { { x = -1, y = -1 }, { x = 1, y = -1 }, { x = 1, y = 1 }, { x = -1, y = 1 } } } } } } }),
   ["heat-pipe"] = entity_proto("heat-pipe", "heat-pipe", 1, 1),
+  -- A generator with two_direction_only: a flip reflects its direction (only a storage tank swaps its two).
+  ["steam-engine"] = entity_proto("steam-engine", "generator", 3, 5, { rotatable = true, two_direction_only = true }),
   ["requester-chest"] = entity_proto("requester-chest", "logistic-container", 1, 1, { logistic_mode = "requester" }),
   ["storage-chest"] = entity_proto("storage-chest", "logistic-container", 1, 1, { logistic_mode = "storage" }),
   ["logistic-robot"] = entity_proto("logistic-robot", "logistic-robot", 0.5, 0.5, {
@@ -5115,6 +5117,15 @@ F.stack_blueprint = {
           b.utype = e.belt_to_ground_type
           b.type = e.belt_to_ground_type
         end
+        -- An inserter's own pickup or drop place (set by the harness) is kept too, in map positions as `position`.
+        if e.type == "inserter" then
+          if e.pickup_position then
+            b.pickup_position = { x = e.pickup_position.x, y = e.pickup_position.y }
+          end
+          if e.drop_position then
+            b.drop_position = { x = e.drop_position.x, y = e.drop_position.y }
+          end
+        end
         slot.bp[#slot.bp + 1] = b
         mapping[b.entity_number] = e
       end
@@ -5176,8 +5187,10 @@ F.stack_blueprint = {
       for _ = 1, turns do
         x, y = -y, x
       end
-      rotated[i] = { x = x, y = y, direction = ((b.direction or 0) + (tonumber(p.direction) or 0)) % 16 }
       local proto = entity_protos[b.name]
+      -- A building without a direction (a chest, a lab) stays facing north, and only its place turns.
+      local nodir = proto and proto.supports_direction == false
+      rotated[i] = { x = x, y = y, direction = nodir and 0 or ((b.direction or 0) + (tonumber(p.direction) or 0)) % 16 }
       local w, h = proto and proto.tile_width or 1, proto and proto.tile_height or 1
       if rotated[i].direction % 8 == 4 then
         w, h = h, w
