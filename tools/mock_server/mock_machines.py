@@ -153,7 +153,7 @@ def build_gallery(game, entity_class):
             mode = LOGISTIC_MODES[name]
             m["lg"] = {"mode": mode}
             if mode == "buffer":
-                m["sec"] = [{"i": 1, "g": "", "on": 1, "m": 1, "man": 1, "f": [["firearm-magazine", "", 100, -1, "", -1]]}]
+                m["sec"] = [{"i": 1, "g": "", "on": 1, "m": 1, "man": 1, "f": [["firearm-magazine", "", 100, -1, "", -1, 1]]}]
                 m["tu"] = 0
         if "fb" in m:
             game.fluids[e.unit] = [tuple(b) for b in m.pop("fb")]
@@ -279,8 +279,8 @@ def command(game, t, msg):
         if 1 <= i <= len(m["sec"]):
             sec = m["sec"][i - 1]
             if isinstance(msg.get("f"), list):
-                sec["f"] = [[str(f[0]), str(f[1] or ""), int(f[2]), int(f[3]), str(f[4]), int(f[5])]
-                            for f in msg["f"] if isinstance(f, list) and len(f) == 6]
+                sec["f"] = [[str(f[0]), str(f[1] or ""), int(f[2]), int(f[3]), str(f[4]), int(f[5]), k]
+                            for k, f in enumerate(msg["f"], 1) if isinstance(f, list) and len(f) == 6]
             if isinstance(msg.get("g"), str) and int(msg.get("i", 0)):
                 sec["g"] = msg["g"]
                 if msg["g"]:

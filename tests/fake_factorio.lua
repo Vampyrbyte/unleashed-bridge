@@ -100,6 +100,7 @@ F = {
   stop_trains = setmetatable({}, { __mode = "k" }), -- train stop -> {LuaTrain-like, ...} (get_train_stop_trains)
   decon_marks = setmetatable({}, { __mode = "k" }), -- entity -> true when marked for deconstruction
   upgrade_marks = setmetatable({}, { __mode = "k" }), -- entity -> target prototype
+  upgrade_quality = setmetatable({}, { __mode = "k" }), -- entity -> target quality name (QW0; absent: normal)
   blueprint = {}, -- what the blueprint item holds: {{name, x, y}, ...} relative to its centre
   upgrades = {}, -- what the upgrade planner maps: entity name -> entity name
   game_blueprints = {}, -- game.blueprints: LuaRecords (F.make_record)
@@ -128,6 +129,10 @@ F = {
   game_surfaces = {}, -- game.surfaces: index -> LuaSurface
   trains = {}, -- id -> LuaTrain, for game.train_manager
   segments = setmetatable({}, { __mode = "k" }), -- entity -> {fluid, capacity, id?, box?}: its pipeline (fluid segment)
+  -- entity -> the filter of its pipeline (get_fluid_segment_filter), a {name} table; set by the harness.
+  segment_filters = setmetatable({}, { __mode = "k" }),
+  -- entity -> {[box index] = {{entity, index}, ...}}: a pump's or boiler's get_fluid_box_neighbours; set by the harness.
+  box_neighbours = setmetatable({}, { __mode = "k" }),
   -- entity -> {[storage] = {filter = fluid name, conns = {PipeConnection, ...}}}: a crafting machine's fluid storages'
   -- filters and connections (get_fluid_filter, get_fluid_box_pipe_connections), set by the harness (L10).
   fluid_conns = setmetatable({}, { __mode = "k" }),
@@ -208,7 +213,10 @@ defines = strict("defines", {
   build_check_type = strict("defines.build_check_type", { script = 0, manual = 1, manual_ghost = 2 }),
   build_mode = strict("defines.build_mode", { normal = 0, forced = 1, superforced = 2 }),
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
-  logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1 }),
+  inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
+    inventory_split = 4 }),
+  logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1,
+    car_requester = 2, spidertron_requester = 3 }),
   flow_precision_index = strict("defines.flow_precision_index", {
     five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4, fifty_hours = 5,
     two_hundred_fifty_hours = 6, one_thousand_hours = 7,
@@ -235,6 +243,8 @@ defines = strict("defines", {
     crafter_modules = 4, lab_modules = 3, mining_drill_modules = 2, beacon_modules = 1,
     -- Vehicles' trunks and fuel (ui_actions.lua's fast transfer, N2).
     car_trunk = 2, spider_trunk = 2, fuel = 1, burnt_result = 6,
+    -- Vehicles' logistic trash slots (LO0): index 4 in both (INVENTORY_ROLES).
+    car_trash = 4, spider_trash = 4,
   }),
   rocket_silo_status = strict("defines.rocket_silo_status", {
     building_rocket = 0, create_rocket = 1, lights_blinking_open = 2, doors_opening = 3, doors_opened = 4,
@@ -454,6 +464,14 @@ local function reactor_connections()
   return out
 end
 
+-- How much a pole's reach grows with its quality (QW0): the medium pole's numbers (normal 9 and 3.5, uncommon 11
+-- and 4.5, rare 13 and 5.5, legendary 19 and 8.5) as the change from normal, added to each pole's own. [wire, supply].
+local POLE_GROWTH = { uncommon = { 2, 1 }, rare = { 4, 2 }, legendary = { 10, 5 } }
+local function pole_growth(q, i)
+  local name = type(q) == "table" and q.name or q or "normal"
+  return POLE_GROWTH[name] and POLE_GROWTH[name][i] or 0
+end
+
 local entity_protos = {
   character = entity_proto("character", "character", 0.4, 0.4, { mining_speed = 0.5, crafting_categories = { crafting = true } }),
   ["transport-belt"] = entity_proto("transport-belt", "transport-belt", 1, 1, { rotatable = true, fast_replaceable_group = "transport-belt" }),
@@ -488,6 +506,9 @@ local entity_protos = {
     inserter_pickup_position = { 0, -1 }, inserter_drop_position = { 0, 1.2 },
     get_inserter_rotation_speed = function() return 0.04 end, get_inserter_extension_speed = function() return 0.1 end }),
   -- 2.x lists each pipe connection's position for all four directions (north first).
+  -- A fluid pump (its box is set by the harness; it has no segment of its own).
+  pump = entity_proto("pump", "pump", 1, 2, { rotatable = true,
+    fluidbox_prototypes = { { pipe_connections = {} } } }),
   ["offshore-pump"] = entity_proto("offshore-pump", "offshore-pump", 1, 2, { rotatable = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
       positions = { { x = 0, y = -0.5 }, { x = 0.5, y = 0 }, { x = 0, y = 0.5 }, { x = -0.5, y = 0 } } } } } } }),
@@ -518,10 +539,12 @@ local entity_protos = {
   ["rail-support"] = entity_proto("rail-support", "rail-support", 2, 2, { rotatable = true }),
   -- 2.x reads the supply area and wire reach through methods (they depend on quality).
   ["small-electric-pole"] = entity_proto("small-electric-pole", "electric-pole", 1, 1, {
-    get_max_wire_distance = function() return 7.5 end, get_supply_area_distance = function() return 2.5 end,
+    get_max_wire_distance = function(q) return 7.5 + pole_growth(q, 1) end,
+    get_supply_area_distance = function(q) return 2.5 + pole_growth(q, 2) end,
   }),
   ["big-electric-pole"] = entity_proto("big-electric-pole", "electric-pole", 2, 2, {
-    get_max_wire_distance = function() return 30 end, get_supply_area_distance = function() return 2 end,
+    get_max_wire_distance = function(q) return 30 + pole_growth(q, 1) end,
+    get_supply_area_distance = function(q) return 2 + pole_growth(q, 2) end,
   }),
   ["gun-turret"] = entity_proto("gun-turret", "ammo-turret", 2, 2, { attack_parameters = { range = 18 } }),
   roboport = entity_proto("roboport", "roboport", 4, 4, { logistic_radius = 25, construction_radius = 55 }),
@@ -791,6 +814,8 @@ item_protos.rocket = { name = "rocket", type = "ammo", place_result = nil }
 entity_protos["burner-inserter"].items_to_place_this = { { name = "burner-inserter", count = 1 } }
 -- The electric drill's item builds it (placing one over uranium ore: the "Uranium mining" research's rule).
 item_protos["electric-mining-drill"] = { name = "electric-mining-drill", place_result = entity_protos["electric-mining-drill"] }
+-- A car's item (QW0 review: a car of another quality is not replaced by a build or a ghost's mark).
+item_protos.car = { name = "car", place_result = entity_protos.car }
 for _, n in pairs({ "iron-plate", "copper-plate", "wood", "pistol", "firearm-magazine", "burner-mining-drill", "iron-ore", "iron-gear-wheel",
   "space-platform-starter-pack" }) do
   item_protos[n] = { name = n, place_result = nil }
@@ -820,7 +845,9 @@ local equipment_protos = {
   ["battery-equipment"] = { type = "battery-equipment", w = 1, h = 2, max_energy = 20000000 },
   ["exoskeleton-equipment"] = { type = "movement-bonus-equipment", w = 2, h = 4, max_energy = 400000, movement = 0.3 },
   ["night-vision-equipment"] = { type = "night-vision-equipment", w = 2, h = 2, max_energy = 120000 },
-  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000 },
+  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000, charging = 6 },
+  -- 60 kW peak (1000 J a tick) per panel, as the grid's max_solar_energy sums them.
+  ["solar-panel-equipment"] = { type = "solar-panel-equipment", w = 1, h = 1, max_energy = 0, solar = 1000 },
 }
 for name, e in pairs(equipment_protos) do
   e.name = name
@@ -1162,6 +1189,7 @@ forces.player = setmetatable({
   worker_robots_battery_modifier = 0,
   mining_with_fluid = false, -- the "Uranium mining" research's effect (false on a new map)
   character_logistic_requests = false,
+  vehicle_logistics = true, -- cars and spidertrons have requester points (LO0's tests set it false)
   recipes = {
     ["iron-gear-wheel"] = make_recipe("iron-gear-wheel", true, "crafting", {
       ingredients = { { type = "item", name = "iron-plate", amount = 2 } },
@@ -1204,6 +1232,25 @@ forces.player = setmetatable({
     end
     table.sort(out)
     return out
+  end,
+  -- LuaLogisticGroup: its members are the sections in it.
+  get_logistic_group = function(name)
+    assert(type(name) == "string", "get_logistic_group(name)")
+    assert(F.logistic_groups[name], "no logistic group " .. name)
+    local members = {}
+    for i, sec in ipairs(F.logistic_group_members[name] or {}) do
+      members[i] = sec
+    end
+    return { name = name, members = members }
+  end,
+  -- Deleting a group: its sections keep their requests and are in no group.
+  delete_logistic_group = function(name)
+    assert(type(name) == "string" and F.logistic_groups[name], "delete_logistic_group: no group " .. name)
+    for _, sec in ipairs(F.logistic_group_members[name] or {}) do
+      sec.group = ""
+    end
+    F.logistic_groups[name] = nil
+    F.logistic_group_members[name] = nil
   end,
   is_quality_unlocked = function(q)
     assert(type(q) == "string" and qualities[q], "is_quality_unlocked: a quality name")
@@ -1503,7 +1550,7 @@ local function item_stack(slots, i)
     if to then
       to.count = to.count + n
     else
-      slots[i] = { name = from.name, count = n, quality = from.quality }
+      slots[i] = { name = from.name, count = n, quality = from.quality, spoil = from.spoil }
     end
     from.count = from.count - n
     if from.count == 0 then
@@ -1573,8 +1620,8 @@ local INVENTORY_ROLES = {
   ["logistic-robot"] = { "robot_cargo" },
   ["construction-robot"] = { "robot_cargo" },
   ["cargo-wagon"] = { "cargo" },
-  car = { "fuel", "trunk", "vehicle_ammo" },
-  ["spider-vehicle"] = { nil, "trunk", "vehicle_ammo" },
+  car = { "fuel", "trunk", "vehicle_ammo", "vehicle_trash" },
+  ["spider-vehicle"] = { nil, "trunk", "vehicle_ammo", "vehicle_trash" },
   locomotive = { "fuel" },
   ["ammo-turret"] = { "turret_ammo" },
   ["artillery-turret"] = { "vehicle_ammo" },
@@ -1589,7 +1636,8 @@ local function make_inventory(size)
   -- An item name, or {name, quality} (2.x ItemWithQualityID: only that quality).
   inv.get_item_count = function(name)
     local n = 0
-    local q = nil
+    -- A bare name counts normal quality only, as the game does; {name, quality} counts that quality.
+    local q = false
     if type(name) == "table" then
       q = name.quality ~= "normal" and name.quality or false
       name = name.name
@@ -1658,6 +1706,21 @@ local function make_inventory(size)
   end
   inv.is_empty = function()
     return next(slots) == nil
+  end
+  -- Whether the whole stack fits (LuaInventory.can_insert): room in the stacks of its item and
+  -- quality, then in the empty slots.
+  inv.can_insert = function(stack)
+    local quality = quality_of(stack)
+    local left = stack.count or 1
+    for i = 1, size do
+      local slot = slots[i]
+      if slot and slot.name == stack.name and slot.quality == quality then
+        left = left - (stack_size(stack.name) - slot.count)
+      elseif not slot then
+        left = left - stack_size(stack.name)
+      end
+    end
+    return left <= 0
   end
   -- (Every slot taken: the alerts' platform storage check, alerts.lua.)
   inv.is_full = function()
@@ -1764,6 +1827,32 @@ local function make_slots(size)
       end
       local ip = item_protos[slot.name]
       stack.prototype = strict("LuaItemPrototype", { name = slot.name, magazine_size = ip and ip.magazine_size or nil })
+      -- transfer_stack into this slot from another view (2.x): as much as fits, the item's data kept.
+      stack.transfer_stack = function(src, amount)
+        local h = stack_handles[src]
+        local from = h and h[1][h[2]]
+        if not from then
+          return false
+        end
+        local to = slots[k]
+        if to.name and (to.name ~= from.name or (to.quality or "normal") ~= (from.quality or "normal")) then
+          return false
+        end
+        local want = math.min(amount or from.count, from.count)
+        local n = math.min(want, stack_size(from.name) - (to.count or 0))
+        if n <= 0 then
+          return false
+        end
+        if not to.name then
+          to.name, to.count, to.ammo, to.spoil, to.quality = from.name, 0, from.ammo, from.spoil, from.quality
+        end
+        to.count = to.count + n
+        from.count = from.count - n
+        if from.count == 0 then
+          h[1][h[2]] = nil
+        end
+        return n == want
+      end
       return strict("LuaItemStack", stack)
     end,
     __len = function() return size end,
@@ -2117,13 +2206,65 @@ end
 -- A section in a group shares its filters with every other section of that group
 -- (F.logistic_groups[name]).
 F.logistic_groups = {}
+-- Each group's sections, in the order they joined (LuaLogisticGroup.members).
+F.logistic_group_members = {}
+local function check_filter(f)
+  assert(f.value and f.value.name and f.value.type, "a logistic filter needs value {type, name}")
+  -- Above a minimum of 0 the game needs a concrete quality and the "=" comparator; at 0 they may be nil.
+  assert(not (f.min and f.min > 0) or (f.value.quality and f.value.comparator == "="),
+    "a logistic filter above min 0 needs a quality and the '=' comparator")
+  assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
+  assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
+end
 local function make_section(group)
-  local filters = group and (F.logistic_groups[group] or {}) or {}
+  -- A section made in a group makes the group when it is new.
+  if group then
+    F.logistic_groups[group] = F.logistic_groups[group] or {}
+  end
+  local filters = group and F.logistic_groups[group] or {}
   local fields = { active = true, multiplier = 1, group = group or "" }
-  return setmetatable({}, {
+  local section
+  -- The group's sections list, with this one in it or out of it.
+  local function join_list(name, add)
+    local list = F.logistic_group_members[name] or {}
+    F.logistic_group_members[name] = list
+    for i = #list, 1, -1 do
+      if list[i] == section then
+        table.remove(list, i)
+      end
+    end
+    if add then
+      list[#list + 1] = section
+    end
+  end
+  -- The filters this section uses now: its group's when it is in one.
+  local function current()
+    return group and (F.logistic_groups[group] or {}) or filters
+  end
+  section = setmetatable({}, {
     __index = function(_, k)
       if k == "filters" then
-        return group and (F.logistic_groups[group] or {}) or filters
+        return current()
+      elseif k == "get_slot" then
+        return function(i) return current()[i] end
+      elseif k == "set_slot" then
+        return function(i, f)
+          check_filter(f)
+          -- Another slot with the same item, quality and comparator refuses it: its number comes back.
+          -- (The bridge's own rule, by quality levels, is checked before this; a different comparator
+          -- of the same quality, such as < rare beside = rare, is not a duplicate.)
+          local quality, comparator = f.value.quality, f.value.comparator
+          for other, g in pairs(current()) do
+            if other ~= i and g.value and g.value.name == f.value.name and g.value.quality == quality
+                and g.value.comparator == comparator then
+              return other
+            end
+          end
+          current()[i] = f
+          return nil
+        end
+      elseif k == "clear_slot" then
+        return function(i) current()[i] = nil end
       elseif fields[k] ~= nil then
         return fields[k]
       end
@@ -2139,19 +2280,24 @@ local function make_section(group)
         assert(type(v) == "string", "LuaLogisticSection.group is a string")
         if v == "" then
           filters = group and (F.logistic_groups[group] or {}) or filters
+          if group then
+            join_list(group, false)
+          end
           group = nil
         else
           F.logistic_groups[v] = F.logistic_groups[v] or filters
+          if group then
+            join_list(group, false)
+          end
           group = v
+          join_list(v, true)
         end
         fields.group = v
         return
       end
       assert(k == "filters", "LuaLogisticSection: can't write " .. tostring(k))
       for _, f in ipairs(v) do
-        assert(f.value and f.value.name and f.value.type and f.value.quality, "a logistic filter needs value {type, name, quality}")
-        assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
-        assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
+        check_filter(f)
       end
       filters = v
       if group then
@@ -2159,6 +2305,10 @@ local function make_section(group)
       end
     end,
   })
+  if group then
+    join_list(group, true)
+  end
+  return section
 end
 
 -- Something with logistic sections: a requester chest's LuaLogisticSections or the character's
@@ -2179,6 +2329,8 @@ local function make_sections(point)
       elseif k == "remove_section" then
         return function(i)
           assert(sections[i], "remove_section: no section " .. tostring(i))
+          -- Out of its group first, so the group's members are right.
+          sections[i].group = ""
           table.remove(sections, i)
           return true
         end
@@ -2384,7 +2536,14 @@ local function make_entity(surface, params)
   end
   data.to_be_deconstructed = function() return F.decon_marks[data.self] == true end
   data.to_be_upgraded = function() return F.upgrade_marks[data.self] ~= nil end
-  data.get_upgrade_target = function() return F.upgrade_marks[data.self] end
+  -- Two values, as the game gives them (QW0): the target prototype and its quality.
+  data.get_upgrade_target = function()
+    local target = F.upgrade_marks[data.self]
+    if target then
+      return target, qualities[F.upgrade_quality[data.self] or "normal"]
+    end
+    return nil
+  end
   data.order_deconstruction = function(force)
     assert(force, "order_deconstruction(force)")
     F.decon_marks[data.self] = true
@@ -2398,13 +2557,17 @@ local function make_entity(surface, params)
   end
   data.order_upgrade = function(p)
     assert(p.force and p.target and p.target.name, "order_upgrade{target, force}")
+    -- The target's quality is kept (QW0); a mark in another quality of the same prototype is a new mark (true).
+    local tq = p.target.quality
     F.upgrade_marks[data.self] = entity_protos[p.target.name]
+    F.upgrade_quality[data.self] = type(tq) == "table" and tq.name or tq ~= "normal" and tq or nil
     raise("on_marked_for_upgrade", { entity = data.self, target = entity_protos[p.target.name] })
     return true
   end
   data.cancel_upgrade = function(force)
     assert(force, "cancel_upgrade(force)")
     F.upgrade_marks[data.self] = nil
+    F.upgrade_quality[data.self] = nil
     raise("on_cancelled_upgrade", { entity = data.self })
     return true
   end
@@ -2516,6 +2679,8 @@ local function make_entity(surface, params)
     shooting_target = true, commandable = true, chain_signal_state = true, item_request_proxy = true, max_health = true,
     -- A character's hub and cargo pod (LuaControl), nil when it sits in neither.
     hub = true, cargo_pod = true, cargo_pod_origin = true,
+    -- A roboport's logistic cell and a vehicle's logistics switch, nil when the test sets none.
+    logistic_cell = true, enable_logistics_while_moving = true,
   }
   local writable = {
     amount = true, walking_state = true, direction = true, health = true, riding_state = true,
@@ -2528,11 +2693,12 @@ local function make_entity(surface, params)
     held_stack = "harness", held_stack_position = "harness", position = "harness", crafting_progress = "harness",
     speed = "harness", shooting_target = "harness", orientation = "harness",
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
-    crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
+    crafting_queue_progress = "harness", begin_crafting = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
     cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
+    enable_logistics_while_moving = true, logistic_cell = "harness",
     ignore_unprioritised_targets = true,
     mirroring = true, use_filters = true, inserter_filter_mode = true, inserter_stack_size_override = true,
     inserter_target_pickup_count = true,
@@ -2625,6 +2791,10 @@ local function make_entity(surface, params)
       return { left_top = { x = p.x + b.left_top.x, y = p.y + b.left_top.y },
         right_bottom = { x = p.x + b.right_bottom.x, y = p.y + b.right_bottom.y } }
     end
+    data.get_fluid_segment_filter = function(i)
+      storage_index(i)
+      return F.segment_filters[data.self]
+    end
     data.clear_fluid_segment_fluid = function(i)
       storage_index(i)
       local old = boxes[i]
@@ -2632,15 +2802,27 @@ local function make_entity(surface, params)
       boxes[i] = nil
       return old
     end
-    data.remove_fluid = function(spec)
-      assert(type(spec) == "table" and type(spec.index) == "number" and type(spec.amount) == "number",
-        "remove_fluid{index, amount}")
-      storage_index(spec.index)
-      local f = boxes[spec.index]
+    data.remove_fluid = function(i, amount)
+      assert(type(i) == "number" and type(amount) == "number", "remove_fluid(index, amount)")
+      storage_index(i)
+      local f = boxes[i]
       if f then
-        local left = f.amount - spec.amount
-        boxes[spec.index] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
+        local left = f.amount - amount
+        boxes[i] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
       end
+    end
+  end
+  -- A pump's or boiler's boxes: no segment (each box is its own), their neighbours from F.box_neighbours,
+  -- and clear_fluid(i) empties one. Their boxes come with F.set_fluid (the count grows with them).
+  if proto.type == "pump" or proto.type == "boiler" then
+    data.has_fluid_segment = function() return false end
+    data.get_fluid_box_neighbours = function(i)
+      local byBox = F.box_neighbours[data.self] or {}
+      return byBox[i] or {}
+    end
+    data.clear_fluid = function(i)
+      storage_index(i)
+      boxes[i] = nil
     end
   end
   -- (L10) A crafting machine's storages' filters and connections, from the harness (F.fluid_conns).
@@ -3264,14 +3446,24 @@ local function make_entity(surface, params)
     data.inserter_filter_mode = "whitelist"
     data.inserter_stack_size_override = 0
     data.inserter_target_pickup_count = 1
+    -- Each slot's ItemFilter as the game has it: a name, a quality ("" any) and a comparator.
     data.get_filter = function(i)
       assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
-      return filters[i] and { name = filters[i], quality = "normal", comparator = "=" } or nil
+      local f = filters[i]
+      return f and { name = f.name, quality = f.quality, comparator = f.comparator } or nil
     end
     data.set_filter = function(i, f)
       assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
-      assert(f == nil or type(f) == "string", "set_filter: an item name or nil")
-      filters[i] = f
+      assert(f == nil or type(f) == "string" or type(f) == "table", "set_filter: an item name, an ItemFilter or nil")
+      if type(f) == "string" then
+        f = { name = f, quality = "normal", comparator = "=" }
+      end
+      if f then
+        assert(f.quality == nil or f.quality == "" or qualities[f.quality], "set_filter: unknown quality " .. tostring(f.quality))
+        filters[i] = { name = f.name, quality = f.quality or "", comparator = f.comparator or "=" }
+      else
+        filters[i] = nil
+      end
     end
     -- An empty hand resting over the pickup side.
     local d = data.direction / 16 * 2 * math.pi
@@ -3418,6 +3610,18 @@ local function make_entity(surface, params)
   -- vehicle's fuel slot: its burner's inventory.
   if t == "car" or t == "spider-vehicle" then
     invs.trunk = make_inventory(F.trunk_size or 20)
+    -- Logistic trash slots (F.vehicle_trash_size, 10 by default), and the requester point that holds
+    -- the vehicle's sections; none while the force has no vehicle logistics.
+    invs.vehicle_trash = make_inventory(F.vehicle_trash_size or 10)
+    local point = make_sections(true)
+    local member = t == "car" and "car_requester" or "spidertron_requester"
+    data.get_logistic_point = function(i)
+      assert(i == defines.logistic_member_index[member], "get_logistic_point: the vehicle's requester")
+      if forces.player.vehicle_logistics == false then
+        return nil
+      end
+      return point
+    end
   end
   if (t == "car" or t == "locomotive") and data.burner then
     invs.fuel = data.burner.inventory
@@ -3531,7 +3735,7 @@ local function make_entity(surface, params)
       for _, other in ipairs(surface.entities) do
         local a, b = data.position, other.position
         if other.type == "electric-pole" and other.force == data.force
-            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) then
+            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) + pole_growth(data.quality, 1) then
           F.connect(e, other, wire_type)
         end
       end
@@ -4404,12 +4608,29 @@ local function make_surface(index, name, default_tile)
     end
     local out = {}
     for _, e in ipairs(surface.entities) do
-      if group and e.prototype.fast_replaceable_group == group and math.abs(e.position.x - x) < w / 2
+      -- The same building in another quality is replaced whatever its group (QW0).
+      local same_name = e.name == p.name and e.quality.name ~= (p.quality or "normal")
+      if (group and e.prototype.fast_replaceable_group == group or same_name) and math.abs(e.position.x - x) < w / 2
           and math.abs(e.position.y - y) < h / 2 and (e.name ~= p.name or e.quality.name ~= (p.quality or "normal")) then
         out[#out + 1] = e
       end
     end
     return out[1] and out or nil
+  end
+  -- The game's table for the same building in another quality (QW0): a splitter in the same or the opposite
+  -- direction, an underground entrance in the same direction, an exit in the opposite one, anything else in any.
+  local function same_name_replaces(old, p)
+    local d, od = old.direction, p.direction or 0
+    local opposite = (d + 8) % 16
+    if old.type == "splitter" then
+      return od == d or od == opposite
+    elseif old.type == "underground-belt" then
+      if old.belt_to_ground_type == "output" then
+        return od == opposite
+      end
+      return od == d
+    end
+    return true
   end
   -- A ghost's footprint (its inner prototype's tile size, turned for east and west) overlaps an existing ghost's.
   local function ghost_over_ghost(p)
@@ -4432,9 +4653,16 @@ local function make_surface(index, name, default_tile)
     end
     return false
   end
+  -- Says no where only the same building in the same direction would be replaced (QW0: it has no quality parameter).
   surface.can_fast_replace = function(p)
     assert(p.build_check_type == nil, "can_fast_replace takes no build_check_type")
-    return replaceable(p) ~= nil
+    local olds = replaceable(p)
+    for _, old in ipairs(olds or {}) do
+      if old.name ~= p.name or old.direction ~= p.direction then
+        return true
+      end
+    end
+    return false
   end
   surface.create_entity = function(p)
     if p.fast_replace then
@@ -4444,6 +4672,11 @@ local function make_surface(index, name, default_tile)
         "fast_replace without a player: pass spill = false, or the character to give the items to")
       local olds = replaceable(p)
       assert(olds, "create_entity: nothing to fast-replace")
+      for _, old in ipairs(olds) do
+        if old.name == p.name and not same_name_replaces(old, p) then
+          return nil -- refused, as the game's table says: nothing is removed
+        end
+      end
       for _, old in ipairs(olds) do
         if p.character then
           local inv = p.character.get_main_inventory()
@@ -4566,6 +4799,7 @@ local function make_surface(index, name, default_tile)
       local target = map[e.name] and entity_protos[map[e.name]]
       if target and (F.upgrade_marks[e] ~= nil) ~= on then
         F.upgrade_marks[e] = on and target or nil
+        F.upgrade_quality[e] = nil
         raise(on and "on_marked_for_upgrade" or "on_cancelled_upgrade", { entity = e, target = target })
       end
     end
@@ -5378,8 +5612,18 @@ local function mine_run_between(character, e)
   end
 end
 
+-- The filter in a table given to set_quick_bar_slot: the game reads the table as a QuickBarSlot, so a bare
+-- {name, quality} is refused with its message.
+function F.quick_slot_filter(slot)
+  assert(slot.type ~= nil, "value for required field 'type' is missing")
+  assert(slot.type == "filter" and type(slot.filter) == "table", "set_quick_bar_slot: the fake only takes filters")
+  return slot.filter
+end
+
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
+  -- Each slot's quality where it isn't normal (quickbar[k] is the name).
+  local quick_quality = {}
   local selected = nil
   local gui = {}
   for _, root in ipairs({ "top", "left", "center", "screen", "relative", "goal" }) do
@@ -5495,6 +5739,17 @@ function F.make_player(character)
       end
       return character.mine_entity(target)
     end,
+    -- LuaPlayer::stack_transfers (2.1): the game's own Shift and Ctrl clicks, answered with the moves it
+    -- made. Nothing moves by default (an empty list: a belt has no place in the guns, say); a test sets
+    -- F.stack_transfers to answer another way, and F.stack_transfer_calls keeps the arguments.
+    stack_transfers = function(args)
+      F.stack_transfer_calls = F.stack_transfer_calls or {}
+      F.stack_transfer_calls[#F.stack_transfer_calls + 1] = args
+      if F.stack_transfers then
+        return F.stack_transfers(args)
+      end
+      return {}
+    end,
   }
   local player = setmetatable({}, {
     __index = function(_, k)
@@ -5541,19 +5796,24 @@ function F.make_player(character)
       elseif k == "get_quick_bar_slot" then
         return function(page, slot)
           local name = quickbar[key(page, slot)]
-          return name and { type = "filter", filter = { name = name, quality = "normal" } } or nil
+          return name and { type = "filter", filter = { name = name, quality = quick_quality[key(page, slot)] or "normal" } } or nil
         end
       elseif k == "set_quick_bar_slot" then
         return function(page, slot, filter)
           assert(select("#", page, slot, filter) == 3 or filter == nil, "set_quick_bar_slot(page, slot, filter)")
+          local quality = "normal"
           if type(filter) == "table" then
+            filter = F.quick_slot_filter(filter)
+            quality = filter.quality or "normal"
             filter = filter.name
           end
           assert(filter == nil or item_protos[filter], "set_quick_bar_slot: unknown item " .. tostring(filter))
+          assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
           quickbar[key(page, slot)] = filter
+          quick_quality[key(page, slot)] = quality ~= "normal" and filter and quality or nil
         end
       elseif k == "get_active_quick_bar_page" then
-        return function(i) return active[i] end
+        return function(i) return active[i] or i end
       elseif k == "set_active_quick_bar_page" then
         return function(i, page) active[i] = page end
       end
@@ -5620,6 +5880,7 @@ function F.make_offline_player(index, name, x, y)
   local main, guns, ammo, armor, trash = make_inventory(80), make_inventory(3), make_inventory(3), make_inventory(1), make_inventory(10)
   local requester = make_sections(true)
   local quickbar, active = {}, { 1 }
+  local quick_quality = {}
   local d = {
     index = index, name = name, connected = false, admin = false, controller_type = defines.controllers.character,
     last_online = 50, physical_surface = surfaces[1], physical_position = { x = x, y = y },
@@ -5638,15 +5899,23 @@ function F.make_offline_player(index, name, x, y)
   end
   d.get_requester_point = function() return requester end
   d.insert = function(stack) return main.insert(stack) end
-  d.print = function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
+  d.print =function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
   d.get_quick_bar_slot = function(page, slot)
     local n = quickbar[(page - 1) * 10 + slot]
-    return n and { type = "filter", filter = { name = n, quality = "normal" } } or nil
+    return n and { type = "filter", filter = { name = n, quality = quick_quality[(page - 1) * 10 + slot] or "normal" } } or nil
   end
   d.set_quick_bar_slot = function(page, slot, filter)
-    quickbar[(page - 1) * 10 + slot] = type(filter) == "table" and filter.name or filter
+    if type(filter) == "table" then
+      filter = F.quick_slot_filter(filter)
+    end
+    local quality = type(filter) == "table" and filter.quality or "normal"
+    assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
+    local i = (page - 1) * 10 + slot
+    quickbar[i] = type(filter) == "table" and filter.name or filter
+    quick_quality[i] = quality ~= "normal" and quickbar[i] and quality or nil
   end
-  d.get_active_quick_bar_page = function(i) return active[i] end
+  -- Every row answers (2.1 measured), shown or not; row i starts on page i.
+  d.get_active_quick_bar_page = function(i) return active[i] or i end
   d.set_active_quick_bar_page = function(i, page) active[i] = page end
   local player
   -- LuaPlayer::set_controller: only the character controller (L13: a player takes the bridge's character);
@@ -5821,7 +6090,11 @@ function F.make_grid(w, h)
     local pr = equipment_protos[name]
     local d = { name = name, type = pr.type, position = { x = x, y = y }, shape = { width = pr.w, height = pr.h },
       energy = pr.max_energy / 2, max_energy = pr.max_energy, shield = (pr.max_shield or 0) / 2, max_shield = pr.max_shield or 0,
-      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true }
+      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true,
+      solar = pr.solar or 0,
+      -- The prototype: what taking it out gives (the item of the same name) and a roboport's charging spots.
+      prototype = { name = name, take_result = { name = name },
+        logistic_parameters = pr.charging and { charging_station_count = pr.charging } or nil } }
     return setmetatable({}, {
       __index = function(_, k)
         if d[k] == nil then
@@ -5919,6 +6192,12 @@ function F.make_grid(w, h)
         return n
       elseif k == "inventory_bonus" then
         return 0
+      elseif k == "max_solar_energy" then
+        local n = 0
+        for _, e in ipairs(list) do
+          n = n + e.solar
+        end
+        return n
       end
       error("LuaEquipmentGrid doesn't contain key " .. tostring(k), 2)
     end,
