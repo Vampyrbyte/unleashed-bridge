@@ -9,6 +9,7 @@
 
 local circuit_settings = require("scripts.circuit_settings")
 local fluid_system = require("scripts.fluid_system")
+local item_filters = require("scripts.item_filters")
 
 local M = {}
 
@@ -107,52 +108,9 @@ function M.add_inventories(e, kind, add)
   end
 end
 
-local function filter_name(f)
-  if type(f) == "string" then
-    return f
-  end
-  if type(f) ~= "table" then
-    return ""
-  end
-  local name = f.name
-  if type(name) == "table" then
-    name = name.name
-  end
-  return name or ""
-end
-
--- A filter as the wire has it (`fq`): 0 for no filter, or the normal quality with "=", ["", ""] for any
--- quality, else [quality, comparator]. A filter with a quality and no item is always [quality,
--- comparator], also normal with "=". A string filter is the item in normal quality with "=".
-local function filter_wire(f)
-  local name, quality, comparator
-  if type(f) == "string" then
-    name, quality, comparator = f, "normal", "="
-  elseif type(f) == "table" then
-    name, quality, comparator = f.name, f.quality, f.comparator
-    if type(name) == "table" then
-      name = name.name
-    end
-    if type(quality) == "table" then
-      quality = quality.name
-    end
-    comparator = comparator or "="
-    if (type(name) ~= "string" or name == "") and type(quality) == "string" and quality ~= "" then
-      return { quality, comparator }
-    end
-    quality = quality or ""
-  end
-  if type(name) ~= "string" or name == "" then
-    return 0
-  end
-  if quality == "" then
-    return { "", "" }
-  end
-  if quality == "normal" and comparator == "=" then
-    return 0
-  end
-  return { quality, comparator }
-end
+-- A filter's item name and its `fq` wire form (item_filters.lua, shared with Alt-mode's views).
+local filter_name = item_filters.name
+local filter_wire = item_filters.wire
 
 local function inserter_info(e)
   local n = e.filter_slot_count

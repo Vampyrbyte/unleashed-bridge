@@ -6,7 +6,7 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "pq", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
+            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
@@ -706,6 +706,8 @@ def entity_record_problems(rec, where):
         out.append(f"{where}: extra.fa (a recipe's fluid in 1 / out 2, Alt-mode's arrows; a drill's fluid box 1) is 1-3: {rec!r}")
     elif len(rec) == 6 and "ai" in rec[5] and not _alt_icon(rec[5]["ai"]):
         out.append(f"{where}: extra.ai (Alt-mode icon) is [icon type, name, more filters?]: {rec!r}")
+    elif len(rec) == 6 and "av" in rec[5] and not _alt_view(rec[5]["av"]):
+        out.append(f"{where}: extra.av (Alt-mode view, for a client with av) is a view: {rec!r}")
     elif len(rec) == 6 and "fc" in rec[5] and not _fluid_connections(rec[5]["fc"]):
         out.append(f"{where}: extra.fc (L10) is [[dx, dy, way 0/4/8/12, \"i\"|\"o\"|\"b\", fluid], ...]: {rec!r}")
     elif len(rec) == 6 and "lp" in rec[5] and not (_int(rec[5]["lp"]) and 1 <= rec[5]["lp"] <= 3):
@@ -740,6 +742,36 @@ def _alt_icon(v):
     """[icon type, name] or [icon type, name, [more names]]: an Alt-mode icon (issue #9)."""
     return (isinstance(v, list) and len(v) in (2, 3) and v[0] in ("item", "fluid", "recipe", "virtual")
             and isinstance(v[1], str) and v[1] != "" and (len(v) == 2 or (_list(v[2]) and all(isinstance(x, str) for x in _items(v[2])))))
+
+
+def _alt_item(x):
+    """An Alt-mode item: a name, or [name, quality] with a quality that isn't normal."""
+    return (isinstance(x, str) and x != "") or (
+        isinstance(x, list) and len(x) == 2 and all(isinstance(v, str) and v for v in x) and x[1] != "normal")
+
+
+def _alt_filter(f):
+    """An item filter in a view: a name, or [name, quality, comparator] (a name or a quality may be "" but not both)."""
+    return (isinstance(f, str) and f != "") or (
+        isinstance(f, list) and len(f) == 3 and all(isinstance(x, str) for x in f) and bool(f[0] or f[1]))
+
+
+def _alt_view(v):
+    """An Alt-mode view (`extra.av`, `avu`): ["r", recipe, quality?], ["f", filters, 1?], ["s", filter or 0, input, output],
+    ["p", fluid]."""
+    if not isinstance(v, list) or not v:
+        return False
+    if v[0] == "r":
+        return len(v) in (2, 3) and isinstance(v[1], str) and v[1] != "" and (
+            len(v) == 2 or (isinstance(v[2], str) and v[2] not in ("", "normal")))
+    if v[0] == "f":
+        return len(v) in (2, 3) and _list(v[1]) and all(_alt_filter(f) for f in _items(v[1])) and (len(v) == 2 or v[2] == 1)
+    if v[0] == "s":
+        return (len(v) == 4 and (v[1] == 0 or _alt_filter(v[1])) and v[2] in ("l", "r", 0) and v[3] in ("l", "r", 0)
+                and (v[2] != 0 or v[3] != 0))
+    if v[0] == "p":
+        return len(v) == 2 and isinstance(v[1], str) and v[1] != ""
+    return False
 
 
 # Every pair of different sides, "none" included: 20 orientations.
@@ -2610,22 +2642,38 @@ def problems(msg):
     elif t == "ac":
         need("g")
         need("l", check=_list)
+        # With `av` each item may be a [name, quality] (a chest's kinds with their qualities).
         for rec in _items(msg.get("l")):
             if not (isinstance(rec, list) and 1 <= len(rec) <= 3 and _int(rec[0])
-                    and (len(rec) == 1 or (isinstance(rec[1], str) and rec[1] != ""))
-                    and (len(rec) < 3 or (_list(rec[2]) and _items(rec[2]) and all(isinstance(x, str) and x for x in _items(rec[2]))))):
+                    and (len(rec) == 1 or _alt_item(rec[1]))
+                    and (len(rec) < 3 or (_list(rec[2]) and _items(rec[2]) and all(_alt_item(x) for x in _items(rec[2]))))):
                 out.append(f"ac: entry must be [unit, item, [more items]?] or [unit]: {rec!r}")
     elif t == "am":
         need("g")
         need("l", check=_list)
-        item = lambda x: (isinstance(x, str) and x != "") or (isinstance(x, list) and len(x) == 2 and all(isinstance(v, str) and v for v in x)
-                                                             and x[1] != "normal")
+
+        def item(x):
+            # With `av` a list holds every slot: 0 for an empty one.
+            return _alt_item(x) or (_int(x) and x == 0)
+
         for rec in _items(msg.get("l")):
             if not (isinstance(rec, list) and 1 <= len(rec) <= 3 and _int(rec[0])
                     and (len(rec) == 1 or rec[1] == 0 or (_list(rec[1]) and _items(rec[1]) and all(item(x) for x in _items(rec[1]))))
                     and (len(rec) < 3 or (_list(rec[2]) and _items(rec[2]) and all(item(x) for x in _items(rec[2]))))
                     and not (len(rec) == 2 and rec[1] == 0)):
                 out.append(f"am: entry must be [unit, modules or 0, [science packs, ammo or fuel]?] or [unit], each item a name or [name, quality]: {rec!r}")
+    elif t == "af":
+        need("g")
+        need("l", check=_list)
+        for rec in _items(msg.get("l")):
+            if not (isinstance(rec, list) and len(rec) in (1, 2) and _int(rec[0])
+                    and (len(rec) == 1 or (isinstance(rec[1], str) and rec[1] != ""))):
+                out.append(f"af: entry must be [unit, fluid] or [unit]: {rec!r}")
+    elif t == "avu":
+        need("l", check=_list)
+        for rec in _items(msg.get("l")):
+            if not (isinstance(rec, list) and len(rec) == 2 and _int(rec[0]) and (rec[1] == 0 or _alt_view(rec[1]))):
+                out.append(f"avu: entry must be [unit, view or 0]: {rec!r}")
     elif t == "aiu":
         need("l", check=_list)
         for rec in _items(msg.get("l")):

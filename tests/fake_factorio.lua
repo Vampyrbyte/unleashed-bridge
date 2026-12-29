@@ -690,6 +690,9 @@ for _, n in pairs({ "assembling-machine-1", "lab", "beacon" }) do
   entity_protos[n].module_inventory_size = 2
   entity_protos[n].allowed_effects = { speed = true, productivity = n == "assembling-machine-1", consumption = true, pollution = true, quality = true }
 end
+-- Four slots (Alt-mode's third-slot check, alt_mode views' 24_alt_view slice).
+entity_protos["assembling-machine-2"].module_inventory_size = 4
+entity_protos["assembling-machine-2"].allowed_effects = { speed = true, productivity = true, consumption = true, pollution = true, quality = true }
 -- Where Alt-mode draws an entity's icons (alt_mode.lua, K1, K2): every prototype's
 -- icon_draw_specification (the game gives each one; the default {0, 0}, 1 stays out of eprops) and
 -- icons_positioning, read back with every field filled in as 2.1 does: Space Age's lab and the
@@ -2590,6 +2593,10 @@ local function make_entity(surface, params)
     -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
     -- it by reviving the ghost, as a real assembler's recipe reads.
     data.ghost_recipe = params.ghost_recipe or false
+    -- An assembler's ghost answers get_recipe with its recipe in the normal quality (Alt-mode's ghost views).
+    if data.ghost_recipe then
+      data.get_recipe = function() return prototypes.recipe[data.ghost_recipe], qualities.normal end
+    end
     -- A rolling stock ghost faces its way by orientation; its direction reads north (issue #13: the
     -- client drew every train ghost facing one way). Reviving it builds the carriage turned so.
     local stock = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
@@ -2823,6 +2830,18 @@ local function make_entity(surface, params)
     data.clear_fluid = function(i)
       storage_index(i)
       boxes[i] = nil
+    end
+  end
+  -- A pump's fluid filter (set_fluid_filter; the pump settings window's fluid, entity_ui.lua set_pump): one.
+  if proto.type == "pump" then
+    local fluid_filter = nil
+    data.get_fluid_filter = function(i)
+      assert(i == 1, "a pump has one fluid filter")
+      return fluid_filter and strict("LuaFluidPrototype", { name = fluid_filter }) or nil
+    end
+    data.set_fluid_filter = function(i, name)
+      assert(i == 1, "a pump has one fluid filter")
+      fluid_filter = name
     end
   end
   -- (L10) A crafting machine's storages' filters and connections, from the harness (F.fluid_conns).
@@ -3584,7 +3603,7 @@ local function make_entity(surface, params)
   elseif t == "cargo-wagon" then
     invs.cargo = make_inventory(40)
   elseif t == "assembling-machine" then
-    invs.input, invs.output, invs.modules = make_inventory(6), make_inventory(4), make_inventory(2)
+    invs.input, invs.output, invs.modules = make_inventory(6), make_inventory(4), make_inventory(proto.module_inventory_size or 2)
     rawset(invs.modules, "index", defines.inventory.crafter_modules)
   elseif t == "space-platform-hub" then
     invs.chest, invs.trash = make_inventory(40), make_inventory(10)
