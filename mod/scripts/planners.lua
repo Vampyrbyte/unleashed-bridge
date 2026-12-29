@@ -164,6 +164,9 @@ local function mirrored(bp)
   end
   return copy
 end
+-- ui_actions.paste (Ctrl+V with `bm` and `m`) uses these (planners requires ui_actions).
+ui_actions.build_mode = build_mode
+ui_actions.mirrored = mirrored
 
 -- {i (main inventory slot, -1 the library one), x, y (fixed), d, sf? (1: super-forced), bm? (0
 -- normal, 1 forced, 2 super-forced), m? (1: flipped east-west)}: the blueprint's ghosts, centred

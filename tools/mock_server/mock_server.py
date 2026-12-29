@@ -4068,7 +4068,7 @@ class MockGame(mock_info.InfoMixin):
             if msg.get("cut") == 1:  # the mock doesn't copy ghosts, but cutting still deletes them
                 self.remove_ghosts(x1, y1, x2, y2)
             if not found:
-                self.send_now({"t": "clip", "l": []})
+                self.send_reliable({"t": "clip", "l": []})
                 return self.message("Nothing to copy there")
             to = int(msg.get("to", 0))
             if msg.get("bp") == 1 and to != 0:
@@ -4098,7 +4098,7 @@ class MockGame(mock_info.InfoMixin):
             mx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
             my = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
             self.clipboard = [[EID[e.name], fixed(e.x - mx), fixed(e.y - my), e.dir] for e in found]
-            self.send_now({"t": "clip", "l": self.clipboard})
+            self.send_reliable({"t": "clip", "l": self.clipboard})
             if msg.get("cut") == 1:
                 for e in found:
                     e.extra["d"] = 1

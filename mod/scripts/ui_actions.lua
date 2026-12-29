@@ -529,20 +529,63 @@ local function clipboard()
   return s.clipboard[1]
 end
 
+-- A second stack for making a copy: the clipboard takes it only when it has something, so an empty
+-- copy leaves the clipboard as it was.
+local function copy_work()
+  local s = storage.f3d
+  if not (s.copy_work and s.copy_work.valid) then
+    s.copy_work = game.create_inventory(1)
+  end
+  return s.copy_work[1]
+end
+
 -- The command's area, or nil with why (no side over world.MAX_AREA tiles).
 local function area_of(cmd)
   return world.area_in(cmd)
 end
 
--- The clipboard's entities for the client to draw while pasting: [[proto id, x, y, d], ...],
--- positions relative to the blueprint's centre in 1/256 tiles.
+-- What the client needs beyond an entity's id, place and direction, as an object (nil when nothing):
+-- q the quality when not normal, u "o" for an underground belt's output end, mr 1 when it is
+-- mirrored, nd 1 when its prototype has no direction (a chest, a pole, a lab).
+local function clip_extra(b, proto)
+  local x = {}
+  local q = b.quality
+  if type(q) == "table" then
+    q = q.name
+  end
+  if q and q ~= "normal" then
+    x.q = q
+  end
+  if proto.type == "underground-belt" and b.type == "output" then
+    x.u = "o"
+  end
+  if b.mirror then
+    x.mr = 1
+  end
+  if proto.supports_direction == false then
+    x.nd = 1
+  end
+  return next(x) and x or nil
+end
+
+-- A blueprint's entities or tiles as a list (empty when they can't be read).
+local function listed(fn)
+  local ok, list = pcall(fn)
+  return ok and list or {}
+end
+
+-- The clipboard's entities and tiles for the client to draw while pasting: `l` [[proto id, x, y, d], ...]
+-- (a fifth object when clip_extra has something), `tl` [[tile name, x, y], ...] and `s` [w, h], the footprint in
+-- tiles. Positions are relative to the middle of the footprint in 1/256 tiles.
 -- The blueprint keeps the copied entities at their map positions (2.1.23), so they are moved to
--- be around the middle of their footprints, where Factorio holds a blueprint at the cursor.
+-- be around the middle of their footprints, where Factorio holds a blueprint at the cursor. A tile's
+-- position is its north-west corner, so its middle is half a tile further.
+local CLIP_ROWS = 1000 -- rows of `clip` in one part
+
 local function send_clip(bp)
-  local l = {}
-  local ok, entities = pcall(function() return bp.get_blueprint_entities() end)
+  local found, tiles = {}, {}
   local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
-  for _, b in pairs(ok and entities or {}) do
+  for _, b in pairs(listed(function() return bp.get_blueprint_entities() end)) do
     local id = registry.entity_id(b.name)
     if id > 0 then
       local proto = prototypes.entity[b.name]
@@ -552,19 +595,86 @@ local function send_clip(bp)
       end
       x1, x2 = math.min(x1, b.position.x - w / 2), math.max(x2, b.position.x + w / 2)
       y1, y2 = math.min(y1, b.position.y - h / 2), math.max(y2, b.position.y + h / 2)
-      l[#l + 1] = { id, b.position.x, b.position.y, b.direction or 0 }
+      found[#found + 1] = { id = id, b = b, proto = proto }
     end
   end
-  local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-  for _, e in ipairs(l) do
-    e[2], e[3] = world.fixed(e[2] - cx), world.fixed(e[3] - cy)
+  for _, t in pairs(listed(function() return bp.get_blueprint_tiles() end)) do
+    x1, x2 = math.min(x1, t.position.x), math.max(x2, t.position.x + 1)
+    y1, y2 = math.min(y1, t.position.y), math.max(y2, t.position.y + 1)
+    tiles[#tiles + 1] = t
   end
-  transport.send_now({ t = "clip", l = l })
+  local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+  local l, tl = {}, {}
+  for _, f in ipairs(found) do
+    local e = { f.id, world.fixed(f.b.position.x - cx), world.fixed(f.b.position.y - cy), f.b.direction or 0 }
+    e[5] = clip_extra(f.b, f.proto)
+    l[#l + 1] = e
+  end
+  for _, t in ipairs(tiles) do
+    tl[#tl + 1] = { t.name, world.fixed(t.position.x + 0.5 - cx), world.fixed(t.position.y + 0.5 - cy) }
+  end
+  -- Parts of at most CLIP_ROWS rows, `l` first, then `tl`; reliable, so they arrive in order.
+  local rows = {}
+  for _, e in ipairs(l) do
+    rows[#rows + 1] = { e = e }
+  end
+  for _, t in ipairs(tl) do
+    rows[#rows + 1] = { t = t }
+  end
+  local parts = math.max(1, math.ceil(#rows / CLIP_ROWS))
+  for p = 1, parts do
+    local msg = { t = "clip", l = {} }
+    for i = (p - 1) * CLIP_ROWS + 1, math.min(p * CLIP_ROWS, #rows) do
+      if rows[i].e then
+        msg.l[#msg.l + 1] = rows[i].e
+      else
+        msg.tl = msg.tl or {}
+        msg.tl[#msg.tl + 1] = rows[i].t
+      end
+    end
+    if p == 1 and x1 < math.huge then
+      msg.s = { math.floor(x2 - x1 + 0.5), math.floor(y2 - y1 + 0.5) }
+    end
+    if parts > 1 then
+      msg.p = p
+      msg.n = parts
+    end
+    transport.send_reliable(msg)
+  end
 end
 
--- {x1, y1, x2, y2, cut, bp}: copies the area into the clipboard (cut = 1 also marks it for
--- deconstruction, as Factorio's cut does), or with bp = 1 makes a new blueprint of it in the main
--- inventory.
+-- Vehicles and rolling stock aren't copied (Ctrl+C, Ctrl+X): they are taken off the blueprint's list,
+-- which is written back (dense, numbered anew) only when something was taken off.
+local function without_vehicles(stack)
+  local kept, dropped = {}, false
+  for _, b in ipairs(listed(function() return stack.get_blueprint_entities() end)) do
+    local proto = prototypes.entity[b.name]
+    if proto and history.VEHICLES[proto.type] then
+      dropped = true
+    else
+      kept[#kept + 1] = b
+    end
+  end
+  if dropped then
+    stack.set_blueprint_entities(kept)
+  end
+end
+
+-- What a cut marks: the copied entities of the mapping that are valid, not vehicles and not marked yet.
+local function cut_targets(mapping)
+  local out = {}
+  for _, e in pairs(mapping or {}) do
+    local kind = e.type == "entity-ghost" and e.ghost_type or e.type
+    if e.valid and not history.VEHICLES[kind] and not e.to_be_deconstructed() then
+      out[#out + 1] = e
+    end
+  end
+  return out
+end
+
+-- {x1, y1, x2, y2, cut, bp}: copies the area into the clipboard (cut = 1 also marks what was copied for
+-- deconstruction, as Factorio's cut does; a copied ghost is removed at once), or with bp = 1 makes a new
+-- blueprint of it in the main inventory. Without bp, vehicles and rolling stock are left out.
 function M.copy(cmd)
   local c = puppet.get()
   if not c then
@@ -572,18 +682,25 @@ function M.copy(cmd)
   end
   local area, why = area_of(cmd)
   if not area then
-    transport.send_now({ t = "clip", l = {} })
+    transport.send_reliable({ t = "clip", l = {} })
     return puppet.message(why)
   end
-  local stack = clipboard()
-  stack.set_stack({ name = "blueprint", count = 1 })
-  stack.create_blueprint({ surface = puppet.surface(c), force = c.force, area = area, include_modules = true,
-    include_station_names = true, include_trains = true, include_fuel = true })
-  if not stack.is_blueprint_setup() then
-    stack.clear()
-    transport.send_now({ t = "clip", l = {} })
+  local work = copy_work()
+  work.set_stack({ name = "blueprint", count = 1 })
+  local mapping = work.create_blueprint({ surface = puppet.surface(c), force = c.force, area = area,
+    include_modules = true, include_station_names = true, include_trains = cmd.bp == 1, include_fuel = true })
+  if cmd.bp ~= 1 then
+    without_vehicles(work)
+  end
+  if not work.is_blueprint_setup() then
+    work.clear()
+    transport.send_reliable({ t = "clip", l = {} })
     return puppet.message("Nothing to copy there")
   end
+  -- The copy has something: it becomes the clipboard (an empty one leaves the clipboard as it was).
+  local stack = clipboard()
+  stack.set_stack(work)
+  work.clear()
   if cmd.bp == 1 then
     local main = c.get_main_inventory()
     local slot, index
@@ -618,13 +735,29 @@ function M.copy(cmd)
   end
   send_clip(stack)
   if cmd.cut == 1 then
-    tracker.deconstructing(puppet.surface(c), area, c.force, function()
-      puppet.surface(c).deconstruct_area({ area = area, force = c.force })
+    local surface = puppet.surface(c)
+    local targets = cut_targets(mapping)
+    local tiles = listed(function() return stack.get_blueprint_tiles() end)
+    tracker.deconstructing(surface, area, c.force, function()
+      for _, e in ipairs(targets) do
+        if e.valid then
+          if e.type == "entity-ghost" then
+            e.destroy()
+          else
+            e.order_deconstruction(c.force)
+          end
+        end
+      end
+      for _, t in pairs(tiles) do
+        surface.get_tile(math.floor(t.position.x), math.floor(t.position.y)).order_deconstruction(c.force)
+      end
     end)
+    history.marks(c, targets, false, false)
   end
 end
 
--- {x, y, d}: the clipboard's ghosts, centred there.
+-- {x, y, d, bm?, m?}: the clipboard's ghosts, centred there. `bm` is the build mode (see planners.lua's
+-- build_mode; forced without it), `m` 1 places a copy flipped east-west (a click with the flip held).
 function M.paste(cmd)
   local c = puppet.get()
   local at = c and position_of(cmd)
@@ -639,8 +772,19 @@ function M.paste(cmd)
   if not map.check_charted(c, at) then
     return
   end
-  local ghosts = history.place(c, stack, { at.x, at.y }, math.floor(tonumber(cmd.d) or 0) % 16,
-    defines.build_mode.forced)
+  local flipped
+  if cmd.m == 1 then
+    local why
+    flipped, why = M.mirrored(stack)
+    if not flipped then
+      return puppet.message(why)
+    end
+    stack = flipped
+  end
+  local ghosts = history.place(c, stack, { at.x, at.y }, math.floor(tonumber(cmd.d) or 0) % 16, M.build_mode(cmd))
+  if flipped then
+    flipped.clear()
+  end
   if #ghosts == 0 then
     puppet.message("Nothing to place there")
   end

@@ -6,9 +6,9 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "pq", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "hist", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
+            "bp", "bp_ok", "bpl", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
-             "ai", "clip", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
+             "ai", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
              "mnd", "pku", "rpatch", "ext", "pols", "lodm", "lodr", "lod"}
 CLIENT = {
@@ -549,6 +549,12 @@ def _list(v):
 
 def _items(v):
     return v if isinstance(v, list) else []
+
+
+def _clip_extra(v):
+    """A clip entry's object (AT0, `clip` `l`): q a quality name, u "o", mr 1, nd 1; never empty."""
+    return (bool(v) and set(v) <= {"q", "u", "mr", "nd"} and isinstance(v.get("q", ""), str)
+            and v.get("u", "o") == "o" and v.get("mr", 1) == 1 and v.get("nd", 1) == 1)
 
 
 # `steps` (step_sounds.lua: the character's steps from the prototypes).
@@ -2687,8 +2693,18 @@ def problems(msg):
     elif t == "clip":
         need("l", check=_list)
         for rec in _items(msg.get("l")):
-            if not (isinstance(rec, list) and len(rec) == 4 and all(_int(v) for v in rec)):
-                out.append(f"clip: entry must be [proto id, x, y, direction]: {rec!r}")
+            if not (isinstance(rec, list) and len(rec) in (4, 5) and all(_int(v) for v in rec[:4])
+                    and (len(rec) == 4 or (isinstance(rec[4], dict) and _clip_extra(rec[4])))):
+                out.append(f"clip: entry must be [proto id, x, y, direction, extra?]: {rec!r}")
+        if "tl" in msg:
+            for rec in _items(msg["tl"]):
+                if not (isinstance(rec, list) and len(rec) == 3 and isinstance(rec[0], str)
+                        and _int(rec[1]) and _int(rec[2])):
+                    out.append(f"clip: tl entry must be [tile name, x, y]: {rec!r}")
+        if "s" in msg and not (_list(msg["s"]) and len(msg["s"]) == 2 and all(_int(v) for v in msg["s"])):
+            out.append(f"clip: s must be [w, h]: {msg['s']!r}")
+        if "n" in msg and not (_int(msg["n"]) and msg["n"] >= 1 and _int(msg.get("p")) and 1 <= msg["p"] <= msg["n"]):
+            out.append(f"clip: part p of n: {msg.get('p')!r} of {msg['n']!r}")
     elif t == "bp":
         need("q", "part", "parts", "i")
         need("s", check=lambda v: isinstance(v, str))

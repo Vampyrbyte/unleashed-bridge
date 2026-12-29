@@ -432,7 +432,7 @@ local function entity_proto(name, type, w, h, extra)
   local p = {
     name = name, type = type, selection_box = box(w, h), collision_box = box(w - 0.2, h - 0.2),
     map_color = { r = 0.5, g = 0.5, b = 0.5, a = 1 }, friendly_map_color = { r = 0.2, g = 0.6, b = 0.9, a = 1 },
-    tile_width = math.ceil(w), tile_height = math.ceil(h),
+    tile_width = math.ceil(w), tile_height = math.ceil(h), supports_direction = true,
     mineable_properties = { minable = true, mining_time = 0.5, products = { { type = "item", name = name, amount = 1 } } },
     infinite_resource = false, mining_speed = nil, crafting_categories = nil,
     unit_numbered = true, rotatable = false, build_grid_size = 1,
@@ -494,8 +494,9 @@ local entity_protos = {
     crafting_categories = { chemistry = true },
     fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} } } }),
   ["stone-furnace"] = entity_proto("stone-furnace", "furnace", 2, 2, { crafting_categories = { smelting = true } }),
-  ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1),
-  lab = entity_proto("lab", "lab", 3, 3, { lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
+  ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1, { supports_direction = false }),
+  lab = entity_proto("lab", "lab", 3, 3, { supports_direction = false,
+    lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
   -- (A drill: belt_sim.lua's actors; its drop spot and mining progress set by the harness.)
   ["burner-mining-drill"] = entity_proto("burner-mining-drill", "mining-drill", 2, 2, { rotatable = true, mining_speed = 0.25,
     resource_categories = { ["basic-solid"] = true }, require_resources_to_place = true }),
@@ -1435,9 +1436,18 @@ local function item_stack(slots, i)
       elseif slot.name == "blueprint-book" and k == "active_index" then
         return slot.active or 1
       elseif slot.name == "blueprint" and k == "set_blueprint_entities" then
-        return function(list) slot.bp = list end
-      elseif slot.name == "blueprint" and k == "get_blueprint_tiles" then
-        return function() return {} end
+        -- The list is numbered anew (entity_number 1 .. n), as the game does.
+        return function(list)
+          slot.bp = {}
+          for i, b in ipairs(list) do
+            local copy = {}
+            for key, v in pairs(b) do
+              copy[key] = v
+            end
+            copy.entity_number = i
+            slot.bp[i] = copy
+          end
+        end
       elseif k == "is_deconstruction_item" then
         return slot.name == "deconstruction-planner"
       elseif k == "is_upgrade_item" then
@@ -1570,7 +1580,8 @@ local function item_stack(slots, i)
     local h = spec and stack_handles[spec]
     if h then -- another LuaItemStack: a copy of it, blueprint and all
       local from = h[1][h[2]]
-      slots[i] = from and { name = from.name, count = from.count, quality = from.quality, bp = from.bp } or nil
+      slots[i] = from and { name = from.name, count = from.count, quality = from.quality, bp = from.bp,
+        tiles = from.tiles } or nil
       return true
     end
     slots[i] = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
@@ -4310,7 +4321,7 @@ end
 
 local function make_surface(index, name, default_tile)
   local surface = {
-    index = index, name = name, entities = {}, tiles = {}, daytime = 0.2, darkness = 0, valid = true,
+    index = index, name = name, entities = {}, tiles = {}, tile_marks = {}, daytime = 0.2, darkness = 0, valid = true,
     ticks_per_day = 25000, always_day = false, freeze_daytime = false, min_brightness = 0.15, solar_power_multiplier = 1,
     dusk = 0.25, evening = 0.45, morning = 0.55, dawn = 0.75,
     map_gen_settings = { seed = 123456789 }, -- /seed (console.lua)
@@ -4330,6 +4341,12 @@ local function make_surface(index, name, default_tile)
   surface.get_tile = function(x, y)
     local n = surface.tiles[x .. "," .. y] or default_tile or ((x < -40) and "water" or "grass-1")
     return strict("LuaTile", { name = n, position = { x = x, y = y }, valid = true, prototype = tile_protos[n],
+      -- Marked for deconstruction (a cut of copied floor): surface.tile_marks, and a proxy as the game returns.
+      order_deconstruction = function(force)
+        assert(force, "LuaTile.order_deconstruction(force)")
+        surface.tile_marks[x .. "," .. y] = true
+        return strict("LuaEntity", { name = "deconstructible-tile-proxy", valid = true })
+      end,
       get_tile_ghosts = function(force)
         local out = {}
         for _, e in ipairs(surface.entities) do
@@ -5070,11 +5087,14 @@ end
 -- relative to the area's centre
 
 F.stack_blueprint = {
+  -- Returns the mapping {[entity_number] = entity} of what was copied (ghosts and cars too, never trees). With
+  -- no entity in the area, the player's floor tiles there are kept instead (their corners as positions).
   create_blueprint = function(slot, p)
     assert(p.surface and p.force and p.area, "create_blueprint takes {surface, force, area}")
     local a1, a2 = p.area[1], p.area[2]
     -- 2.1.23 keeps the entities at their map positions; build_blueprint centres them.
-    slot.bp = {}
+    slot.bp, slot.tiles = {}, {}
+    local mapping = {}
     for _, e in ipairs(p.surface.entities) do
       local q = e.position
       if q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] and e.type ~= "character"
@@ -5093,11 +5113,21 @@ F.stack_blueprint = {
         end
         if (ghost and e.ghost_type or e.type) == "underground-belt" then
           b.utype = e.belt_to_ground_type
+          b.type = e.belt_to_ground_type
         end
         slot.bp[#slot.bp + 1] = b
+        mapping[b.entity_number] = e
       end
     end
-    return {}
+    if #slot.bp == 0 then
+      for key, name in pairs(p.surface.tiles) do
+        local x, y = tonumber(key:match("^(-?%d+),")), tonumber(key:match(",(-?%d+)$"))
+        if x >= math.floor(a1[1]) and x < a2[1] and y >= math.floor(a1[2]) and y < a2[2] then
+          slot.tiles[#slot.tiles + 1] = { name = name, position = { x = x, y = y } }
+        end
+      end
+    end
+    return mapping
   end,
   -- A copy, as the game's is: changing it doesn't change the blueprint.
   get_blueprint_entities = function(slot)
@@ -5111,9 +5141,23 @@ F.stack_blueprint = {
     end
     return out
   end,
-  is_blueprint_setup = function(slot) return #slot.bp > 0 end,
+  get_blueprint_tiles = function(slot)
+    local out = {}
+    for n, t in ipairs(slot.tiles or {}) do
+      out[n] = { name = t.name, position = { x = t.position.x, y = t.position.y } }
+    end
+    return out
+  end,
+  set_blueprint_tiles = function(slot, list)
+    slot.tiles = {}
+    for n, t in ipairs(list) do
+      slot.tiles[n] = { name = t.name, position = { x = t.position.x, y = t.position.y } }
+    end
+  end,
+  is_blueprint_setup = function(slot) return #slot.bp > 0 or #(slot.tiles or {}) > 0 end,
   build_blueprint = function(slot, p)
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
+    F.last_build_mode = p.build_mode
     local made = {}
     local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
     for _, b in ipairs(slot.bp) do
