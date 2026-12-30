@@ -993,7 +993,7 @@ function M.save(cmd)
       copy.set_blueprint_tiles(kept_tiles)
     end
     -- Icons and grid last: setting the entities may reset them.
-    copy.label = name
+    copy.label = name or "" -- the game refuses nil here
     copy.blueprint_description = text
     apply_icons(copy, icons)
     apply_grid(copy, pair_of(cmd.snap), math.floor(tonumber(cmd.abs) or 0), pair_of(cmd.pos))

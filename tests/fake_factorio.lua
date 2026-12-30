@@ -1533,7 +1533,8 @@ local function item_stack(slots, i)
         return
       end
       if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book") then
-        slots[i].label = v
+        assert(type(v) == "string", "bad argument #1 of 2 to '__newindex' (string expected)")
+        slots[i].label = v ~= "" and v or nil
         return
       end
       if k == "preview_icons" and slots[i] then
