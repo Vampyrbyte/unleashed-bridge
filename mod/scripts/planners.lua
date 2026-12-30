@@ -804,8 +804,9 @@ end
 
 -- The entities of a blueprint kept after a removal, numbered anew 1, 2, 3 in order. Their wires' rows
 -- [number, connector, number, connector] follow the new numbers; a row naming a removed entity is dropped.
--- A locomotive's or wagon's stock_connections name the entities they join by number too: a neighbour
--- taken out becomes nil, and a connection with no neighbour left is dropped.
+-- A locomotive's or wagon's stock_connections is one table {stock, front, back} that names entities by
+-- number, its own `stock` included: a neighbour taken out becomes nil, so a table with no neighbour
+-- keeps only `stock`.
 local function renumbered(kept)
   local new = {}
   for k, b in ipairs(kept) do
@@ -824,18 +825,12 @@ local function renumbered(kept)
       b.wires = #rows > 0 and rows or nil
     end
     if type(b.stock_connections) == "table" then
-      local links = {}
-      for _, c in ipairs(b.stock_connections) do
-        local link = {
-          stock = c.stock and new[c.stock],
-          front = c.front and new[c.front],
-          back = c.back and new[c.back],
-        }
-        if link.stock or link.front or link.back then
-          links[#links + 1] = link
-        end
-      end
-      b.stock_connections = #links > 0 and links or nil
+      local c = b.stock_connections
+      b.stock_connections = {
+        stock = c.stock and new[c.stock],
+        front = c.front and new[c.front],
+        back = c.back and new[c.back],
+      }
     end
   end
   return kept
