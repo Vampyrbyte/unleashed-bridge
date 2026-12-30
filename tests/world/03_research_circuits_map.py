@@ -1170,6 +1170,34 @@ check(sorted(m["q"] for m in refused) == [32, 33, 34, 35] and all(m.get("no") ==
                                   "Blueprint is empty", "That isn't a blueprint"]),
       f"refusals: no icon (none known too), nothing left, not a blueprint: {refused} {refusal_msgs}")
 check(bw_summary(inv[bw_mid]) == mid_before and inv[bw_mid].label == "Cut middle", "a refused save changes nothing")
+# Rolling stock: a belt, a locomotive and a wagon joined (stock_connections name entity numbers). The belt taken
+# out renumbers both; the wagon taken out leaves the locomotive without a neighbour.
+bw_train = bw_put("blueprint")
+inv[bw_train].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0},
+    {"entity_number": 2, "name": "locomotive", "position": {"x": 1.5, "y": 0.5}, "direction": 0,
+     "stock_connections": [{"stock": 3, "back": 3}]},
+    {"entity_number": 3, "name": "cargo-wagon", "position": {"x": 3.5, "y": 0.5}, "direction": 0,
+     "stock_connections": [{"stock": 2, "front": 2}]},
+], recursive=True))
+bw_links = lua.eval("""function(s)
+  local out = {}
+  for _, b in ipairs(s.get_blueprint_entities()) do
+    for _, c in ipairs(b.stock_connections or {}) do
+      out[#out + 1] = b.entity_number .. ">" .. tostring(c.stock) .. "/" .. tostring(c.front) .. "/" .. tostring(c.back)
+    end
+  end
+  return table.concat(out, " ")
+end""")
+send({"t": "bp_save", "q": 36, "i": bw_train, "re": [1, 1], "ic": [[1, "item", "iron-plate"]], "name": "Train"})
+tick(2)
+take()
+check(bw_links(inv[bw_train]) == "1>2/nil/2 2>1/1/nil",
+      f"the belt taken out: both trains name each other by the new numbers: {bw_links(inv[bw_train])}")
+send({"t": "bp_save", "q": 37, "i": bw_train, "re": [2, 2], "ic": [[1, "item", "iron-plate"]], "name": "Train"})
+tick(2)
+take()
+check(bw_links(inv[bw_train]) == "", f"the wagon taken out: the locomotive has no neighbour: {bw_links(inv[bw_train])}")
 # The copy button: the copy goes to the library stack, kept, and the slot keeps its name.
 send({"t": "bp_del", "i": -1})
 tick(1)

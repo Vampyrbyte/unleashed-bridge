@@ -3340,6 +3340,8 @@ class MockGame(mock_info.InfoMixin):
             self.send_string(q, data, PLANNER_ITEMS[bp_kind(bp_decode(data))], i)
         elif t == "bp_open":
             # The blueprint window's opening: `bpw` with the label and icons of the string (no items or modules here).
+            # No `clip` follows: the mock has no `bp_look` and does not turn the string's entities into clip parts,
+            # so the contents with `en` and `tn` are missing. `bp_save` has no answer in the mock either.
             i = int(msg.get("i", 0))
             record = bp_decode(self.planner_string(i) or "")
             body = record.get("blueprint") if bp_kind(record) == "blueprint" else None
