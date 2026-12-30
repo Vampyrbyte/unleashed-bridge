@@ -779,6 +779,8 @@ local function grid_state(stack, state)
   end
   return state
 end
+-- ui_actions.send_clip puts the grid into the clip's first part with this.
+ui_actions.grid_state = grid_state
 
 -- A blueprint's icons and grid as the window reads them (bpw's ic, snap, abs and pos).
 local function window_state(stack)
@@ -948,8 +950,8 @@ local function save_refused(q, i, why)
   transport.send_reliable_priority({ t = "bp_ok", q = q, i = i, item = "", no = 1 })
 end
 
--- {q, i, to?, name?, text?, ic, snap?, abs?, pos?, re?, rt?}: the window's save. `re` and `rt` are ranges of
--- entity numbers and tile places taken out. The blueprint is written only when the whole copy is made:
+-- {q, i, to?, name?, text?, ic, snap?, abs?, pos?, re?, rt?, mv?}: the window's save. `re` and `rt` are ranges of
+-- entity numbers and tile places taken out; `mv` [dx, dy] moves the kept things by whole tiles. The blueprint is written only when the whole copy is made:
 -- with `to` -1 and a slot (the copy button) the copy goes to the library stack and the slot stays as it
 -- was; with `i` -1 it goes to the library stack; otherwise the slot is written. Answers `bp_ok`, after the
 -- clip when the library stack was written.
@@ -983,14 +985,25 @@ function M.save(cmd)
   end
   local name = type(cmd.name) == "string" and cmd.name or nil
   local text = type(cmd.text) == "string" and cmd.text or ""
+  -- `mv` moves what is kept by whole tiles (the grid's position moved the contents' origin).
+  local mv = pair_of(cmd.mv)
+  local moved = mv and (mv[1] ~= 0 or mv[2] ~= 0)
+  local function shifted(list)
+    if moved then
+      for _, row in ipairs(list) do
+        row.position = { x = row.position.x + mv[1], y = row.position.y + mv[2] }
+      end
+    end
+    return list
+  end
   local copy = history.scratch()
   local ok, err = pcall(function()
     copy.set_stack(stack)
-    if #kept ~= #entities then
-      copy.set_blueprint_entities(renumbered(kept), false)
+    if #kept ~= #entities or (moved and #kept > 0) then
+      copy.set_blueprint_entities(renumbered(shifted(kept)), false)
     end
-    if #kept_tiles ~= #tiles then
-      copy.set_blueprint_tiles(kept_tiles)
+    if #kept_tiles ~= #tiles or (moved and #kept_tiles > 0) then
+      copy.set_blueprint_tiles(shifted(kept_tiles))
     end
     -- Icons and grid last: setting the entities may reset them.
     copy.label = name or "" -- the game refuses nil here

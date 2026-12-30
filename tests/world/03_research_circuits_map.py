@@ -1264,6 +1264,80 @@ msgs = take()
 check(inv[bw_into].label == "Keep me" and inv[bw_into].blueprint_description == "Kept" and bw_icons(inv[bw_into]) == "1:item:iron-plate"
       and bw_grid(inv[bw_into]) == "4x4 rel" and count(inv[bw_into].get_blueprint_entities()) == 3,
       f"select new contents keeps the name, description, icons and grid: {inv[bw_into].label} {bw_icons(inv[bw_into])} {bw_grid(inv[bw_into])}")
+# BW4a: the clip's origin (o) and grid (snap, abs, pos); a placed blueprint with a grid is placed from a copy
+# without one, so it stands at the sent place and keeps its grid; mv moves what is kept by whole tiles.
+bw_places = lua.eval("""function(s)
+  local out = {}
+  for _, b in ipairs(s.get_blueprint_entities()) do
+    out[#out + 1] = b.name .. "@" .. b.position.x .. "," .. b.position.y
+  end
+  for _, t in ipairs(s.get_blueprint_tiles()) do
+    out[#out + 1] = t.name .. "@" .. t.position.x .. "," .. t.position.y
+  end
+  return table.concat(out, " ")
+end""")
+bw_grid_bp = bw_put("blueprint")
+inv[bw_grid_bp].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0,
+     "wires": [[1, 1, 2, 1]]},
+    {"entity_number": 2, "name": "wooden-chest", "position": {"x": 1.5, "y": 0.5}},
+], recursive=True))
+inv[bw_grid_bp].set_blueprint_tiles(lua.table_from([{"name": "concrete", "position": {"x": 0, "y": 0}}], recursive=True))
+inv[bw_grid_bp].label = "Grid"
+inv[bw_grid_bp].preview_icons = lua.eval('{{signal = {type = "item", name = "iron-plate"}, index = 1}}')
+inv[bw_grid_bp].blueprint_snap_to_grid = lua.table_from({"x": 2, "y": 2})
+inv[bw_grid_bp].blueprint_absolute_snapping = True
+inv[bw_grid_bp].blueprint_position_relative_to_grid = lua.table_from({"x": 1, "y": 0})
+send({"t": "bp_look", "i": bw_grid_bp})
+tick(2)
+look = of_type(take(), "clip")
+check(look and look[0].get("o") == [fixed(-1), fixed(-0.5)] and look[0].get("snap") == [2, 2]
+      and look[0].get("abs") == 1 and look[0].get("pos") == [1, 0],
+      f"the clip carries its origin and its grid: {[(m.get('o'), m.get('snap'), m.get('abs'), m.get('pos')) for m in look]}")
+bw_plain = bw_put("blueprint")
+inv[bw_plain].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "wooden-chest", "position": {"x": 0.5, "y": 0.5}}], recursive=True))
+send({"t": "bp_look", "i": bw_plain})
+tick(2)
+look = of_type(take(), "clip")
+check(look and look[0].get("o") == [fixed(-0.5), fixed(-0.5)] and "snap" not in look[0] and "abs" not in look[0]
+      and "pos" not in look[0], f"a blueprint without a grid has an origin and no grid: {look}")
+# A placed blueprint with an absolute grid: its ghosts stand as without the grid, its slot keeps the grid.
+for e in list(F.surface.entities.values()):
+    if 59 <= e.position.x <= 63 and 59 <= e.position.y <= 62:
+        e.destroy()
+send({"t": "blueprint", "i": bw_grid_bp, "x": fixed(60.5), "y": fixed(60.5), "d": 0})
+tick(2)
+take()
+ghosts_at = sorted((e.ghost_name, e.position.x, e.position.y) for e in F.surface.entities.values()
+                   if e.type == "entity-ghost" and 59 <= e.position.x <= 63 and 59 <= e.position.y <= 62)
+check(ghosts_at == [("transport-belt", 60.5, 60.5), ("wooden-chest", 61.5, 60.5)],
+      f"a placed blueprint with a grid stands at the sent place: {ghosts_at}")
+check(bw_grid(inv[bw_grid_bp]) == "2x2 abs 1,0" and not g.storage.f3d.hist_scratch[1].valid_for_read,
+      f"the slot keeps its grid, and the scratch copy is cleared: {bw_grid(inv[bw_grid_bp])}")
+for e in list(F.surface.entities.values()):
+    if 59 <= e.position.x <= 63 and 59 <= e.position.y <= 62:
+        e.destroy()
+# mv: the kept things move by whole tiles, the wires stay; a zero mv moves nothing.
+bw_move = bw_put("blueprint")
+inv[bw_move].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0,
+     "wires": [[1, 1, 2, 1]]},
+    {"entity_number": 2, "name": "wooden-chest", "position": {"x": 1.5, "y": 0.5}},
+], recursive=True))
+inv[bw_move].set_blueprint_tiles(lua.table_from([{"name": "concrete", "position": {"x": 0, "y": 0}}], recursive=True))
+send({"t": "bp_save", "q": 61, "i": bw_move, "ic": [[1, "item", "transport-belt"]], "name": "Moved", "mv": [2, -1]})
+tick(2)
+oks = of_type(take(), "bp_ok")
+check(oks and oks[0]["q"] == 61 and "no" not in oks[0], f"bp_save with mv answers bp_ok: {oks}")
+check(bw_places(inv[bw_move]) == "transport-belt@2.5,-0.5 wooden-chest@3.5,-0.5 concrete@2,-1"
+      and bw_summary(inv[bw_move]) == "1=transport-belt[1:1:2:1] 2=wooden-chest[]",
+      f"mv moves the entities and tiles, the wires stay: {bw_places(inv[bw_move])} {bw_summary(inv[bw_move])}")
+send({"t": "bp_save", "q": 62, "i": bw_move, "re": [2, 2], "ic": [[1, "item", "transport-belt"]], "name": "Moved", "mv": [0, 0]})
+tick(2)
+take()
+check(bw_places(inv[bw_move]) == "transport-belt@2.5,-0.5 concrete@2,-1" and bw_summary(inv[bw_move]) == "1=transport-belt[]",
+      f"a zero mv moves nothing, and a removed chest leaves the rest: {bw_places(inv[bw_move])} {bw_summary(inv[bw_move])}")
 # A string that doesn't import leaves a temporary library stack where it is.
 send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **bw_area})
 tick(2)

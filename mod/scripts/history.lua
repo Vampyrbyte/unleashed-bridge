@@ -315,9 +315,24 @@ local function reach_of(bp)
   return r + 6
 end
 
+-- Whether a stack has a snap to grid (read in a pcall, as field_of does in planners).
+local function has_grid(bp)
+  local ok, snap = pcall(function() return bp.blueprint_snap_to_grid end)
+  return ok and snap ~= nil
+end
+
 -- Builds a blueprint stack as a player would, remembering it for undo. `mode`: a defines.build_mode.
+-- A blueprint with a grid is built from a copy without one: the client has already worked out the
+-- place on the grid, so the game must not snap it again.
 function M.place(c, bp, position, direction, mode)
   local r = reach_of(bp)
+  local copy
+  if has_grid(bp) then
+    copy = scratch()
+    copy.set_stack(bp)
+    copy.blueprint_snap_to_grid = nil
+    bp = copy
+  end
   local area = { { position[1] - r, position[2] - r }, { position[1] + r, position[2] + r } }
   local before = M.unmarked(puppet.surface(c), area, false)
   local ghosts = bp.build_blueprint({
@@ -333,6 +348,9 @@ function M.place(c, bp, position, direction, mode)
   local ok, data = pcall(function() return bp.export_stack() end)
   M.blueprint(c, ghosts, marked, ok and data or nil, { surface = puppet.surface(c).index, position = position,
     direction = direction, mode = mode, area = area })
+  if copy then
+    copy.clear()
+  end
   return ghosts
 end
 

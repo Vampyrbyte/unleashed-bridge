@@ -661,6 +661,11 @@ local function send_clip(bp, i, numbers)
     end
     if p == 1 and x1 < math.huge then
       msg.s = { math.floor(x2 - x1 + 0.5), math.floor(y2 - y1 + 0.5) }
+      -- The blueprint's origin seen from the middle of its contents, and its grid (as the window reads it).
+      msg.o = { world.fixed(-cx), world.fixed(-cy) }
+      if M.grid_state then
+        M.grid_state(bp, msg)
+      end
     end
     if #parts > 1 then
       msg.p = p
