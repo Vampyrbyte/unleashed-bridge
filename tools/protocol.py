@@ -2704,6 +2704,11 @@ def problems(msg):
                     out.append(f"clip: tl entry must be [tile name, x, y]: {rec!r}")
         if "s" in msg and not (_list(msg["s"]) and len(msg["s"]) == 2 and all(_int(v) for v in msg["s"])):
             out.append(f"clip: s must be [w, h]: {msg['s']!r}")
+        for key in ("o", "snap", "pos"):
+            if key in msg and not (_list(msg[key]) and len(msg[key]) == 2 and all(_int(v) for v in msg[key])):
+                out.append(f"clip: {key} must be two integers: {msg[key]!r}")
+        if "abs" in msg and msg["abs"] != 1:
+            out.append(f"clip: abs is 1 or left out: {msg['abs']!r}")
         if "n" in msg and not (_int(msg["n"]) and msg["n"] >= 1 and _int(msg.get("p")) and 1 <= msg["p"] <= msg["n"]):
             out.append(f"clip: part p of n: {msg.get('p')!r} of {msg['n']!r}")
         if "i" in msg and not _int(msg["i"]):

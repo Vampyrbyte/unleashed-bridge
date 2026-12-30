@@ -1313,6 +1313,7 @@ ghosts_at = sorted((e.ghost_name, e.position.x, e.position.y) for e in F.surface
                    if e.type == "entity-ghost" and 59 <= e.position.x <= 63 and 59 <= e.position.y <= 62)
 check(ghosts_at == [("transport-belt", 60.5, 60.5), ("wooden-chest", 61.5, 60.5)],
       f"a placed blueprint with a grid stands at the sent place: {ghosts_at}")
+check(F.last_build_grid is False, "what is built has no grid, so the game doesn't snap it again")
 check(bw_grid(inv[bw_grid_bp]) == "2x2 abs 1,0" and not g.storage.f3d.hist_scratch[1].valid_for_read,
       f"the slot keeps its grid, and the scratch copy is cleared: {bw_grid(inv[bw_grid_bp])}")
 for e in list(F.surface.entities.values()):

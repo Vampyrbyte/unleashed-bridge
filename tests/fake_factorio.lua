@@ -5244,6 +5244,7 @@ F.stack_blueprint = {
   build_blueprint = function(slot, p)
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
     F.last_build_mode = p.build_mode
+    F.last_build_grid = slot.snap ~= nil
     local made = {}
     -- The blueprint turns by `direction` (quarter turns, (x, y) -> (-y, x), as the client's turned does): each
     -- entity's place and direction, and the footprint's sizes turned.
