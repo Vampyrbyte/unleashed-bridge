@@ -236,6 +236,46 @@ function M.set_requests(e, cmd)
   end
 end
 
+-- The sections a slot command edits on the open entity: a requester or buffer chest's, or a
+-- vehicle's requester point's. Nil for anything else.
+local function request_sections(e)
+  if space.is_vehicle(e) then
+    return space.vehicle_point(e)
+  end
+  local mode = logistic_mode(e)
+  if mode == "requester" or mode == "buffer" then
+    return e.get_logistic_sections()
+  end
+  return nil
+end
+
+-- A request command on the open screen (screens.lua checks the kind). Failures are messages.
+local function request_command(e, fn)
+  local secs = request_sections(e)
+  if not secs then
+    return puppet.message("That has no requests")
+  end
+  local ok, err = pcall(fn, secs)
+  if not ok then
+    puppet.message("Can't set the requests: " .. tostring(err))
+  end
+end
+
+-- {i, s, item?, min?, max?}: one slot of a section (space.lua's write_request).
+function M.set_request(e, cmd)
+  request_command(e, function(secs) space.write_request(secs, cmd) end)
+end
+
+-- {i, a, b}: two slots of a section swap (space.lua's write_swap).
+function M.swap_requests(e, cmd)
+  request_command(e, function(secs) space.write_swap(secs, cmd) end)
+end
+
+-- {g}: deletes a logistic group of the open entity's force.
+function M.del_group(e, cmd)
+  space.write_del_group(e.force, cmd)
+end
+
 -- {item ("" clears)}: what a storage chest takes.
 function M.set_storage_filter(e, cmd)
   if logistic_mode(e) ~= "storage" then

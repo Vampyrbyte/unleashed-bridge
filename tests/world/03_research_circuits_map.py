@@ -406,10 +406,10 @@ send({"t": "build", "item": "transport-belt", "x": int(1.5 * 256), "y": int(7.5 
 send({"t": "build", "item": "transport-belt", "x": int(2.5 * 256), "y": int(7.5 * 256), "d": 0})
 tick(2)
 adds = [m["e"] for m in of_type(take(), "add")]
-check([a[5].get("q") for a in adds] == ["rare", None, "rare"],
-      f"q picks the stack's quality; without it normal comes first, then what there is: {[a[5] for a in adds]}")
+check([a[5].get("q") for a in adds] == ["rare", None],
+      f"q picks the stack's quality; without it normal comes first; with none of that left nothing is built: {[a[5] for a in adds]}")
 contents = {(it["name"], it["quality"]): it["count"] for it in inv.get_contents().values() if it["name"] == "transport-belt"}
-check(not contents, f"each build used its own stack: {contents}")
+check(contents == {("transport-belt", "rare"): 1}, f"each build used its own stack; the rare belt left is not built with: {contents}")
 for e in list(F.surface.entities.values()):
     if e.name in ("locomotive", "straight-rail") or (e.name == "transport-belt" and e.position.y == 7.5):
         e.destroy()
@@ -803,8 +803,8 @@ tick(2)
 take()
 built = {b.name: b for b in F.last_built.values()}
 belt_b, asm_b2 = built.get("transport-belt"), built.get("assembling-machine-1")
-check(belt_b and belt_b.position.x == 1.5 and belt_b.direction == 12 and asm_b2 and asm_b2.position.x == -2.5 and asm_b2.mirror is True,
-      "m: 1 places the blueprint mirrored: x negated, east becomes west, the assembler's mirror flag set")
+check(belt_b and belt_b.position.x == 1.5 and belt_b.direction == 12 and asm_b2 and asm_b2.position.x == -2.5 and not asm_b2.mirror,
+      "m: 1 places the blueprint mirrored: x negated, east becomes west; an assembling machine is not mirrored (no use_mirroring)")
 check(lib.get_blueprint_entities()[1].position.x == -1.5, "and the held blueprint itself is unchanged")
 for e in list(F.surface.entities.values()):
     if e.position.y == 40.5 or e.position.y == 41.5 or e.position.y == 39.5:
@@ -1355,6 +1355,118 @@ send({"t": "close"})
 tank.destroy()
 tick(2)
 take()
+
+# A storage tank's fluid system (fluid_system.lua, tk): its own amount and its pipeline's, the filter of an empty
+# one, the contents of the system (the pumps and pipelines joined to it, the most first), flush with pipe 2 and its
+# fluid, the 300-entity limit, and a boiler's other box, which is not in the system.
+def tk_of(e):
+    gui = guis(take(), e)
+    return gui[-1].get("tk") if gui else None
+
+
+def tk_near(x, y):
+    # The character stands by the test's entities, so each opens in reach.
+    puppet.teleport(lua.table_from({"x": x, "y": y}))
+
+
+tk_home = puppet.position
+tk_home = (tk_home.x, tk_home.y)
+tk_near(-60.5, -55.5)
+tk_tank = spawn("storage-tank", -60.5, -60.5, force="player")
+F.set_fluid(tk_tank, 1, lua.table_from({"name": "water", "amount": 12345.678, "temperature": 15}), 25000)
+send(open_cmd(tk_tank))
+tick(2)
+tk = tk_of(tk_tank)
+check(tk and tk["a"] == 12345678 and tk["f"] == "water" and tk["t"] == 150 and tk["c"] == 25000
+      and tk["s"] == [["water", 12345678]],
+      f"tk: a tank's amount in thousandths, its temperature in tenths and the system's contents: {tk}")
+send({"t": "close"})
+tk_tank.destroy()
+tick(2)
+take()
+
+empty_tk = spawn("storage-tank", -60.5, -54.5, force="player")
+F.segment_filters[empty_tk] = lua.table_from({"name": "crude-oil"})
+send(open_cmd(empty_tk))
+tick(2)
+tk = tk_of(empty_tk)
+check(tk and tk["f"] == "crude-oil" and "t" not in tk and tk["a"] == 0 and tk["pa"] == 0,
+      f"tk: an empty tank with a filter shows the filter's fluid and no temperature: {tk}")
+send({"t": "close"})
+empty_tk.destroy()
+tick(2)
+take()
+
+tk_near(-60.5, -45.5)
+sys_tank = spawn("storage-tank", -60.5, -50.5, force="player")
+F.set_fluid(sys_tank, 1, lua.table_from({"name": "water", "amount": 12.5, "temperature": 15}), 25000)
+sys_pump = spawn("pump", -58.5, -50.5, force="player")
+F.set_fluid(sys_pump, 1, lua.table_from({"name": "crude-oil", "amount": 3, "temperature": 15}), 50)
+sys_pipe = spawn("pipe", -56.5, -50.5, force="player")
+F.segments[sys_pipe] = lua.table_from({"fluid": lua.table_from({"name": "crude-oil", "amount": 40}), "capacity": 100})
+F.box_neighbours[sys_pump] = lua.table_from({1: lua.table_from({
+    1: lua.table_from({"entity": sys_tank, "index": 1}), 2: lua.table_from({"entity": sys_pipe, "index": 1})})})
+send(open_cmd(sys_tank))
+tick(2)
+tk = tk_of(sys_tank)
+check(tk and tk["s"] == [["crude-oil", 43000], ["water", 12500]],
+      f"tk: the system holds a pump's and a second pipeline's fluid, added up, the most first: {tk}")
+send({"t": "flush", "u": sys_tank.unit_number, "pipe": 2, "f": "crude-oil"})
+tick(2)
+tk = tk_of(sys_tank)
+check(sys_pump.get_fluid(1) is None and sys_pipe.get_fluid_segment_fluid(1) is None
+      and sys_tank.get_fluid(1).name == "water" and tk and tk["s"] == [["water", 12500]],
+      f"flush with pipe 2 and a fluid empties only that fluid in the system: {tk}")
+send({"t": "flush", "u": sys_tank.unit_number, "pipe": 2})
+tick(2)
+tk = tk_of(sys_tank)
+check(sys_tank.get_fluid(1) is None and tk and tk["s"] in ([], {}),
+      f"flush with pipe 2 and no fluid empties the whole system: {tk}")
+send({"t": "close"})
+for e in (sys_tank, sys_pump, sys_pipe):
+    e.destroy()
+tick(2)
+take()
+
+tk_near(-60.5, -35.5)
+limit_tank = spawn("storage-tank", -60.5, -40.5, force="player")
+F.set_fluid(limit_tank, 1, lua.table_from({"name": "water", "amount": 5, "temperature": 15}), 25000)
+F.segments[limit_tank] = lua.table_from({"box": lua.table_from({
+    "left_top": lua.table_from({"x": -90, "y": -45}), "right_bottom": lua.table_from({"x": -30, "y": -35})})})
+crowd = [spawn("pump", -85.5 + k % 50, -44.5 + k // 50, force="player") for k in range(301)]
+send(open_cmd(limit_tank))
+tick(2)
+tk = tk_of(limit_tank)
+check(tk and tk["a"] == 5000 and "s" not in tk, f"tk: past 300 entities in the system there is no contents: {tk}")
+send({"t": "close"})
+for e in crowd:
+    e.destroy()
+limit_tank.destroy()
+tick(2)
+take()
+
+tk_near(-60.5, -25.5)
+boiler_pipe = spawn("pipe", -60.5, -30.5, force="player")
+F.segments[boiler_pipe] = lua.table_from({"fluid": lua.table_from({"name": "water", "amount": 7}), "capacity": 100})
+boiler = spawn("boiler", -58.5, -30.5, force="player")
+F.set_fluid(boiler, 1, lua.table_from({"name": "water", "amount": 4, "temperature": 15}), 100)
+F.set_fluid(boiler, 2, lua.table_from({"name": "steam", "amount": 50, "temperature": 165}), 100)
+steam_pipe = spawn("pipe", -58.5, -28.5, force="player")
+F.segments[steam_pipe] = lua.table_from({"fluid": lua.table_from({"name": "steam", "amount": 20}), "capacity": 100})
+F.box_neighbours[boiler] = lua.table_from({
+    1: lua.table_from({1: lua.table_from({"entity": boiler_pipe, "index": 1})}),
+    2: lua.table_from({1: lua.table_from({"entity": steam_pipe, "index": 1})})})
+send(open_cmd(boiler_pipe))
+tick(2)
+tk = tk_of(boiler_pipe)
+check(tk and tk["s"] == [["water", 11000]],
+      f"tk: a boiler's water box is in its pipe's system and its steam box is not: {tk}")
+send({"t": "close"})
+for e in (boiler_pipe, boiler, steam_pipe):
+    e.destroy()
+tick(2)
+take()
+tk_near(*tk_home)
 
 # --- map: charts and tags -------------------------------------------------------------------------
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1})

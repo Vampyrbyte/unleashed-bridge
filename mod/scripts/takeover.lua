@@ -359,7 +359,9 @@ function M.copy_quickbar(qb, player)
       local page, slot = math.ceil(i / 10), (i - 1) % 10 + 1
       local ok, now = pcall(player.get_quick_bar_slot, page, slot)
       if ok and not now then
-        pcall(player.set_quick_bar_slot, page, slot, name)
+        -- The slot's quality too (normal when the bridge kept none).
+        local quality = type(qb.quality) == "table" and qb.quality[i] or "normal"
+        pcall(player.set_quick_bar_slot, page, slot, { type = "filter", filter = { name = name, quality = quality } })
       end
     end
   end
