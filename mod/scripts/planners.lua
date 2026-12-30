@@ -481,7 +481,10 @@ function M.upgrade(cmd)
     puppet.surface(c).cancel_upgrade_area(spec)
   elseif down then
     spec.item = downgrade(c, stack, spec.area, empty)
-    puppet.surface(c).upgrade_area(spec)
+    -- A planner with no whole mapping would upgrade each entity, so only a complete one marks.
+    if has_complete_mapping(spec.item) then
+      puppet.surface(c).upgrade_area(spec)
+    end
     spec.item.clear()
   else
     puppet.surface(c).upgrade_area(spec)
@@ -499,6 +502,10 @@ function M.delete(cmd)
   local stack = c and stack_at(c, cmd.i)
   if stack and (stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item) then
     stack.clear()
+  end
+  -- The library stack is gone, so its kept mark goes with it.
+  if tonumber(cmd.i) == -1 then
+    storage.f3d.lib_keep = nil
   end
 end
 
@@ -600,6 +607,10 @@ local function import_into(c, i, data)
       return nil
     end
   else
+    -- A kept blueprint in the library stack goes away first; when it can't, nothing is imported.
+    if i == -1 and not put_away(c) then
+      return nil
+    end
     stack = stack_at(c, i, true)
   end
   if not stack then

@@ -740,7 +740,7 @@ area_ghosts = {"x1": fixed(90), "y1": fixed(90), "x2": fixed(91), "y2": fixed(91
 belt_a = spawn("transport-belt", 60.5, 60.5, force="player")
 spawn("wooden-chest", 61.5, 60.5, force="player")
 fast_a = spawn("fast-transport-belt", 62.5, 60.5, force="player")
-spawn("transport-belt", 70.5, 70.5, force="player")
+belt_b = spawn("transport-belt", 70.5, 70.5, force="player")
 ghost_fast = F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "fast-transport-belt",
                                                      "position": lua.table_from({"x": 90.5, "y": 90.5}), "force": "player"}))
 
@@ -871,6 +871,29 @@ for i in filled:
 send({"t": "bp_put"})
 tick(2)
 take()
+# a kept blueprint in the library stack isn't overwritten by a record while the inventory is full (refused);
+# bp_del -1 destroys the library stack and its kept mark with it.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_a})
+tick(2)
+take()
+filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        filled.append(i)
+send({"t": "bp_set", "q": 12, "i": -1, "s": "0FAKE|blueprint|Record over a kept one|transport-belt"})
+tick(2)
+msgs = take()
+check(not of_type(msgs, "bp_ok") and any(m["text"] == "Inventory full" for m in of_type(msgs, "msg"))
+      and count(bpx_lib().get_blueprint_entities()) == 3 and g.storage.f3d.lib_keep is True,
+      f"a record over a kept blueprint with a full inventory is refused, and the kept one stays: {[m['t'] for m in msgs]}")
+for i in filled:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+tick(2)
+take()
+check(not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None,
+      "bp_del -1 destroys the library stack and clears its kept mark")
 # a record put into the library after a kept one was moved is not moved by bp_put.
 send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_b})
 tick(2)
@@ -921,6 +944,17 @@ tick(2)
 take()
 check(dict(F.last_upgrade_map.items()) == {"fast-transport-belt": "transport-belt"} and inv[fresh_up].mapper_count == 0,
       "a planner with no mappings downgrades by the prototypes, and keeps none")
+# A downgrade over plain belts marks nothing: an empty planner, or a slot planner with no whole mapping, would
+# upgrade them (to the next_upgrade it has) if it were used as it is.
+send({"t": "upgrade", "i": 0, "down": 1, **area_b})
+tick(2)
+take()
+check(F.upgrade_marks[belt_b] is None, f"down with i 0 over plain belts marks nothing: {F.upgrade_marks[belt_b]}")
+plain_up = bpx_put("upgrade-planner")
+send({"t": "upgrade", "i": plain_up, "down": 1, **area_b})
+tick(2)
+take()
+check(F.upgrade_marks[belt_b] is None, f"down with a slot planner with no mapping over plain belts marks nothing: {F.upgrade_marks[belt_b]}")
 F.upgrade_marks[fast_a] = None
 F.upgrade_marks[belt_a] = None
 for e in list(F.surface.entities.values()):
