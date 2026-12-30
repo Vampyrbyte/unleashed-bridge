@@ -205,6 +205,7 @@ local HANDSHAKE_STAGES = {
   { 100, function()
     transport.send_reliable({ t = "ready" })
     ui_actions.send_eprops()
+    ui_actions.send_pole_qualities()
     -- The steps' sounds from the prototypes (step_sounds.lua), in parts; none without the list.
     for _, msg in ipairs(step_sounds.messages(registry)) do
       transport.send_reliable(msg)
@@ -581,6 +582,7 @@ local KEPT_ACROSS_VERSIONS = {
   owner_pick = true, recheck = true, was_mp = true, death = true, respawn = true, trip = true,
   zenith_owner = true, played_for = true,
   quickbar = true, hist = true, explored = true, hist_scratch = true, clipboard = true, lib_cursor = true,
+  lib_keep = true,
 }
 
 local function start_clean()
@@ -657,7 +659,7 @@ function handlers.hello(msg, port)
       bl = msg.bl == 1, bs = msg.bs == 1, bg = msg.bl == 1 and msg.bg == 1, br = msg.bl == 1 and msg.br == 1,
       ie = msg.ie == 1 or msg.ie == 2, ih_too = msg.ie == 2, ho = msg.ho == 1, so = msg.so == 1, cv = msg.cv == 1, rb = msg.rb == 1, v = tonumber(msg.v) or 0, mg = msg.mg ~= 0,
       dq = msg.dq == 1, lv = msg.lv == 1, dd = decorative_distance(msg.dd), pn = player_name(msg.pn),
-      bin = binary_version(msg.bin), lod = msg.lod == 1 or msg.lod == true, rs = msg.rs == 1 }
+      bin = binary_version(msg.bin), lod = msg.lod == 1 or msg.lod == true, rs = msg.rs == 1, av = msg.av == 1 }
     history.new_client()  -- UR1: a restarted client's numbers don't join the last build's entry
     if not rate.held() then
       s.rate = nil -- a new client starts at full rate; it sends `rate` if it wants another
@@ -702,6 +704,9 @@ function handlers.hello(msg, port)
   s.client.lod = msg.lod == 1 or msg.lod == true
   -- A Respawn button on its death screen (puppet.lua): without it a player who dies is left the game's window.
   s.client.rs = msg.rs == 1
+  -- Alt-mode's views and contents (alt_mode.lua `av`): the record's view in place of the icon, `avu`, `ac` items
+  -- with qualities, `am` slots, and the storage tanks' `af`.
+  s.client.av = msg.av == 1
   -- Binary frames (transport.lua): every hello says it again, so the map setting turned off takes
   -- effect at the next one (the client reads both kinds of datagram whatever the welcome said).
   local bin = binary_version(msg.bin)
@@ -825,6 +830,8 @@ handlers.bp_page = planners.page
 handlers.bp_lib = planners.library
 handlers.bp_rec = planners.record
 handlers.bp_del = planners.delete
+handlers.bp_look = planners.look
+handlers.bp_put = planners.put
 handlers.undo = history.undo
 handlers.redo = history.redo
 handlers.craft = puppet.craft
@@ -850,6 +857,9 @@ handlers.train_mode_id = trains.set_mode_by_id
 handlers.set_requests = screens.set_requests
 handlers.set_storage_filter = screens.set_storage_filter
 handlers.set_chest_logistics = screens.set_chest_logistics
+handlers.set_request = screens.set_request
+handlers.swap_requests = screens.swap_requests
+handlers.del_group = screens.del_group
 handlers.set_char_requests = logistics.set_char_requests
 handlers.land = planets.land
 handlers.move = inventory.move
@@ -970,7 +980,8 @@ handlers.set_section = function(cmd)
   if tonumber(cmd.u) == 0 then
     return logistics.set_char_section(cmd)
   end
-  return entity_section(cmd)
+  entity_section(cmd)
+  screens.refresh_groups()
 end
 handlers.set_char_color = logistics.set_char_color
 handlers.gfx = gfx.ask

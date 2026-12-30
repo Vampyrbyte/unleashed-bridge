@@ -52,6 +52,33 @@ end
 -- ui_actions.copy writes a reselected blueprint through this (planners requires ui_actions).
 ui_actions.blueprint_stack = stack_at
 
+-- The hand lets go of the library stack. A kept one (a copy made with `keep`, lib_keep) moves to the
+-- main inventory's first empty slot; anything else is cleared. False when a kept one can't go (full).
+local function put_away(c)
+  local s = storage.f3d
+  local stack = cursor_stack()
+  if not stack.valid_for_read then
+    return true
+  end
+  if s.lib_keep then
+    local inventory = c.get_main_inventory()
+    local slot = inventory and inventory.find_empty_stack()
+    if not slot then
+      puppet.message("Inventory full")
+      return false
+    end
+    slot.set_stack(stack)
+    stack.clear()
+    puppet.send_inventory_now()
+  else
+    stack.clear()
+  end
+  s.lib_keep = nil
+  return true
+end
+-- ui_actions.copy puts the library stack away through this before it writes a new blueprint there.
+ui_actions.blueprint_put = put_away
+
 -- A book stands for its active page.
 local function blueprint_of(stack)
   if stack.is_blueprint_book then
@@ -99,7 +126,10 @@ end
 -- to other directions of the same rail (found in the real game: tools/live_check.py check_flips).
 -- Signals, train stops and rolling stock are refused (FLIP_REFUSED): which side of the track they
 -- stand on changes, and that hasn't been checked against the game.
-local MIRROR_TYPES = { ["assembling-machine"] = true, ["furnace"] = true }
+-- Types whose prototypes have use_mirroring (crafting machines, mining drills, inserters): reading it on
+-- another type may raise.
+local USE_MIRRORING_TYPES = { ["assembling-machine"] = true, furnace = true, ["rocket-silo"] = true,
+  ["mining-drill"] = true, inserter = true }
 local FLIP_REFUSED = { ["rail-signal"] = true, ["rail-chain-signal"] = true, ["train-stop"] = true, ["locomotive"] = true,
   ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
 local RAIL_MIRROR = {
@@ -138,8 +168,20 @@ local function mirrored(bp)
       return nil, "Blueprints with " .. t .. " can't be flipped here"
     end
     e.position = mirror_vector(e.position)
-    e.direction = RAIL_MIRROR[t] and RAIL_MIRROR[t](e.direction or 0) or (16 - (e.direction or 0)) % 16
-    if MIRROR_TYPES[t] then
+    local d = e.direction or 0
+    if RAIL_MIRROR[t] then
+      e.direction = RAIL_MIRROR[t](d)
+    elseif t == "storage-tank" and proto.two_direction_only and (d % 8 == 0 or d % 8 == 4) then
+      -- Such a tank faces north or east only, so a flip swaps the two in place of a reflection: 0 and 4, and 8
+      -- and 12 (the same pair in the other half turn). Generators have two_direction_only too, but their
+      -- direction is reflected as any other's (a steam engine facing north looks the same flipped, seen in the game).
+      e.direction = d + 4 - 2 * (d % 8)
+    else
+      e.direction = (16 - d) % 16
+    end
+    -- An inserter with its own pickup or drop place keeps its mirror flag; the places are reflected.
+    local own_places = t == "inserter" and (e.pickup_position or e.drop_position)
+    if USE_MIRRORING_TYPES[t] and proto.use_mirroring and not own_places then
       e.mirror = not e.mirror or nil
     end
     if t == "splitter" or t == "lane-splitter" then
@@ -164,6 +206,9 @@ local function mirrored(bp)
   end
   return copy
 end
+-- ui_actions.paste (Ctrl+V with `bm` and `m`) uses these (planners requires ui_actions).
+ui_actions.build_mode = build_mode
+ui_actions.mirrored = mirrored
 
 -- {i (main inventory slot, -1 the library one), x, y (fixed), d, sf? (1: super-forced), bm? (0
 -- normal, 1 forced, 2 super-forced), m? (1: flipped east-west)}: the blueprint's ghosts, centred
@@ -197,6 +242,26 @@ function M.blueprint(cmd)
   end
   if #ghosts == 0 then
     puppet.message("Nothing to place there")
+  end
+end
+
+-- {i}: the blueprint at slot `i` (-1 the library one) as a `clip` with `i` in every part, so the client
+-- can draw it on the hand. A slot with no blueprint, or an empty one, answers an empty `clip`.
+function M.look(cmd)
+  local c = puppet.get()
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if stack and stack.is_blueprint and stack.is_blueprint_setup() then
+    return ui_actions.send_clip(stack, i)
+  end
+  transport.send_reliable_priority({ t = "clip", l = {}, i = i })
+end
+
+-- {}: the hand lets go of the library stack (see put_away).
+function M.put(_)
+  local c = puppet.get()
+  if c then
+    put_away(c)
   end
 end
 
@@ -302,37 +367,155 @@ local function reversed(stack)
   return copy
 end
 
--- {i (slot of an upgrade planner, -1 the library one), x1, y1, x2, y2, cancel, down? (1: the
--- mappings the other way round, Factorio's right-drag downgrade)}: marks the area for upgrade by
--- the planner's mappings, or with cancel = 1 unmarks it.
+-- Whether a planner's mappings include one whole pair (both names).
+local function has_complete_mapping(stack)
+  for i = 1, stack.mapper_count do
+    local from, to = stack.get_mapper(i, "from"), stack.get_mapper(i, "to")
+    if from and from.name and to and to.name then
+      return true
+    end
+  end
+  return false
+end
+
+-- The upgrade pairs the prototypes give, once per load: each entity prototype with a next_upgrade
+-- maps back from that target to itself (`from` the target, `to` the entity). Where several share one
+-- target, the first by order and then name wins. Sorted by the target's name.
+local downgrade_pairs
+local function prototype_pairs()
+  if downgrade_pairs then
+    return downgrade_pairs
+  end
+  local list = {}
+  for name, p in pairs(prototypes.entity) do
+    local target = p.next_upgrade
+    if target then
+      list[#list + 1] = { from = target.name, to = name, order = p.order, name = name }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.order ~= b.order then
+      return a.order < b.order
+    end
+    return a.name < b.name
+  end)
+  local seen, out = {}, {}
+  for _, pair in ipairs(list) do
+    if not seen[pair.from] then
+      seen[pair.from] = true
+      out[#out + 1] = { from = pair.from, to = pair.to }
+    end
+  end
+  table.sort(out, function(a, b) return a.from < b.from end)
+  downgrade_pairs = out
+  return out
+end
+
+-- The qualities a prototype stands in the area with, as entities and as ghosts: each name once, in the
+-- order of the qualities' level and then name (normal first).
+local function qualities_standing(surface, area, force, name)
+  local seen, list = {}, {}
+  for _, filter in ipairs({ { name = name }, { ghost_name = name } }) do
+    filter.area, filter.force = area, force
+    for _, e in ipairs(surface.find_entities_filtered(filter)) do
+      local qname = e.quality and e.quality.name or "normal"
+      if not seen[qname] then
+        seen[qname] = true
+        list[#list + 1] = qname
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    local la, lb = prototypes.quality[a].level, prototypes.quality[b].level
+    if la ~= lb then
+      return la < lb
+    end
+    return a < b
+  end)
+  return list
+end
+
+-- Fills the scratch planner `copy` with the prototype pairs whose target stands in the area (as an
+-- entity, or as a ghost of it): one mapping per quality standing there, with that quality on both sides,
+-- so a downgrade keeps the quality. Stops at the first mapping the game refuses.
+local function fill_from_prototypes(c, copy, area)
+  local surface = puppet.surface(c)
+  local n = 0
+  for _, pair in ipairs(prototype_pairs()) do
+    for _, quality in ipairs(qualities_standing(surface, area, c.force, pair.from)) do
+      n = n + 1
+      local ok, err = pcall(function()
+        copy.set_mapper(n, "from", { type = "entity", name = pair.from, quality = quality, comparator = "=" })
+        copy.set_mapper(n, "to", { type = "entity", name = pair.to, quality = quality })
+      end)
+      if not ok then
+        log("[unleashed-bridge] downgrade: stopped at mapping " .. n .. ": " .. tostring(err))
+        return
+      end
+    end
+  end
+end
+
+-- The planner to mark a downgrade with: the planner's own mappings the other way round, or, when it
+-- has no whole mapping (an empty planner, `empty`: the scratch one itself), the prototypes' pairs.
+-- The scratch stack is used for the copy, so the planner itself is never it unless `empty`.
+local function downgrade(c, stack, area, empty)
+  if not empty and has_complete_mapping(stack) then
+    return reversed(stack)
+  end
+  local copy = history.scratch()
+  copy.set_stack({ name = "upgrade-planner", count = 1 })
+  fill_from_prototypes(c, copy, area)
+  return copy
+end
+
+-- {i (slot of an upgrade planner, -1 the library one, or 0 for an empty planner the game would
+-- upgrade each entity of by its next_upgrade), x1, y1, x2, y2, cancel, down? (1: the mappings the
+-- other way round, Factorio's right-drag downgrade)}: marks the area for upgrade by the planner's
+-- mappings, or with cancel = 1 unmarks it.
 function M.upgrade(cmd)
   local c = puppet.get()
   if not c then
     return
   end
-  local stack = stack_at(c, cmd.i)
-  if not (stack and stack.is_upgrade_item) then
-    return puppet.message("That isn't an upgrade planner")
+  local empty = (tonumber(cmd.i) or 0) == 0
+  local stack
+  if not empty then
+    stack = stack_at(c, cmd.i)
+    if not (stack and stack.is_upgrade_item) then
+      return puppet.message("That isn't an upgrade planner")
+    end
   end
   -- Unlike deconstruction planners, upgrade planners have no area methods (2.1): the surface
   -- takes the planner as `item`.
-  local spec = { force = c.force, area = area_of(cmd), item = stack }
+  local spec = { force = c.force, area = area_of(cmd) }
   if not spec.area or not map.check_charted(c, centre_of(spec.area)) then
     return
   end
+  if empty then
+    stack = history.scratch()
+    stack.set_stack({ name = "upgrade-planner", count = 1 })
+  end
+  spec.item = stack
   local cancel = cmd.cancel == 1 or cmd.cancel == true
   local down = cmd.down == 1 and not cancel
   local before = cancel and history.marked(puppet.surface(c), spec.area, true) or history.unmarked(puppet.surface(c), spec.area, true)
   if cancel then
     puppet.surface(c).cancel_upgrade_area(spec)
   elseif down then
-    spec.item = reversed(stack)
-    puppet.surface(c).upgrade_area(spec)
+    spec.item = downgrade(c, stack, spec.area, empty)
+    -- A planner with no whole mapping would upgrade each entity, so only a complete one marks.
+    if has_complete_mapping(spec.item) then
+      puppet.surface(c).upgrade_area(spec)
+    end
     spec.item.clear()
   else
     puppet.surface(c).upgrade_area(spec)
   end
   history.marks(c, before, true, cancel)
+  if empty then
+    stack.clear()
+  end
 end
 
 -- {i}: the planner window's delete button: the blueprint, book or planner at slot `i` (-1 the
@@ -342,6 +525,10 @@ function M.delete(cmd)
   local stack = c and stack_at(c, cmd.i)
   if stack and (stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item) then
     stack.clear()
+  end
+  -- The library stack is gone, so its kept mark goes with it.
+  if tonumber(cmd.i) == -1 then
+    storage.f3d.lib_keep = nil
   end
 end
 
@@ -443,6 +630,10 @@ local function import_into(c, i, data)
       return nil
     end
   else
+    -- A kept blueprint in the library stack goes away first; when it can't, nothing is imported.
+    if i == -1 and not put_away(c) then
+      return nil
+    end
     stack = stack_at(c, i, true)
   end
   if not stack then
@@ -464,6 +655,9 @@ local function import_into(c, i, data)
   end
   if i ~= -1 then
     puppet.send_inventory_now()
+  else
+    -- A library record is not a kept one: the hand's put-away clears it.
+    storage.f3d.lib_keep = nil
   end
   return slot
 end

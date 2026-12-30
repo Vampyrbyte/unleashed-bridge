@@ -147,6 +147,7 @@ local pedia = require("scripts.pedia")
 local WARM = {
   registry.entity_records,
   function() ui_actions.send_eprops(true) end,
+  function() ui_actions.send_pole_qualities(true) end,
   function() tiles.warm_item_uses(false) end,
   function() tiles.warm_item_uses(true) end,
   pedia.warm_lookups,

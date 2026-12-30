@@ -406,10 +406,10 @@ send({"t": "build", "item": "transport-belt", "x": int(1.5 * 256), "y": int(7.5 
 send({"t": "build", "item": "transport-belt", "x": int(2.5 * 256), "y": int(7.5 * 256), "d": 0})
 tick(2)
 adds = [m["e"] for m in of_type(take(), "add")]
-check([a[5].get("q") for a in adds] == ["rare", None, "rare"],
-      f"q picks the stack's quality; without it normal comes first, then what there is: {[a[5] for a in adds]}")
+check([a[5].get("q") for a in adds] == ["rare", None],
+      f"q picks the stack's quality; without it normal comes first; with none of that left nothing is built: {[a[5] for a in adds]}")
 contents = {(it["name"], it["quality"]): it["count"] for it in inv.get_contents().values() if it["name"] == "transport-belt"}
-check(not contents, f"each build used its own stack: {contents}")
+check(contents == {("transport-belt", "rare"): 1}, f"each build used its own stack; the rare belt left is not built with: {contents}")
 for e in list(F.surface.entities.values()):
     if e.name in ("locomotive", "straight-rail") or (e.name == "transport-belt" and e.position.y == 7.5):
         e.destroy()
@@ -728,6 +728,264 @@ send({"t": "bp_del", "i": spare})
 send({"t": "bp_del", "i": slot["wood"]})
 tick(1)
 check(not inv[spare].valid_for_read and inv[slot["wood"]].valid_for_read, "bp_del destroys a planner, not other items")
+
+# BP0: a blueprint from a slot (bp_look), copies into the library stack (copy `new`, `keep`), bp_put,
+# and an empty upgrade planner (upgrade `i` 0) with its downgrade from the prototypes.
+count = lua.eval("function(t) return #t end")  # Python's len() skips the __len metamethod
+used_at_start = {i for i in range(1, size + 1) if inv[i].valid_for_read}
+area_a = {"x1": fixed(60), "y1": fixed(60), "x2": fixed(63), "y2": fixed(61)}
+area_b = {"x1": fixed(70), "y1": fixed(70), "x2": fixed(71), "y2": fixed(71)}
+area_empty = {"x1": fixed(80), "y1": fixed(80), "x2": fixed(81), "y2": fixed(81)}
+area_ghosts = {"x1": fixed(90), "y1": fixed(90), "x2": fixed(91), "y2": fixed(91)}
+belt_a = spawn("transport-belt", 60.5, 60.5, force="player")
+spawn("wooden-chest", 61.5, 60.5, force="player")
+fast_a = spawn("fast-transport-belt", 62.5, 60.5, force="player")
+belt_b = spawn("transport-belt", 70.5, 70.5, force="player")
+ghost_fast = F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "fast-transport-belt",
+                                                     "position": lua.table_from({"x": 90.5, "y": 90.5}), "force": "player"}))
+
+
+def bpx_put(name):
+    i = next(i for i in range(1, size + 1) if not inv[i].valid_for_read)
+    inv[i].set_stack(lua.table_from({"name": name, "count": 1}))
+    return i
+
+
+def bpx_blueprints():
+    return [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].name == "blueprint"]
+
+
+def bpx_lib():
+    return g.storage.f3d.lib_cursor[1]
+
+
+take()
+look_bp = bpx_put("blueprint")
+inv[look_bp].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0},
+    {"entity_number": 2, "name": "wooden-chest", "position": {"x": 1.5, "y": 0.5}},
+], recursive=True))
+big_bp = bpx_put("blueprint")
+inv[big_bp].set_blueprint_entities(lua.table_from([
+    {"entity_number": k, "name": "wooden-chest", "position": {"x": k % 50 + 0.5, "y": k // 50 + 0.5}}
+    for k in range(1, 1002)], recursive=True))
+empty_bp = bpx_put("blueprint")
+plates_at = bpx_put("iron-plate")
+send({"t": "bp_look", "i": look_bp})
+tick(2)
+looks = of_type(take(), "clip")
+check(len(looks) == 1 and looks[0]["i"] == look_bp and [e[0] for e in looks[0]["l"]] == [eid["transport-belt"], eid["wooden-chest"]],
+      f"bp_look answers the blueprint's entities, with its slot: {looks}")
+send({"t": "bp_look", "i": big_bp})
+tick(2)
+parts = of_type(take(), "clip")
+check(len(parts) >= 2 and all(m["i"] == big_bp for m in parts) and sum(len(m["l"]) for m in parts) == 1001,
+      f"bp_look on more than one part: every part has i: {[(m.get('p'), m['i'], len(m['l'])) for m in parts]}")
+send({"t": "bp_look", "i": empty_bp})
+send({"t": "bp_look", "i": plates_at})
+tick(2)
+empties = of_type(take(), "clip")
+check(len(empties) == 2 and all(m["l"] == [] and m["i"] in (empty_bp, plates_at) for m in empties),
+      f"bp_look on an empty blueprint and on plates answers an empty clip with the slot: {empties}")
+send({"t": "copy", "cut": 0, "bp": 0, **area_a})
+tick(2)
+take()
+clip_before = g.storage.f3d.clipboard[1].export_stack()
+blueprints_before = bpx_blueprints()
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **area_a})
+tick(2)
+msgs = take()
+answers = of_type(msgs, "clip")
+check(len(answers) == 1 and answers[0]["i"] == -1 and len(answers[0]["l"]) == 3 and not of_type(msgs, "bp_ok")
+      and bpx_lib().valid_for_read and count(bpx_lib().get_blueprint_entities()) == 3,
+      f"copy with new puts the blueprint in the library stack and answers with i -1: {answers}")
+check(g.storage.f3d.clipboard[1].export_stack() == clip_before and bpx_blueprints() == blueprints_before,
+      "a copy into the library stack leaves the clipboard and the inventory alone")
+send({"t": "bp_look", "i": -1})
+tick(2)
+look = of_type(take(), "clip")
+check(len(look) == 1 and look[0]["i"] == -1 and len(look[0]["l"]) == 3, f"bp_look -1 answers the library stack: {look}")
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **area_empty})
+tick(2)
+msgs = take()
+answers = of_type(msgs, "clip")
+check(len(answers) == 1 and answers[0]["l"] == [] and answers[0]["i"] == -1
+      and any(m["text"] == "Nothing to copy there" for m in of_type(msgs, "msg")) and count(bpx_lib().get_blueprint_entities()) == 3,
+      f"nothing in the area: an empty clip with i -1, and the library stack is not touched: {answers}")
+# keep, then bp_put: the blueprint goes to the first empty slot, set up; the library stack is empty after.
+first_empty = next(i for i in range(1, size + 1) if not inv[i].valid_for_read)
+before = bpx_blueprints()
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_b})
+tick(2)
+take()
+check(g.storage.f3d.lib_keep is True, "copy with keep marks the library stack kept")
+send({"t": "bp_put"})
+tick(2)
+take()
+moved = [i for i in bpx_blueprints() if i not in before]
+check(len(moved) == 1 and moved[0] == first_empty and count(inv[moved[0]].get_blueprint_entities()) == 1
+      and not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None,
+      f"keep then bp_put: a set-up blueprint in the first empty slot, the library stack empty: {moved}")
+# no keep, then bp_put: cleared, the inventory as it was.
+before = bpx_blueprints()
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **area_b})
+tick(2)
+take()
+check(bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None, "copy without keep: the library stack holds it, not kept")
+send({"t": "bp_put"})
+tick(2)
+take()
+check(bpx_blueprints() == before and not bpx_lib().valid_for_read, "no keep: bp_put clears the library stack, the inventory stays")
+# a second copy with new after a kept one: the kept one goes to the inventory, the new one is in the library.
+before = bpx_blueprints()
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_b})
+tick(2)
+take()
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **area_a})
+tick(2)
+take()
+kept = [i for i in bpx_blueprints() if i not in before]
+check(len(kept) == 1 and count(inv[kept[0]].get_blueprint_entities()) == 1 and count(bpx_lib().get_blueprint_entities()) == 3
+      and g.storage.f3d.lib_keep is None, f"a second copy with new keeps both: the kept one in the inventory: {kept}")
+send({"t": "bp_put"})
+tick(2)
+take()
+# a full inventory refuses the copy, the kept blueprint stays in the library stack.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_a})
+tick(2)
+take()
+filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        filled.append(i)
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **area_b})
+tick(2)
+msgs = take()
+answers = of_type(msgs, "clip")
+check(len(answers) == 1 and answers[0]["l"] == [] and answers[0]["i"] == -1
+      and any(m["text"] == "Inventory full" for m in of_type(msgs, "msg")) and count(bpx_lib().get_blueprint_entities()) == 3
+      and g.storage.f3d.lib_keep is True, f"a full inventory refuses the copy and keeps the kept one: {answers}")
+for i in filled:
+    inv[i].clear()
+send({"t": "bp_put"})
+tick(2)
+take()
+# a kept blueprint in the library stack isn't overwritten by a record while the inventory is full (refused);
+# bp_del -1 destroys the library stack and its kept mark with it.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_a})
+tick(2)
+take()
+filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        filled.append(i)
+send({"t": "bp_set", "q": 12, "i": -1, "s": "0FAKE|blueprint|Record over a kept one|transport-belt"})
+tick(2)
+msgs = take()
+check(not of_type(msgs, "bp_ok") and any(m["text"] == "Inventory full" for m in of_type(msgs, "msg"))
+      and count(bpx_lib().get_blueprint_entities()) == 3 and g.storage.f3d.lib_keep is True,
+      f"a record over a kept blueprint with a full inventory is refused, and the kept one stays: {[m['t'] for m in msgs]}")
+for i in filled:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+tick(2)
+take()
+check(not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None,
+      "bp_del -1 destroys the library stack and clears its kept mark")
+# a record put into the library after a kept one was moved is not moved by bp_put.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **area_b})
+tick(2)
+take()
+send({"t": "bp_put"})
+tick(2)
+take()
+check(g.storage.f3d.lib_keep is None, "the kept one moved: lib_keep is cleared")
+send({"t": "bp_set", "q": 11, "i": -1, "s": "0FAKE|blueprint|Library record|transport-belt,wooden-chest"})
+tick(2)
+take()
+before = bpx_blueprints()
+send({"t": "bp_put"})
+tick(2)
+take()
+check(bpx_blueprints() == before and not bpx_lib().valid_for_read,
+      "a record put into the library after a kept one was moved is cleared, not moved")
+# upgrade with i 0: an empty planner upgrades to next_upgrade (the chest has none, so it is left alone).
+send({"t": "upgrade", "i": 0, **area_a})
+tick(2)
+take()
+mark = F.upgrade_marks[belt_a]
+check(mark is not None and mark.name == "fast-transport-belt" and F.upgrade_marks[fast_a] is None,
+      "upgrade with i 0 marks a belt for its next_upgrade, and a fast belt (none) is left alone")
+check(not g.storage.f3d.hist_scratch[1].valid_for_read, "the empty planner is cleared after use")
+send({"t": "upgrade", "i": 0, "cancel": 1, **area_a})
+tick(2)
+take()
+check(F.upgrade_marks[belt_a] is None, "upgrade with i 0 and cancel unmarks it")
+# down with i 0: the prototypes' pairs for the targets in the area (fast belt -> belt); the plain belt is not marked.
+send({"t": "upgrade", "i": 0, "down": 1, **area_a})
+tick(2)
+take()
+mark = F.upgrade_marks[fast_a]
+check(mark is not None and mark.name == "transport-belt" and dict(F.last_upgrade_map.items()) == {"fast-transport-belt": "transport-belt"},
+      f"down with i 0 downgrades by the prototypes' pairs: {dict(F.last_upgrade_map.items())}")
+check(F.upgrade_marks[belt_a] is None, "and the plain belt is not marked")
+# down over an area with only ghosts: the fast belt's ghost counts as standing there.
+send({"t": "upgrade", "i": 0, "down": 1, **area_ghosts})
+tick(2)
+take()
+check(dict(F.last_upgrade_map.items()) == {"fast-transport-belt": "transport-belt"}, "down over an area with only ghosts maps its target (a ghost counts)")
+check(not g.storage.f3d.hist_scratch[1].valid_for_read, "and the empty planner is cleared after that too")
+# a planner from a slot with no mappings downgrades by the prototypes as well, and keeps no mapping.
+fresh_up = bpx_put("upgrade-planner")
+send({"t": "upgrade", "i": fresh_up, "down": 1, **area_a})
+tick(2)
+take()
+check(dict(F.last_upgrade_map.items()) == {"fast-transport-belt": "transport-belt"} and inv[fresh_up].mapper_count == 0,
+      "a planner with no mappings downgrades by the prototypes, and keeps none")
+# A downgrade over plain belts marks nothing: an empty planner, or a slot planner with no whole mapping, would
+# upgrade them (to the next_upgrade it has) if it were used as it is.
+send({"t": "upgrade", "i": 0, "down": 1, **area_b})
+tick(2)
+take()
+check(F.upgrade_marks[belt_b] is None, f"down with i 0 over plain belts marks nothing: {F.upgrade_marks[belt_b]}")
+plain_up = bpx_put("upgrade-planner")
+send({"t": "upgrade", "i": plain_up, "down": 1, **area_b})
+tick(2)
+take()
+check(F.upgrade_marks[belt_b] is None, f"down with a slot planner with no mapping over plain belts marks nothing: {F.upgrade_marks[belt_b]}")
+# A downgrade keeps the quality (Space Age): one mapping per quality standing in the area, each with its own quality
+# on both sides, the normal one first. The ghost of an uncommon belt counts too.
+area_q = {"x1": fixed(60), "y1": fixed(80), "x2": fixed(63), "y2": fixed(81)}
+area_qg = {"x1": fixed(60), "y1": fixed(82), "x2": fixed(63), "y2": fixed(83)}
+fast_q_normal = spawn("fast-transport-belt", 60.5, 80.5, force="player")
+fast_q_uncommon = spawn("fast-transport-belt", 61.5, 80.5, force="player", quality="uncommon")
+F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "fast-transport-belt", "quality": "uncommon",
+                                        "position": lua.table_from({"x": 62.5, "y": 82.5}), "force": "player"}))
+send({"t": "upgrade", "i": 0, "down": 1, **area_q})
+tick(2)
+take()
+check(F.last_upgrade_text == "fast-transport-belt/normal=transport-belt/normal;fast-transport-belt/uncommon=transport-belt/uncommon",
+      f"down keeps the quality: one mapping per quality, normal first: {F.last_upgrade_text}")
+check(F.upgrade_marks[fast_q_normal] is not None and F.upgrade_marks[fast_q_normal].name == "transport-belt"
+      and F.upgrade_quality[fast_q_normal] is None, "a normal fast belt downgrades to a normal belt")
+check(F.upgrade_marks[fast_q_uncommon] is not None and F.upgrade_marks[fast_q_uncommon].name == "transport-belt"
+      and F.upgrade_quality[fast_q_uncommon] == "uncommon", "an uncommon fast belt downgrades to an uncommon belt")
+send({"t": "upgrade", "i": 0, "down": 1, **area_qg})
+tick(2)
+take()
+check(F.last_upgrade_text == "fast-transport-belt/uncommon=transport-belt/uncommon",
+      f"down over an uncommon ghost maps it to an uncommon belt: {F.last_upgrade_text}")
+F.upgrade_marks[fast_a] = None
+F.upgrade_marks[belt_a] = None
+for e in list(F.surface.entities.values()):
+    if e.name in ("transport-belt", "fast-transport-belt", "wooden-chest", "entity-ghost") and 60 <= e.position.x <= 91 and 60 <= e.position.y <= 91:
+        e.destroy()
+for i in range(1, size + 1):
+    if inv[i].valid_for_read and i not in used_at_start:
+        inv[i].clear()
+take()
 for e in list(F.surface.entities.values()):
     if e.position.y == 8.5 and e.position.x < 3:
         e.destroy()
@@ -803,8 +1061,8 @@ tick(2)
 take()
 built = {b.name: b for b in F.last_built.values()}
 belt_b, asm_b2 = built.get("transport-belt"), built.get("assembling-machine-1")
-check(belt_b and belt_b.position.x == 1.5 and belt_b.direction == 12 and asm_b2 and asm_b2.position.x == -2.5 and asm_b2.mirror is True,
-      "m: 1 places the blueprint mirrored: x negated, east becomes west, the assembler's mirror flag set")
+check(belt_b and belt_b.position.x == 1.5 and belt_b.direction == 12 and asm_b2 and asm_b2.position.x == -2.5 and not asm_b2.mirror,
+      "m: 1 places the blueprint mirrored: x negated, east becomes west; an assembling machine is not mirrored (no use_mirroring)")
 check(lib.get_blueprint_entities()[1].position.x == -1.5, "and the held blueprint itself is unchanged")
 for e in list(F.surface.entities.values()):
     if e.position.y == 40.5 or e.position.y == 41.5 or e.position.y == 39.5:
@@ -1355,6 +1613,118 @@ send({"t": "close"})
 tank.destroy()
 tick(2)
 take()
+
+# A storage tank's fluid system (fluid_system.lua, tk): its own amount and its pipeline's, the filter of an empty
+# one, the contents of the system (the pumps and pipelines joined to it, the most first), flush with pipe 2 and its
+# fluid, the 300-entity limit, and a boiler's other box, which is not in the system.
+def tk_of(e):
+    gui = guis(take(), e)
+    return gui[-1].get("tk") if gui else None
+
+
+def tk_near(x, y):
+    # The character stands by the test's entities, so each opens in reach.
+    puppet.teleport(lua.table_from({"x": x, "y": y}))
+
+
+tk_home = puppet.position
+tk_home = (tk_home.x, tk_home.y)
+tk_near(-60.5, -55.5)
+tk_tank = spawn("storage-tank", -60.5, -60.5, force="player")
+F.set_fluid(tk_tank, 1, lua.table_from({"name": "water", "amount": 12345.678, "temperature": 15}), 25000)
+send(open_cmd(tk_tank))
+tick(2)
+tk = tk_of(tk_tank)
+check(tk and tk["a"] == 12345678 and tk["f"] == "water" and tk["t"] == 150 and tk["c"] == 25000
+      and tk["s"] == [["water", 12345678]],
+      f"tk: a tank's amount in thousandths, its temperature in tenths and the system's contents: {tk}")
+send({"t": "close"})
+tk_tank.destroy()
+tick(2)
+take()
+
+empty_tk = spawn("storage-tank", -60.5, -54.5, force="player")
+F.segment_filters[empty_tk] = lua.table_from({"name": "crude-oil"})
+send(open_cmd(empty_tk))
+tick(2)
+tk = tk_of(empty_tk)
+check(tk and tk["f"] == "crude-oil" and "t" not in tk and tk["a"] == 0 and tk["pa"] == 0,
+      f"tk: an empty tank with a filter shows the filter's fluid and no temperature: {tk}")
+send({"t": "close"})
+empty_tk.destroy()
+tick(2)
+take()
+
+tk_near(-60.5, -45.5)
+sys_tank = spawn("storage-tank", -60.5, -50.5, force="player")
+F.set_fluid(sys_tank, 1, lua.table_from({"name": "water", "amount": 12.5, "temperature": 15}), 25000)
+sys_pump = spawn("pump", -58.5, -50.5, force="player")
+F.set_fluid(sys_pump, 1, lua.table_from({"name": "crude-oil", "amount": 3, "temperature": 15}), 50)
+sys_pipe = spawn("pipe", -56.5, -50.5, force="player")
+F.segments[sys_pipe] = lua.table_from({"fluid": lua.table_from({"name": "crude-oil", "amount": 40}), "capacity": 100})
+F.box_neighbours[sys_pump] = lua.table_from({1: lua.table_from({
+    1: lua.table_from({"entity": sys_tank, "index": 1}), 2: lua.table_from({"entity": sys_pipe, "index": 1})})})
+send(open_cmd(sys_tank))
+tick(2)
+tk = tk_of(sys_tank)
+check(tk and tk["s"] == [["crude-oil", 43000], ["water", 12500]],
+      f"tk: the system holds a pump's and a second pipeline's fluid, added up, the most first: {tk}")
+send({"t": "flush", "u": sys_tank.unit_number, "pipe": 2, "f": "crude-oil"})
+tick(2)
+tk = tk_of(sys_tank)
+check(sys_pump.get_fluid(1) is None and sys_pipe.get_fluid_segment_fluid(1) is None
+      and sys_tank.get_fluid(1).name == "water" and tk and tk["s"] == [["water", 12500]],
+      f"flush with pipe 2 and a fluid empties only that fluid in the system: {tk}")
+send({"t": "flush", "u": sys_tank.unit_number, "pipe": 2})
+tick(2)
+tk = tk_of(sys_tank)
+check(sys_tank.get_fluid(1) is None and tk and tk["s"] in ([], {}),
+      f"flush with pipe 2 and no fluid empties the whole system: {tk}")
+send({"t": "close"})
+for e in (sys_tank, sys_pump, sys_pipe):
+    e.destroy()
+tick(2)
+take()
+
+tk_near(-60.5, -35.5)
+limit_tank = spawn("storage-tank", -60.5, -40.5, force="player")
+F.set_fluid(limit_tank, 1, lua.table_from({"name": "water", "amount": 5, "temperature": 15}), 25000)
+F.segments[limit_tank] = lua.table_from({"box": lua.table_from({
+    "left_top": lua.table_from({"x": -90, "y": -45}), "right_bottom": lua.table_from({"x": -30, "y": -35})})})
+crowd = [spawn("pump", -85.5 + k % 50, -44.5 + k // 50, force="player") for k in range(301)]
+send(open_cmd(limit_tank))
+tick(2)
+tk = tk_of(limit_tank)
+check(tk and tk["a"] == 5000 and "s" not in tk, f"tk: past 300 entities in the system there is no contents: {tk}")
+send({"t": "close"})
+for e in crowd:
+    e.destroy()
+limit_tank.destroy()
+tick(2)
+take()
+
+tk_near(-60.5, -25.5)
+boiler_pipe = spawn("pipe", -60.5, -30.5, force="player")
+F.segments[boiler_pipe] = lua.table_from({"fluid": lua.table_from({"name": "water", "amount": 7}), "capacity": 100})
+boiler = spawn("boiler", -58.5, -30.5, force="player")
+F.set_fluid(boiler, 1, lua.table_from({"name": "water", "amount": 4, "temperature": 15}), 100)
+F.set_fluid(boiler, 2, lua.table_from({"name": "steam", "amount": 50, "temperature": 165}), 100)
+steam_pipe = spawn("pipe", -58.5, -28.5, force="player")
+F.segments[steam_pipe] = lua.table_from({"fluid": lua.table_from({"name": "steam", "amount": 20}), "capacity": 100})
+F.box_neighbours[boiler] = lua.table_from({
+    1: lua.table_from({1: lua.table_from({"entity": boiler_pipe, "index": 1})}),
+    2: lua.table_from({1: lua.table_from({"entity": steam_pipe, "index": 1})})})
+send(open_cmd(boiler_pipe))
+tick(2)
+tk = tk_of(boiler_pipe)
+check(tk and tk["s"] == [["water", 11000]],
+      f"tk: a boiler's water box is in its pipe's system and its steam box is not: {tk}")
+send({"t": "close"})
+for e in (boiler_pipe, boiler, steam_pipe):
+    e.destroy()
+tick(2)
+take()
+tk_near(*tk_home)
 
 # --- map: charts and tags -------------------------------------------------------------------------
 send({"t": "hello", "v": 1, "sid": "s1", "w": 1})
