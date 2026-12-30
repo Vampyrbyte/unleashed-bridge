@@ -759,7 +759,7 @@ end
 local tile_protos = {
   ["grass-1"] = { name = "grass-1", map_color = { r = 0.2, g = 0.5, b = 0.1, a = 1 } },
   water = { name = "water", map_color = { r = 0.1, g = 0.2, b = 0.6, a = 1 } },
-  concrete = { name = "concrete", map_color = { r = 0.4, g = 0.4, b = 0.4, a = 1 } },
+  concrete = { name = "concrete", map_color = { r = 0.4, g = 0.4, b = 0.4, a = 1 }, items_to_place_this = { { name = "concrete", count = 1 } } },
   ["stone-path"] = { name = "stone-path", map_color = { r = 0.4, g = 0.38, b = 0.35, a = 1 } },
   ["space-platform-foundation"] = { name = "space-platform-foundation", map_color = { r = 0.3, g = 0.3, b = 0.32, a = 1 } },
   ["empty-space"] = { name = "empty-space", map_color = { r = 0, g = 0, b = 0, a = 1 } },
@@ -1026,7 +1026,8 @@ prototypes = strict("LuaPrototypes", {
   space_location = space_locations, space_connection = space_connections, surface_property = surface_properties,
   asteroid_chunk = asteroid_chunks, quality = qualities, recipe = recipe_protos, decorative = decorative_protos, technology = {},
   -- Only the skull (corpses.lua's map marker).
-  virtual_signal = { ["signal-skull"] = strict("LuaVirtualSignalPrototype", { name = "signal-skull" }) },
+  virtual_signal = { ["signal-skull"] = strict("LuaVirtualSignalPrototype", { name = "signal-skull" }),
+    ["signal-A"] = strict("LuaVirtualSignalPrototype", { name = "signal-A" }) },
   damage_type = damage_type_protos,
   -- Only the "type" filter (enemy_sight.lua's units).
   get_entity_filtered = function(filters)
@@ -1411,6 +1412,12 @@ F.planner_methods = {}
 
 local stack_handles = setmetatable({}, { __mode = "k" }) -- LuaItemStack view -> {slots, index}
 
+-- A blueprint's window fields (LuaItemStack) and where the fake keeps them in its slot.
+local BLUEPRINT_FIELDS = {
+  blueprint_description = "desc", blueprint_snap_to_grid = "snap", blueprint_absolute_snapping = "abs",
+  blueprint_position_relative_to_grid = "relpos",
+}
+
 -- A view of one slot, like LuaItemStack: reads follow the slot, count is writable, and
 -- transfer_stack / swap_stack / set_stack / clear change it. Reading an empty stack's item is
 -- an error, as in the game.
@@ -1430,6 +1437,11 @@ local function item_stack(slots, i)
       end
       if k == "name" or k == "count" then
         return slot[k]
+      elseif slot.name == "blueprint" and BLUEPRINT_FIELDS[k] then
+        if k == "blueprint_description" then
+          return slot.desc or ""
+        end
+        return slot[BLUEPRINT_FIELDS[k]]
       elseif k == "is_blueprint" then
         return slot.name == "blueprint"
       elseif k == "is_blueprint_book" then
@@ -1516,6 +1528,10 @@ local function item_stack(slots, i)
       error("LuaItemStack doesn't contain key " .. tostring(k), 2)
     end,
     __newindex = function(_, k, v)
+      if BLUEPRINT_FIELDS[k] and slots[i] and slots[i].name == "blueprint" then
+        slots[i][BLUEPRINT_FIELDS[k]] = v
+        return
+      end
       if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book") then
         slots[i].label = v
         return
@@ -1592,8 +1608,10 @@ local function item_stack(slots, i)
     local h = spec and stack_handles[spec]
     if h then -- another LuaItemStack: a copy of it, blueprint and all
       local from = h[1][h[2]]
+      -- (The label, icons and window fields come with it, as the game's copy does.)
       slots[i] = from and { name = from.name, count = from.count, quality = from.quality, bp = from.bp,
-        tiles = from.tiles } or nil
+        tiles = from.tiles, label = from.label, icons = from.icons, desc = from.desc, snap = from.snap,
+        abs = from.abs, relpos = from.relpos } or nil
       return true
     end
     slots[i] = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
@@ -5125,6 +5143,22 @@ end
 -- blueprints held in a stack (the bridge's clipboard): create_blueprint stores what the area holds,
 -- relative to the area's centre
 
+-- A copy of a blueprint entity: its positions become {x, y}; its other tables (items, wires, tags) are copied
+-- as they are, so their rows keep their shape.
+local function entity_copy(t)
+  local out = {}
+  for k, v in pairs(t) do
+    if type(v) ~= "table" then
+      out[k] = v
+    elseif k == "position" or k == "pickup_position" or k == "drop_position" then
+      out[k] = { x = v.x or v[1], y = v.y or v[2] }
+    else
+      out[k] = entity_copy(v)
+    end
+  end
+  return out
+end
+
 F.stack_blueprint = {
   -- Returns the mapping {[entity_number] = entity} of what was copied (ghosts and cars too, never trees). With
   -- no entity in the area, the player's floor tiles there are kept instead (their corners as positions).
@@ -5188,11 +5222,7 @@ F.stack_blueprint = {
   get_blueprint_entities = function(slot)
     local out = {}
     for n, b in ipairs(slot.bp) do
-      local e = {}
-      for k, v in pairs(b) do
-        e[k] = type(v) == "table" and { x = v.x or v[1], y = v.y or v[2] } or v
-      end
-      out[n] = e
+      out[n] = entity_copy(b)
     end
     return out
   end,

@@ -14,6 +14,7 @@ local transport = require("scripts.transport")
 local history = require("scripts.history")
 local tracker = require("scripts.tracker")
 local ui_actions = require("scripts.ui_actions")
+local registry = require("scripts.registry")
 
 local M = {}
 
@@ -630,8 +631,9 @@ local function import_into(c, i, data)
       return nil
     end
   else
-    -- A kept blueprint in the library stack goes away first; when it can't, nothing is imported.
-    if i == -1 and not put_away(c) then
+    -- A kept blueprint in the library stack goes away first; when it can't, nothing is imported. A library
+    -- stack that isn't kept is written over as it is, so a string that doesn't import leaves it there.
+    if i == -1 and storage.f3d.lib_keep and not put_away(c) then
       return nil
     end
     stack = stack_at(c, i, true)
@@ -674,6 +676,360 @@ function M.set(cmd)
   if slot then
     local stack = stack_at(c, slot)
     transport.send_reliable_priority({ t = "bp_ok", q = math.floor(tonumber(cmd.q) or 0), i = slot, item = stack and stack.name or "" })
+  end
+end
+
+---------------------------------------------------------------------------------------------
+-- The blueprint's window: its name, description, icons, grid and contents (bp_open, bp_save), and
+-- what "Select new contents" keeps of the blueprint it replaces (ui_actions.copy).
+
+-- The prototype class each signal type names, and whether a signal of that type and name exists.
+local SIGNAL_CLASS = {
+  item = "item", fluid = "fluid", virtual = "virtual_signal", entity = "entity", recipe = "recipe",
+  ["space-location"] = "space_location", ["asteroid-chunk"] = "asteroid_chunk", quality = "quality",
+}
+local function known_signal(kind, name)
+  local class = SIGNAL_CLASS[kind]
+  local protos = class and prototypes[class]
+  return type(name) == "string" and protos ~= nil and protos[name] ~= nil
+end
+
+-- The icons among `rows` ([index, type, name, quality?], as the window sends them) that name a signal
+-- Factorio has, as preview_icons. The others are left out.
+local function known_icons(rows)
+  local out = {}
+  for _, row in ipairs(type(rows) == "table" and rows or {}) do
+    local kind, name = row[2], row[3]
+    if known_signal(kind, name) then
+      local signal = { type = kind, name = name }
+      if type(row[4]) == "string" and row[4] ~= "" then
+        signal.quality = row[4]
+      end
+      out[#out + 1] = { index = math.floor(tonumber(row[1]) or 0), signal = signal }
+    end
+  end
+  return out
+end
+
+-- A blueprint's icons as the window reads them: [index, type, name, quality?] by index. The quality is
+-- left out when normal; a signal with no type is an item.
+local function window_icons(stack)
+  local out = {}
+  local ok, icons = pcall(function() return stack.preview_icons end)
+  for _, icon in pairs(ok and icons or {}) do
+    local sig = icon.signal or {}
+    if sig.name then
+      local row = { icon.index or 0, sig.type or "item", sig.name }
+      if sig.quality and sig.quality ~= "normal" then
+        row[4] = sig.quality
+      end
+      out[#out + 1] = row
+    end
+  end
+  table.sort(out, function(a, b) return a[1] < b[1] end)
+  return out
+end
+
+-- A pair [x, y] from a JSON list (or an object with x and y); nil when it isn't one.
+local function pair_of(v)
+  if type(v) ~= "table" then
+    return nil
+  end
+  return { math.floor(tonumber(v[1] or v.x) or 0), math.floor(tonumber(v[2] or v.y) or 0) }
+end
+
+-- Whether n is in one of the ranges [a, b, c, d, ...] (both ends included).
+local function in_ranges(list, n)
+  if type(list) ~= "table" then
+    return false
+  end
+  for k = 1, #list, 2 do
+    local a = tonumber(list[k]) or 0
+    local b = tonumber(list[k + 1]) or a
+    if n >= a and n <= b then
+      return true
+    end
+  end
+  return false
+end
+
+-- A list from a Factorio call, or {} when it fails or is nil.
+local function list_of(fn)
+  local ok, list = pcall(fn)
+  return ok and list or {}
+end
+
+-- A field of a stack, or nil when it can't be read.
+local function field_of(stack, key)
+  local ok, value = pcall(function() return stack[key] end)
+  return ok and value or nil
+end
+
+-- The grid as the window reads it: `snap` [w, h] (nil when there is no grid), `abs` 1 when absolute and
+-- `pos` [x, y] when the grid has a position.
+local function grid_state(stack, state)
+  local snap = field_of(stack, "blueprint_snap_to_grid")
+  if snap then
+    state.snap = { snap.x or snap[1], snap.y or snap[2] }
+    state.abs = field_of(stack, "blueprint_absolute_snapping") and 1 or nil
+  end
+  local pos = field_of(stack, "blueprint_position_relative_to_grid")
+  if pos then
+    state.pos = { pos.x or pos[1], pos.y or pos[2] }
+  end
+  return state
+end
+
+-- A blueprint's icons and grid as the window reads them (bpw's ic, snap, abs and pos).
+local function window_state(stack)
+  return grid_state(stack, { ic = window_icons(stack) })
+end
+
+-- Writes the icons (preview_icons, from known_icons) and the grid. A nil `snap` is no grid; with `abs` 1 the
+-- position is `pos`, or 0, 0 when there is none.
+local function apply_icons(stack, icons)
+  stack.preview_icons = icons
+end
+local function apply_grid(stack, snap, abs, pos)
+  if not snap then
+    stack.blueprint_snap_to_grid = nil
+    return
+  end
+  stack.blueprint_snap_to_grid = { x = snap[1], y = snap[2] }
+  stack.blueprint_absolute_snapping = abs == 1
+  if abs == 1 then
+    stack.blueprint_position_relative_to_grid = { x = pos and pos[1] or 0, y = pos and pos[2] or 0 }
+  end
+end
+
+-- The entities of a blueprint kept after a removal, numbered anew 1, 2, 3 in order. Their wires' rows
+-- [number, connector, number, connector] follow the new numbers; a row naming a removed entity is dropped.
+local function renumbered(kept)
+  local new = {}
+  for k, b in ipairs(kept) do
+    new[b.entity_number] = k
+  end
+  for k, b in ipairs(kept) do
+    b.entity_number = k
+    if type(b.wires) == "table" then
+      local rows = {}
+      for _, w in ipairs(b.wires) do
+        local from, to = new[w[1]], new[w[3]]
+        if from and to then
+          rows[#rows + 1] = { from, w[2], to, w[4] }
+        end
+      end
+      b.wires = #rows > 0 and rows or nil
+    end
+  end
+  return kept
+end
+
+-- The item a prototype places, as {name, count}; nil when it places none.
+local function first_item(proto)
+  local ok, items = pcall(function() return proto.items_to_place_this end)
+  local first = ok and items and items[1]
+  return first and first.name and { first.name, first.count or 1 } or nil
+end
+
+-- A request's count: the sum over its inventories (1 each when no count), or the grid's count.
+local function request_count(r)
+  local items = type(r.items) == "table" and r.items or {}
+  if items.in_inventory then
+    local n = 0
+    for _, p in ipairs(items.in_inventory) do
+      n = n + (p.count or 1)
+    end
+    return n
+  end
+  return items.grid_count or 0
+end
+
+-- The largest `bpw` the client gets whole; a bigger one leaves its modules out and sends `cut`.
+local WINDOW_BYTES = 40000
+
+-- Sends `bpw` for the blueprint `stack` at slot `i`: its name, description, icons, grid, the items its
+-- prototypes place (`pl` and `tpl`) and its modules (`mods`, left out with `cut` when too big).
+local function send_window(q, i, stack)
+  local state = window_state(stack)
+  local msg = { t = "bpw", q = q, i = i, ic = state.ic, snap = state.snap, abs = state.abs, pos = state.pos }
+  local name, text = field_of(stack, "label"), field_of(stack, "blueprint_description")
+  if type(name) == "string" and name ~= "" then
+    msg.name = name
+  end
+  if type(text) == "string" and text ~= "" then
+    msg.text = text
+  end
+  local pl, tpl, mods = {}, {}, {}
+  local seen, seen_tiles = {}, {}
+  for _, b in ipairs(list_of(function() return stack.get_blueprint_entities() end)) do
+    if not seen[b.name] then
+      seen[b.name] = true
+      local id = registry.entity_id(b.name)
+      local proto = id > 0 and prototypes.entity[b.name]
+      local first = proto and first_item(proto)
+      if first then
+        pl[#pl + 1] = { id, first[1], first[2] }
+      end
+    end
+    for _, r in ipairs(type(b.items) == "table" and b.items or {}) do
+      local id = type(r.id) == "table" and r.id or {}
+      if id.name then
+        local row = { b.entity_number, id.name, request_count(r) }
+        if type(id.quality) == "string" and id.quality ~= "" and id.quality ~= "normal" then
+          row[4] = id.quality
+        end
+        mods[#mods + 1] = row
+      end
+    end
+  end
+  for _, t in ipairs(list_of(function() return stack.get_blueprint_tiles() end)) do
+    if not seen_tiles[t.name] then
+      seen_tiles[t.name] = true
+      local first = prototypes.tile[t.name] and first_item(prototypes.tile[t.name])
+      if first then
+        tpl[#tpl + 1] = { t.name, first[1], first[2] }
+      end
+    end
+  end
+  msg.pl, msg.tpl = pl, tpl
+  -- The bytes the rows and the name and description take (the client's limit, see WINDOW_BYTES).
+  local size = #(msg.name or "") + #(msg.text or "")
+  for _, row in ipairs(pl) do
+    size = size + #row[2] + 30
+  end
+  for _, row in ipairs(tpl) do
+    size = size + #row[2] + #row[1] + 30
+  end
+  for _, row in ipairs(mods) do
+    size = size + #row[2] + 30
+  end
+  if size > WINDOW_BYTES then
+    msg.cut = 1
+  else
+    msg.mods = mods
+  end
+  transport.send_reliable_priority(msg)
+end
+
+-- {q, i}: the window of the blueprint at slot `i` (-1 the library one): `bpw` first, then its contents as
+-- `clip` with `en` and `tn` (the entity numbers and tile places), so the window can show and take out each
+-- thing. Not a blueprint: `bpw` with `no` and a message.
+function M.open(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if not (stack and stack.is_blueprint) then
+    puppet.message("That isn't a blueprint")
+    transport.send_reliable_priority({ t = "bpw", q = q, i = i, no = 1 })
+    return
+  end
+  send_window(q, i, stack)
+  ui_actions.send_clip(stack, i, true)
+end
+
+-- Refuses a save: the message (when there is one) and `bp_ok` with `no`, so the client stays in its window.
+local function save_refused(q, i, why)
+  if why then
+    puppet.message(why)
+  end
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = i, item = "", no = 1 })
+end
+
+-- {q, i, to?, name?, text?, ic, snap?, abs?, pos?, re?, rt?}: the window's save. `re` and `rt` are ranges of
+-- entity numbers and tile places taken out. The blueprint is written only when the whole copy is made:
+-- with `to` -1 and a slot (the copy button) the copy goes to the library stack and the slot stays as it
+-- was; with `i` -1 it goes to the library stack; otherwise the slot is written. Answers `bp_ok`, after the
+-- clip when the library stack was written.
+function M.save(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if not (stack and stack.is_blueprint) then
+    return save_refused(q, i, "That isn't a blueprint")
+  end
+  local icons = known_icons(cmd.ic)
+  if #icons == 0 then
+    return save_refused(q, i, "Blueprint has to have at least one icon")
+  end
+  local entities = list_of(function() return stack.get_blueprint_entities() end)
+  local tiles = list_of(function() return stack.get_blueprint_tiles() end)
+  local kept, kept_tiles = {}, {}
+  for _, b in ipairs(entities) do
+    if not in_ranges(cmd.re, b.entity_number) then
+      kept[#kept + 1] = b
+    end
+  end
+  for n, t in ipairs(tiles) do
+    if not in_ranges(cmd.rt, n) then
+      kept_tiles[#kept_tiles + 1] = t
+    end
+  end
+  if #kept == 0 and #kept_tiles == 0 then
+    return save_refused(q, i, "Blueprint is empty")
+  end
+  local name = type(cmd.name) == "string" and cmd.name or nil
+  local text = type(cmd.text) == "string" and cmd.text or ""
+  local copy = history.scratch()
+  local ok, err = pcall(function()
+    copy.set_stack(stack)
+    if #kept ~= #entities then
+      copy.set_blueprint_entities(renumbered(kept), false)
+    end
+    if #kept_tiles ~= #tiles then
+      copy.set_blueprint_tiles(kept_tiles)
+    end
+    -- Icons and grid last: setting the entities may reset them.
+    copy.label = name
+    copy.blueprint_description = text
+    apply_icons(copy, icons)
+    apply_grid(copy, pair_of(cmd.snap), math.floor(tonumber(cmd.abs) or 0), pair_of(cmd.pos))
+  end)
+  if not ok then
+    log("[unleashed-bridge] blueprint save: " .. tostring(err))
+    copy.clear()
+    return save_refused(q, i, "Can't save this blueprint")
+  end
+  local to_library = tonumber(cmd.to) == -1
+  if to_library and i ~= -1 and not put_away(c) then
+    copy.clear()
+    return save_refused(q, i)
+  end
+  local target, written = stack, i
+  if i == -1 or to_library then
+    target, written = cursor_stack(), -1
+    if to_library then
+      storage.f3d.lib_keep = true
+    end
+  end
+  target.set_stack(copy)
+  copy.clear()
+  puppet.send_inventory_now()
+  if written == -1 then
+    ui_actions.send_clip(cursor_stack(), -1)
+  end
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = written, item = "blueprint" })
+end
+
+-- ui_actions.copy keeps a blueprint's icons and grid through "Select new contents": read before its
+-- contents change (nil when it isn't set up), written after. Each part in its own pcall, so one failing
+-- leaves the other.
+ui_actions.window_read = function(stack)
+  local ok, set_up = pcall(function() return stack.is_blueprint_setup() end)
+  if ok and set_up then
+    return window_state(stack)
+  end
+  return nil
+end
+ui_actions.window_write = function(stack, state)
+  local icons = known_icons(state.ic)
+  if #icons > 0 then
+    pcall(apply_icons, stack, icons)
+  end
+  if state.snap then
+    pcall(apply_grid, stack, state.snap, state.abs, state.pos)
   end
 end
 

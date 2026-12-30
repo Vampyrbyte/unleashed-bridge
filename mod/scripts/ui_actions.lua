@@ -583,7 +583,9 @@ end
 local CLIP_ROWS = 1000 -- rows of `clip` in one part
 local CLIP_BYTES = 30000 -- bytes of a part, counted by its rows (see send_clip)
 
-local function send_clip(bp, i)
+-- With `numbers` (the blueprint's window) each part also has `en`, the entity numbers of its `l` rows, and `tn`,
+-- the 1-based places in get_blueprint_tiles() of its `tl` rows; a row then counts 8 bytes more.
+local function send_clip(bp, i, numbers)
   local found, tiles = {}, {}
   local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
   for _, b in pairs(listed(function() return bp.get_blueprint_entities() end)) do
@@ -599,7 +601,7 @@ local function send_clip(bp, i)
       found[#found + 1] = { id = id, b = b, proto = proto }
     end
   end
-  for _, t in pairs(listed(function() return bp.get_blueprint_tiles() end)) do
+  for _, t in ipairs(listed(function() return bp.get_blueprint_tiles() end)) do
     x1, x2 = math.min(x1, t.position.x), math.max(x2, t.position.x + 1)
     y1, y2 = math.min(y1, t.position.y), math.max(y2, t.position.y + 1)
     tiles[#tiles + 1] = t
@@ -609,14 +611,15 @@ local function send_clip(bp, i)
   for _, f in ipairs(found) do
     local e = { f.id, world.fixed(f.b.position.x - cx), world.fixed(f.b.position.y - cy), f.b.direction or 0 }
     e[5] = clip_extra(f.b, f.proto)
-    l[#l + 1] = e
+    l[#l + 1] = { e = e, n = f.b.entity_number }
   end
-  for _, t in ipairs(tiles) do
-    tl[#tl + 1] = { t.name, world.fixed(t.position.x + 0.5 - cx), world.fixed(t.position.y + 0.5 - cy) }
+  for place, t in ipairs(tiles) do
+    tl[#tl + 1] = { t = { t.name, world.fixed(t.position.x + 0.5 - cx), world.fixed(t.position.y + 0.5 - cy) }, n = place }
   end
   -- Rows in order, `l` first, then `tl`; a part ends at CLIP_ROWS rows or CLIP_BYTES counted per row.
   local parts, part, bytes = {}, nil, 0
   local function add(row, size)
+    size = size + (numbers and 8 or 0)
     if not part or #part >= CLIP_ROWS or bytes + size > CLIP_BYTES then
       part = {}
       parts[#parts + 1] = part
@@ -627,11 +630,11 @@ local function send_clip(bp, i)
   end
   -- A row's share of a part's bytes: an entity row its quality name and 60 for the rest of the row (its numbers
   -- and brackets), a tile row its name and 30. Counting by rows keeps each part's JSON well under 60,000 bytes.
-  for _, e in ipairs(l) do
-    add({ e = e }, #(e[5] and e[5].q or "") + 60)
+  for _, row in ipairs(l) do
+    add({ e = row.e, n = row.n }, #(row.e[5] and row.e[5].q or "") + 60)
   end
-  for _, t in ipairs(tl) do
-    add({ t = t }, #t[1] + 30)
+  for _, row in ipairs(tl) do
+    add({ t = row.t, n = row.n }, #row.t[1] + 30)
   end
   if #parts == 0 then
     parts[1] = {}
@@ -639,12 +642,21 @@ local function send_clip(bp, i)
   -- Reliable, so the parts arrive in order.
   for p, rows in ipairs(parts) do
     local msg = { t = "clip", l = {} }
+    if numbers then
+      msg.en, msg.tn = {}, {}
+    end
     for _, row in ipairs(rows) do
       if row.e then
         msg.l[#msg.l + 1] = row.e
+        if numbers then
+          msg.en[#msg.en + 1] = row.n
+        end
       else
         msg.tl = msg.tl or {}
         msg.tl[#msg.tl + 1] = row.t
+        if numbers then
+          msg.tn[#msg.tn + 1] = row.n
+        end
       end
     end
     if p == 1 and x1 < math.huge then
@@ -688,6 +700,15 @@ local function cut_targets(mapping)
     end
   end
   return out
+end
+
+-- A blueprint's icons and grid as planners reads them (M.window_read, nil when it has none or can't be read).
+local function read_window(slot)
+  if not M.window_read then
+    return nil
+  end
+  local ok, state = pcall(M.window_read, slot)
+  return ok and state or nil
 end
 
 -- The answer to a copy with nothing in it. With `library` (a copy into the library stack) it names that
@@ -747,16 +768,24 @@ function M.copy(cmd)
     local slot, index
     if to ~= 0 then
       -- Select new contents: into that blueprint (a main slot, or -1 the library one), keeping its
-      -- name and description.
+      -- name, description, icons and grid. An empty value isn't written, so the game's default stays.
       slot, index = M.blueprint_stack and M.blueprint_stack(c, to), to
       if not (slot and slot.valid_for_read and slot.is_blueprint) then
         return puppet.message("That isn't a blueprint")
       end
       local label = slot.label
       local _, description = pcall(function() return slot.blueprint_description end)
+      local window = read_window(slot)
       slot.set_stack(stack)
-      slot.label = label
-      pcall(function() slot.blueprint_description = description end)
+      if label and label ~= "" then
+        slot.label = label
+      end
+      if description and description ~= "" then
+        pcall(function() slot.blueprint_description = description end)
+      end
+      if window and M.window_write then
+        M.window_write(slot, window)
+      end
       puppet.send_inventory_now()
       transport.send_reliable_priority({ t = "bp_ok", q = 0, i = index, item = "blueprint", new = 1 })
       return puppet.message("Blueprint contents replaced")

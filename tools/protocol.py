@@ -6,14 +6,14 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "pq", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
+            "bp", "bp_ok", "bpl", "bpw", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
              "mnd", "pku", "rpatch", "ext", "pols", "lodm", "lodr", "lod"}
 CLIENT = {
     "alt", "altc", "bfar", "blueprint", "bonuses", "bp_del", "bp_get", "bp_look", "bp_lib", "bp_page", "bp_put", "bp_rec",
-    "bp_set",
+    "bp_open", "bp_save", "bp_set",
     "bre", "budget", "build", "bye", "cancel_craft", "chat", "close", "cmd", "copy", "craft", "decon", "drive",
     "drop", "enter", "eq_move", "eq_put", "eq_take", "eq_toggle", "ext", "fast", "flip", "flush", "focus", "gfx",
     "gun", "hello", "hinfo", "inv_filter", "land", "lnet", "lnets", "lod_sub", "lpad", "map", "mine", "mine_stop",
@@ -2708,6 +2708,50 @@ def problems(msg):
             out.append(f"clip: part p of n: {msg.get('p')!r} of {msg['n']!r}")
         if "i" in msg and not _int(msg["i"]):
             out.append(f"clip: i is the slot the blueprint is in (an integer, -1 the library stack): {msg['i']!r}")
+        if "en" in msg or "tn" in msg:
+            numbers = _items(msg.get("en")) + _items(msg.get("tn"))
+            if not (_list(msg.get("en")) and _list(msg.get("tn")) and all(_int(v) for v in numbers)):
+                out.append(f"clip: en and tn are lists of entity numbers and tile places: {msg.get('en')!r} {msg.get('tn')!r}")
+            elif (len(_items(msg.get("en"))) != len(_items(msg.get("l")))
+                  or len(_items(msg.get("tn"))) != len(_items(msg.get("tl")))):
+                out.append("clip: en names each row of l, and tn each row of tl")
+    elif t == "bpw":
+        need("q", "i")
+        if "no" in msg:
+            if msg["no"] != 1:
+                out.append(f"bpw: no is 1 for a slot with no blueprint: {msg['no']!r}")
+        else:
+            need("ic", check=_list)
+            for key in ("name", "text"):
+                if key in msg and not isinstance(msg[key], str):
+                    out.append(f"bpw: {key} must be a string: {msg[key]!r}")
+            for rec in _items(msg.get("ic")):
+                if not (isinstance(rec, list) and len(rec) in (3, 4) and _int(rec[0]) and isinstance(rec[1], str)
+                        and isinstance(rec[2], str) and (len(rec) == 3 or isinstance(rec[3], str))):
+                    out.append(f"bpw: ic entry must be [index, type, name, quality?]: {rec!r}")
+            for key in ("snap", "pos"):
+                if key in msg and not (isinstance(msg[key], list) and len(msg[key]) == 2 and all(_int(v) for v in msg[key])):
+                    out.append(f"bpw: {key} must be [x, y]: {msg[key]!r}")
+            if "abs" in msg and msg["abs"] != 1:
+                out.append(f"bpw: abs is 1 when absolute: {msg['abs']!r}")
+            need("pl", check=_list)
+            need("tpl", check=_list)
+            for rec in _items(msg.get("pl")):
+                if not (isinstance(rec, list) and len(rec) == 3 and _int(rec[0]) and isinstance(rec[1], str) and _int(rec[2])):
+                    out.append(f"bpw: pl entry must be [proto id, item, count]: {rec!r}")
+            for rec in _items(msg.get("tpl")):
+                if not (isinstance(rec, list) and len(rec) == 3 and isinstance(rec[0], str) and isinstance(rec[1], str)
+                        and _int(rec[2])):
+                    out.append(f"bpw: tpl entry must be [tile name, item, count]: {rec!r}")
+            if "cut" in msg:
+                if msg["cut"] != 1 or "mods" in msg:
+                    out.append("bpw: cut is 1, and then mods is left out")
+            else:
+                need("mods", check=_list)
+            for rec in _items(msg.get("mods")):
+                if not (isinstance(rec, list) and len(rec) in (3, 4) and _int(rec[0]) and isinstance(rec[1], str)
+                        and _int(rec[2]) and (len(rec) == 3 or isinstance(rec[3], str))):
+                    out.append(f"bpw: mods entry must be [entity number, item, count, quality?]: {rec!r}")
     elif t == "bp":
         need("q", "part", "parts", "i")
         need("s", check=lambda v: isinstance(v, str))
@@ -2721,6 +2765,8 @@ def problems(msg):
     elif t == "bp_ok":
         need("q", "i")
         need("item", check=lambda v: v in PLANNER_ITEMS)
+        if "no" in msg and msg["no"] != 1:
+            out.append(f"bp_ok: no is 1 for a refused save: {msg['no']!r}")
     elif t == "bpl":
         need("src", check=lambda v: v in ("game", "player"))
         need("who", check=lambda v: isinstance(v, str))

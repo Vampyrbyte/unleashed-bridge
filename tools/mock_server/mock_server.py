@@ -2517,7 +2517,7 @@ class MockGame(mock_info.InfoMixin):
                 self._bump_lod_rev(math.floor(target.x / CHUNK), math.floor(target.y / CHUNK))
                 self.send_reliable({"t": "upd", "e": target.record()})
                 self.record_history({"what": "rotation", "e": target, "rev": bool(msg.get("rev"))})
-        elif t in ("bp_get", "bp_set", "bp_page", "bp_lib", "bp_rec", "bp_del", "undo", "redo"):
+        elif t in ("bp_get", "bp_open", "bp_set", "bp_page", "bp_lib", "bp_rec", "bp_del", "undo", "redo"):
             self.library_command(t, msg)
         elif t == "craft":
             self.craft(str(msg.get("recipe", "")), int(msg.get("n", 1)))
@@ -3338,6 +3338,20 @@ class MockGame(mock_info.InfoMixin):
             if not data:
                 return self.send_string(q, "", "", i, err="Nothing to export there")
             self.send_string(q, data, PLANNER_ITEMS[bp_kind(bp_decode(data))], i)
+        elif t == "bp_open":
+            # The blueprint window's opening: `bpw` with the label and icons of the string (no items or modules here).
+            i = int(msg.get("i", 0))
+            record = bp_decode(self.planner_string(i) or "")
+            body = record.get("blueprint") if bp_kind(record) == "blueprint" else None
+            if not isinstance(body, dict):
+                self.message("That isn't a blueprint")
+                return self.send_reliable({"t": "bpw", "q": q, "i": i, "no": 1})
+            icons = [[ic.get("index", 0), ic["signal"].get("type", "item"), ic["signal"]["name"]]
+                     for ic in body.get("icons", []) if isinstance(ic.get("signal"), dict) and ic["signal"].get("name")]
+            win = {"t": "bpw", "q": q, "i": i, "ic": icons, "pl": [], "tpl": [], "mods": []}
+            if body.get("label"):
+                win["name"] = body["label"]
+            self.send_reliable(win)
         elif t == "bp_set":
             if isinstance(msg.get("s"), str):
                 data = msg["s"]

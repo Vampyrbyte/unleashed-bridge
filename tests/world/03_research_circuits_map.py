@@ -1017,6 +1017,237 @@ check(len(bp) == 3 and [m["part"] for m in bp] == [1, 2, 3] and all(m["parts"] =
       and "".join(m["s"] for m in bp) == "0FAKE|blueprint|" + long_label + "|transport-belt",
       "a long string comes in parts that join up again")
 inv[slot["blueprint"]].import_stack("0FAKE|blueprint|Belt and chest|transport-belt,wooden-chest")
+# BW0: the blueprint window's bridge. bp_open answers bpw (name, description, icons, grid, the items the
+# prototypes place, the modules) and then the contents with en and tn; bp_save writes what the window holds
+# and refuses what it can't; the copy button and a new blueprint go to the library stack; "Select new
+# contents" keeps icons and grid; a string that doesn't import leaves a temporary library stack there.
+bw_summary = lua.eval("""function(s)
+  local out = {}
+  for _, b in ipairs(s.get_blueprint_entities()) do
+    local w = {}
+    for _, r in ipairs(b.wires or {}) do
+      w[#w + 1] = table.concat(r, ":")
+    end
+    out[#out + 1] = b.entity_number .. "=" .. b.name .. "[" .. table.concat(w, ";") .. "]"
+  end
+  return table.concat(out, " ")
+end""")
+bw_grid = lua.eval("""function(s)
+  local v = s.blueprint_snap_to_grid
+  if not v then
+    return "none"
+  end
+  local p = s.blueprint_position_relative_to_grid
+  return v.x .. "x" .. v.y .. (s.blueprint_absolute_snapping and (" abs " .. (p and (p.x .. "," .. p.y) or "-")) or " rel")
+end""")
+bw_icons = lua.eval("""function(s)
+  local out = {}
+  for _, ic in ipairs(s.preview_icons or {}) do
+    out[#out + 1] = ic.index .. ":" .. ic.signal.type .. ":" .. ic.signal.name
+  end
+  return table.concat(out, " ")
+end""")
+bw_slots = []
+
+
+def bw_put(name):
+    i = bpx_put(name)
+    bw_slots.append(i)
+    return i
+
+
+# Three entities of their own for the copies (the earlier areas are empty by now).
+bw_area = {"x1": fixed(100), "y1": fixed(100), "x2": fixed(103), "y2": fixed(101)}
+spawn("transport-belt", 100.5, 100.5, force="player")
+spawn("wooden-chest", 101.5, 100.5, force="player")
+spawn("fast-transport-belt", 102.5, 100.5, force="player")
+take()
+bw_bp = bw_put("blueprint")
+inv[bw_bp].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0},
+    {"entity_number": 2, "name": "wooden-chest", "position": {"x": 1.5, "y": 0.5},
+     "items": [{"id": {"name": "speed-module"}, "items": {"in_inventory": [{"inventory": 1, "stack": 0, "count": 2}, {"inventory": 1, "stack": 1}]}},
+               {"id": {"name": "productivity-module", "quality": "uncommon"}, "items": {"grid_count": 4}}]},
+], recursive=True))
+inv[bw_bp].set_blueprint_tiles(lua.table_from([{"name": "concrete", "position": {"x": 0, "y": 0}}], recursive=True))
+inv[bw_bp].label = "Test label"
+inv[bw_bp].blueprint_description = "A description"
+inv[bw_bp].preview_icons = lua.eval('{{signal = {type = "virtual", name = "signal-A"}, index = 2}, {signal = {type = "item", name = "iron-plate"}, index = 1}}')
+inv[bw_bp].blueprint_snap_to_grid = lua.table_from({"x": 2, "y": 2})
+inv[bw_bp].blueprint_absolute_snapping = True
+inv[bw_bp].blueprint_position_relative_to_grid = lua.table_from({"x": 1, "y": 3})
+send({"t": "bp_open", "q": 21, "i": bw_bp})
+tick(2)
+msgs = take()
+kinds = [m["t"] for m in msgs if m["t"] in ("bpw", "clip")]
+win = of_type(msgs, "bpw")
+clips = of_type(msgs, "clip")
+w = win[0] if len(win) == 1 else {}
+check(kinds == ["bpw", "clip"] and w.get("q") == 21 and w.get("i") == bw_bp and "no" not in w,
+      f"bp_open answers bpw, then the clip: {kinds}")
+check(w.get("name") == "Test label" and w.get("text") == "A description", f"bpw: name and description: {w.get('name')!r} {w.get('text')!r}")
+check(w.get("ic") == [[1, "item", "iron-plate"], [2, "virtual", "signal-A"]], f"bpw: icons by index, with the signal's type: {w.get('ic')}")
+check(w.get("snap") == [2, 2] and w.get("abs") == 1 and w.get("pos") == [1, 3], f"bpw: the grid: {w.get('snap')} {w.get('abs')} {w.get('pos')}")
+check(w.get("pl") == [[eid["transport-belt"], "transport-belt", 1], [eid["wooden-chest"], "wooden-chest", 1]],
+      f"bpw: the item each entity prototype places (pl): {w.get('pl')}")
+check(w.get("tpl") == [["concrete", "concrete", 1]], f"bpw: the item each tile prototype places (tpl): {w.get('tpl')}")
+check(w.get("mods") == [[2, "speed-module", 3], [2, "productivity-module", 4, "uncommon"]] and "cut" not in w,
+      f"bpw: the modules, counted over their inventories or the grid, with the quality: {w.get('mods')}")
+check(len(clips) == 1 and clips[0]["i"] == bw_bp and clips[0]["en"] == [1, 2] and clips[0]["tn"] == [1],
+      f"bp_open's clip carries en and tn: {clips}")
+send({"t": "bp_look", "i": bw_bp})
+tick(2)
+look = of_type(take(), "clip")
+check(look and "en" not in look[0] and "tn" not in look[0], "bp_look's clip carries neither en nor tn")
+# A window over 40,000 bytes (a long name) leaves its modules out and says cut.
+inv[bw_bp].label = "x" * 40000
+send({"t": "bp_open", "q": 24, "i": bw_bp})
+tick(2)
+long_w = of_type(take(), "bpw")
+check(long_w and long_w[0].get("cut") == 1 and "mods" not in long_w[0] and len(long_w[0].get("name", "")) == 40000,
+      f"a window over 40,000 bytes leaves its modules out and says cut: {[(m.get('cut'), 'mods' in m) for m in long_w]}")
+inv[bw_bp].label = "Test label"
+# Many entities and tiles: en and tn join up over the parts.
+bw_many = bw_put("blueprint")
+inv[bw_many].set_blueprint_entities(lua.table_from([
+    {"entity_number": k, "name": "wooden-chest", "position": {"x": k % 50 + 0.5, "y": 200 + k // 50 + 0.5}}
+    for k in range(1, 601)], recursive=True))
+inv[bw_many].set_blueprint_tiles(lua.table_from([
+    {"name": "concrete", "position": {"x": k % 50, "y": 300 + k // 50}} for k in range(1, 601)], recursive=True))
+send({"t": "bp_open", "q": 25, "i": bw_many})
+tick(2)
+parts = of_type(take(), "clip")
+check(len(parts) >= 2 and all(m["i"] == bw_many for m in parts)
+      and [n for m in parts for n in m["en"]] == list(range(1, 601)) and [n for m in parts for n in m["tn"]] == list(range(1, 601))
+      and all(len(m["en"]) == len(m["l"]) and len(m["tn"]) == len(m.get("tl", [])) for m in parts),
+      f"bp_open's clip over parts: en and tn join up: {[(len(m['l']), len(m.get('tl', []))) for m in parts]}")
+# Not a blueprint: an empty slot and plates answer bpw with no and say so.
+plates_w = bw_put("iron-plate")
+empty_w = next(i for i in range(1, size + 1) if not inv[i].valid_for_read)
+send({"t": "bp_open", "q": 22, "i": empty_w})
+send({"t": "bp_open", "q": 23, "i": plates_w})
+tick(2)
+msgs = take()
+nos = of_type(msgs, "bpw")
+check(len(nos) == 2 and all(m.get("no") == 1 and m["i"] in (empty_w, plates_w) for m in nos) and not of_type(msgs, "clip")
+      and sum(1 for m in of_type(msgs, "msg") if m["text"] == "That isn't a blueprint") == 2,
+      f"bp_open on an empty slot and on plates answers bpw with no, and says so: {nos}")
+# bp_save: a removed entity in the middle of three wired ones; the others are renumbered and the wires follow.
+bw_mid = bw_put("blueprint")
+inv[bw_mid].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0,
+     "wires": [[1, 1, 2, 1], [1, 2, 3, 2]]},
+    {"entity_number": 2, "name": "wooden-chest", "position": {"x": 1.5, "y": 0.5},
+     "wires": [[1, 1, 2, 1], [2, 1, 3, 1]]},
+    {"entity_number": 3, "name": "transport-belt", "position": {"x": 2.5, "y": 0.5}, "direction": 0,
+     "wires": [[2, 1, 3, 1], [1, 2, 3, 2]]},
+], recursive=True))
+inv[bw_mid].label = "Old name"
+send({"t": "bp_save", "q": 31, "i": bw_mid, "re": [2, 2], "ic": [[1, "item", "transport-belt"]],
+      "name": "Cut middle", "text": "Two belts", "snap": [4, 4], "abs": 0})
+tick(2)
+msgs = take()
+oks = of_type(msgs, "bp_ok")
+check(oks and oks[0]["q"] == 31 and oks[0]["i"] == bw_mid and oks[0]["item"] == "blueprint" and "no" not in oks[0],
+      f"bp_save answers bp_ok with the slot: {oks}")
+check(bw_summary(inv[bw_mid]) == "1=transport-belt[1:2:2:2] 2=transport-belt[1:2:2:2]",
+      f"a removed entity in the middle: the others renumbered, the wires follow: {bw_summary(inv[bw_mid])}")
+check(inv[bw_mid].label == "Cut middle" and inv[bw_mid].blueprint_description == "Two belts"
+      and bw_icons(inv[bw_mid]) == "1:item:transport-belt" and bw_grid(inv[bw_mid]) == "4x4 rel",
+      f"bp_save writes the name, description, icons and grid: {inv[bw_mid].label} {bw_icons(inv[bw_mid])} {bw_grid(inv[bw_mid])}")
+# Refusals leave the blueprint as it was: no icon, an unknown icon, everything removed, not a blueprint.
+mid_before = bw_summary(inv[bw_mid])
+send({"t": "bp_save", "q": 32, "i": bw_mid, "ic": [], "name": "No icon"})
+send({"t": "bp_save", "q": 33, "i": bw_mid, "ic": [[1, "item", "no-such-item"]], "name": "Unknown icon"})
+send({"t": "bp_save", "q": 34, "i": bw_mid, "re": [1, 3], "ic": [[1, "item", "iron-plate"]], "name": "Nothing"})
+send({"t": "bp_save", "q": 35, "i": plates_w, "ic": [[1, "item", "iron-plate"]], "name": "Plates"})
+tick(2)
+msgs = take()
+refused = of_type(msgs, "bp_ok")
+refusal_msgs = sorted(m["text"] for m in of_type(msgs, "msg"))
+check(sorted(m["q"] for m in refused) == [32, 33, 34, 35] and all(m.get("no") == 1 and m["item"] == "" for m in refused)
+      and refusal_msgs == sorted(["Blueprint has to have at least one icon", "Blueprint has to have at least one icon",
+                                  "Blueprint is empty", "That isn't a blueprint"]),
+      f"refusals: no icon (none known too), nothing left, not a blueprint: {refused} {refusal_msgs}")
+check(bw_summary(inv[bw_mid]) == mid_before and inv[bw_mid].label == "Cut middle", "a refused save changes nothing")
+# The copy button: the copy goes to the library stack, kept, and the slot keeps its name.
+send({"t": "bp_del", "i": -1})
+tick(1)
+take()
+send({"t": "bp_save", "q": 41, "i": bw_bp, "to": -1, "ic": [[1, "item", "iron-plate"]], "name": "Copied"})
+tick(2)
+msgs = take()
+oks = of_type(msgs, "bp_ok")
+clips = of_type(msgs, "clip")
+check(oks and oks[0]["i"] == -1 and oks[0]["item"] == "blueprint" and "no" not in oks[0] and len(clips) == 1 and clips[0]["i"] == -1
+      and [m["t"] for m in msgs if m["t"] in ("clip", "bp_ok")] == ["clip", "bp_ok"],
+      f"the copy button answers the library's clip, then bp_ok -1: {[m['t'] for m in msgs]}")
+check(inv[bw_bp].label == "Test label" and bpx_lib().label == "Copied" and g.storage.f3d.lib_keep is True,
+      "the copy button leaves the slot as it was, and the copy is in the library, kept")
+# With a full inventory and another kept copy in the library, the copy button is refused.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, "keep": 1, **bw_area})
+tick(2)
+take()
+lib_before = bw_summary(bpx_lib())
+filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        filled.append(i)
+send({"t": "bp_save", "q": 42, "i": bw_bp, "to": -1, "ic": [[1, "item", "iron-plate"]], "name": "Refused"})
+tick(2)
+msgs = take()
+oks = of_type(msgs, "bp_ok")
+check(oks and oks[0]["q"] == 42 and oks[0].get("no") == 1 and any(m["text"] == "Inventory full" for m in of_type(msgs, "msg"))
+      and inv[bw_bp].label == "Test label" and bw_summary(bpx_lib()) == lib_before and g.storage.f3d.lib_keep is True,
+      f"the copy button with a full inventory and a kept copy is refused, the slot and the kept copy stay: {oks}")
+for i in filled:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+tick(1)
+take()
+# A new blueprint confirmed (i -1, no to): the library stack takes it; lib_keep stays as it was.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **bw_area})
+tick(2)
+take()
+send({"t": "bp_save", "q": 51, "i": -1, "ic": [[1, "item", "iron-plate"]], "name": "Fresh"})
+tick(2)
+msgs = take()
+oks = of_type(msgs, "bp_ok")
+clips = of_type(msgs, "clip")
+check(oks and oks[0]["i"] == -1 and "no" not in oks[0] and clips and clips[0]["i"] == -1 and bpx_lib().label == "Fresh"
+      and g.storage.f3d.lib_keep is None, f"a new blueprint confirmed goes to the library stack, clip then bp_ok: {[m['t'] for m in msgs]}")
+send({"t": "bp_del", "i": -1})
+tick(1)
+take()
+# copy into a slot ("Select new contents") keeps its name, description, icons and grid.
+bw_into = bw_put("blueprint")
+inv[bw_into].label = "Keep me"
+inv[bw_into].blueprint_description = "Kept"
+inv[bw_into].preview_icons = lua.eval('{{signal = {type = "item", name = "iron-plate"}, index = 1}}')
+inv[bw_into].blueprint_snap_to_grid = lua.table_from({"x": 4, "y": 4})
+inv[bw_into].blueprint_absolute_snapping = False
+send({"t": "copy", "cut": 0, "bp": 1, "to": bw_into, **bw_area})
+tick(2)
+msgs = take()
+check(inv[bw_into].label == "Keep me" and inv[bw_into].blueprint_description == "Kept" and bw_icons(inv[bw_into]) == "1:item:iron-plate"
+      and bw_grid(inv[bw_into]) == "4x4 rel" and count(inv[bw_into].get_blueprint_entities()) == 3,
+      f"select new contents keeps the name, description, icons and grid: {inv[bw_into].label} {bw_icons(inv[bw_into])} {bw_grid(inv[bw_into])}")
+# A string that doesn't import leaves a temporary library stack where it is.
+send({"t": "copy", "cut": 0, "bp": 1, "to": -1, "new": 1, **bw_area})
+tick(2)
+take()
+send({"t": "bp_set", "q": 61, "i": -1, "s": "garbage"})
+tick(2)
+msgs = take()
+check(bpx_lib().valid_for_read and bpx_lib().label is None and g.storage.f3d.lib_keep is None
+      and any(m["text"] == "That isn't a blueprint string Factorio can import" for m in of_type(msgs, "msg")),
+      "a string that doesn't import leaves a temporary library stack there")
+send({"t": "bp_del", "i": -1})
+for i in bw_slots:
+    inv[i].clear()
+tick(2)
+take()
 # bp_set: a new one in the inventory, in parts; the cursor's library stack (-1)
 data = "0FAKE|blueprint|From the library|transport-belt,wooden-chest"
 send({"t": "bp_set", "q": 3, "i": 0, "id": 41, "part": 2, "parts": 2, "d": data[20:]})
