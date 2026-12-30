@@ -1478,6 +1478,10 @@ local function item_stack(slots, i)
       elseif slot.name == "upgrade-planner" and k == "set_mapper" then
         return function(index, kind, mapper)
           assert(kind == "from" or kind == "to", "set_mapper(index, 'from' | 'to', mapper)")
+          -- A `from` with a quality needs a comparator; the fake models only "=".
+          if kind == "from" and mapper and mapper.quality and mapper.quality ~= "" then
+            assert(mapper.comparator == "=", "set_mapper: a from with a quality needs comparator '='")
+          end
           slot.mappers = slot.mappers or {}
           for j = #slot.mappers + 1, index do
             slot.mappers[j] = {}
@@ -4865,21 +4869,37 @@ local function make_surface(index, name, default_tile)
     end
     local h = p.item and stack_handles[p.item]
     local slot = h and h[1][h[2]]
+    -- The planner's mappings, in order, when it has any: a mapping without a quality takes every quality
+    -- and gives normal; one with a quality takes only that quality (the game's comparator "=").
+    local list, text = nil, {}
     if slot and slot.mappers and #slot.mappers > 0 then
       map = {}
+      list = {}
       for _, m in ipairs(slot.mappers) do
         if m.from and m.from.name and m.to and m.to.name then
           map[m.from.name] = m.to.name
+          list[#list + 1] = m
+          text[#text + 1] = m.from.name .. "/" .. (m.from.quality or "normal") .. "=" .. m.to.name .. "/" .. (m.to.quality or "normal")
         end
       end
     end
-    -- The mapping the last upgrade used, for the tests.
+    -- The mapping the last upgrade used, for the tests (and as text, "from/quality=to/quality;...").
     F.last_upgrade_map = map
+    F.last_upgrade_text = table.concat(text, ";")
     for _, e in ipairs(in_area(planner(p).area)) do
-      local target = map[e.name] and entity_protos[map[e.name]]
+      local target_name, target_q = map[e.name], nil
+      if list then
+        target_name = nil
+        for _, m in ipairs(list) do
+          if m.from.name == e.name and (m.from.quality == nil or m.from.quality == "" or m.from.quality == e.quality.name) then
+            target_name, target_q = m.to.name, m.to.quality
+          end
+        end
+      end
+      local target = target_name and entity_protos[target_name]
       if target and (F.upgrade_marks[e] ~= nil) ~= on then
         F.upgrade_marks[e] = on and target or nil
-        F.upgrade_quality[e] = nil
+        F.upgrade_quality[e] = on and target_q ~= "normal" and target_q or nil
         raise(on and "on_marked_for_upgrade" or "on_cancelled_upgrade", { entity = e, target = target })
       end
     end

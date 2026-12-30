@@ -955,6 +955,28 @@ send({"t": "upgrade", "i": plain_up, "down": 1, **area_b})
 tick(2)
 take()
 check(F.upgrade_marks[belt_b] is None, f"down with a slot planner with no mapping over plain belts marks nothing: {F.upgrade_marks[belt_b]}")
+# A downgrade keeps the quality (Space Age): one mapping per quality standing in the area, each with its own quality
+# on both sides, the normal one first. The ghost of an uncommon belt counts too.
+area_q = {"x1": fixed(60), "y1": fixed(80), "x2": fixed(63), "y2": fixed(81)}
+area_qg = {"x1": fixed(60), "y1": fixed(82), "x2": fixed(63), "y2": fixed(83)}
+fast_q_normal = spawn("fast-transport-belt", 60.5, 80.5, force="player")
+fast_q_uncommon = spawn("fast-transport-belt", 61.5, 80.5, force="player", quality="uncommon")
+F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "fast-transport-belt", "quality": "uncommon",
+                                        "position": lua.table_from({"x": 62.5, "y": 82.5}), "force": "player"}))
+send({"t": "upgrade", "i": 0, "down": 1, **area_q})
+tick(2)
+take()
+check(F.last_upgrade_text == "fast-transport-belt/normal=transport-belt/normal;fast-transport-belt/uncommon=transport-belt/uncommon",
+      f"down keeps the quality: one mapping per quality, normal first: {F.last_upgrade_text}")
+check(F.upgrade_marks[fast_q_normal] is not None and F.upgrade_marks[fast_q_normal].name == "transport-belt"
+      and F.upgrade_quality[fast_q_normal] is None, "a normal fast belt downgrades to a normal belt")
+check(F.upgrade_marks[fast_q_uncommon] is not None and F.upgrade_marks[fast_q_uncommon].name == "transport-belt"
+      and F.upgrade_quality[fast_q_uncommon] == "uncommon", "an uncommon fast belt downgrades to an uncommon belt")
+send({"t": "upgrade", "i": 0, "down": 1, **area_qg})
+tick(2)
+take()
+check(F.last_upgrade_text == "fast-transport-belt/uncommon=transport-belt/uncommon",
+      f"down over an uncommon ghost maps it to an uncommon belt: {F.last_upgrade_text}")
 F.upgrade_marks[fast_a] = None
 F.upgrade_marks[belt_a] = None
 for e in list(F.surface.entities.values()):

@@ -411,19 +411,42 @@ local function prototype_pairs()
   return out
 end
 
+-- The qualities a prototype stands in the area with, as entities and as ghosts: each name once, in the
+-- order of the qualities' level and then name (normal first).
+local function qualities_standing(surface, area, force, name)
+  local seen, list = {}, {}
+  for _, filter in ipairs({ { name = name }, { ghost_name = name } }) do
+    filter.area, filter.force = area, force
+    for _, e in ipairs(surface.find_entities_filtered(filter)) do
+      local qname = e.quality and e.quality.name or "normal"
+      if not seen[qname] then
+        seen[qname] = true
+        list[#list + 1] = qname
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    local la, lb = prototypes.quality[a].level, prototypes.quality[b].level
+    if la ~= lb then
+      return la < lb
+    end
+    return a < b
+  end)
+  return list
+end
+
 -- Fills the scratch planner `copy` with the prototype pairs whose target stands in the area (as an
--- entity, or as a ghost of it), up to the first mapping the game refuses.
+-- entity, or as a ghost of it): one mapping per quality standing there, with that quality on both sides,
+-- so a downgrade keeps the quality. Stops at the first mapping the game refuses.
 local function fill_from_prototypes(c, copy, area)
   local surface = puppet.surface(c)
   local n = 0
   for _, pair in ipairs(prototype_pairs()) do
-    local standing = surface.count_entities_filtered({ area = area, force = c.force, name = pair.from }) > 0
-      or surface.count_entities_filtered({ area = area, force = c.force, ghost_name = pair.from }) > 0
-    if standing then
+    for _, quality in ipairs(qualities_standing(surface, area, c.force, pair.from)) do
       n = n + 1
       local ok, err = pcall(function()
-        copy.set_mapper(n, "from", { type = "entity", name = pair.from })
-        copy.set_mapper(n, "to", { type = "entity", name = pair.to })
+        copy.set_mapper(n, "from", { type = "entity", name = pair.from, quality = quality, comparator = "=" })
+        copy.set_mapper(n, "to", { type = "entity", name = pair.to, quality = quality })
       end)
       if not ok then
         log("[unleashed-bridge] downgrade: stopped at mapping " .. n .. ": " .. tostring(err))
