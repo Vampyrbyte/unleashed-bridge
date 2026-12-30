@@ -12,7 +12,8 @@ IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf"
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
              "mnd", "pku", "rpatch", "ext", "pols", "lodm", "lodr", "lod"}
 CLIENT = {
-    "alt", "altc", "bfar", "blueprint", "bonuses", "bp_del", "bp_get", "bp_lib", "bp_page", "bp_rec", "bp_set",
+    "alt", "altc", "bfar", "blueprint", "bonuses", "bp_del", "bp_get", "bp_look", "bp_lib", "bp_page", "bp_put", "bp_rec",
+    "bp_set",
     "bre", "budget", "build", "bye", "cancel_craft", "chat", "close", "cmd", "copy", "craft", "decon", "drive",
     "drop", "enter", "eq_move", "eq_put", "eq_take", "eq_toggle", "ext", "fast", "flip", "flush", "focus", "gfx",
     "gun", "hello", "hinfo", "inv_filter", "land", "lnet", "lnets", "lod_sub", "lpad", "map", "mine", "mine_stop",
@@ -2705,6 +2706,8 @@ def problems(msg):
             out.append(f"clip: s must be [w, h]: {msg['s']!r}")
         if "n" in msg and not (_int(msg["n"]) and msg["n"] >= 1 and _int(msg.get("p")) and 1 <= msg["p"] <= msg["n"]):
             out.append(f"clip: part p of n: {msg.get('p')!r} of {msg['n']!r}")
+        if "i" in msg and not _int(msg["i"]):
+            out.append(f"clip: i is the slot the blueprint is in (an integer, -1 the library stack): {msg['i']!r}")
     elif t == "bp":
         need("q", "part", "parts", "i")
         need("s", check=lambda v: isinstance(v, str))

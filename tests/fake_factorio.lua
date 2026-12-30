@@ -802,6 +802,12 @@ entity_protos["curved-rail-a"].items_to_place_this = { { name = "rail", count = 
 entity_protos["rail-support"].items_to_place_this = { { name = "rail-support", count = 1 } }
 item_protos["rail-support"] = { name = "rail-support", place_result = entity_protos["rail-support"] }
 entity_protos["transport-belt"].related_underground_belt = entity_protos["underground-belt"]
+-- The sort key the game gives every entity prototype (its order, a string), and the target an upgrade
+-- planner turns a prototype into (next_upgrade): what an empty upgrade planner works from.
+for name, p in pairs(entity_protos) do
+  p.order = p.order or name
+end
+entity_protos["transport-belt"].next_upgrade = entity_protos["fast-transport-belt"]
 entity_protos["underground-belt"].items_to_place_this = { { name = "underground-belt", count = 1 } }
 -- Tiles (place_as_tile_result: a tile that can't go where the condition's layers are) and capsules.
 -- Both are plain tables in the game (PlaceAsTileResult, CapsuleAction), so missing keys read nil.
@@ -4846,8 +4852,17 @@ local function make_surface(index, name, default_tile)
   F.planner_methods.deconstruct_area = { item = "deconstruction-planner", fn = function(p) mark(planner(p), true) end }
   F.planner_methods.cancel_deconstruct_area = { item = "deconstruction-planner", fn = function(p) mark(planner(p), false) end }
   local function upgrade(p, on)
-    -- The planner's own mappings when it has any (set_mapper), else the test's F.upgrades.
-    local map = F.upgrades
+    -- The planner's own mappings when it has any (set_mapper), else the prototypes' next_upgrade with
+    -- the test's F.upgrades on top.
+    local map = {}
+    for name, proto in pairs(entity_protos) do
+      if proto.next_upgrade then
+        map[name] = proto.next_upgrade.name
+      end
+    end
+    for from, to in pairs(F.upgrades or {}) do
+      map[from] = to
+    end
     local h = p.item and stack_handles[p.item]
     local slot = h and h[1][h[2]]
     if slot and slot.mappers and #slot.mappers > 0 then
@@ -4858,6 +4873,8 @@ local function make_surface(index, name, default_tile)
         end
       end
     end
+    -- The mapping the last upgrade used, for the tests.
+    F.last_upgrade_map = map
     for _, e in ipairs(in_area(planner(p).area)) do
       local target = map[e.name] and entity_protos[map[e.name]]
       if target and (F.upgrade_marks[e] ~= nil) ~= on then

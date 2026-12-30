@@ -583,7 +583,7 @@ end
 local CLIP_ROWS = 1000 -- rows of `clip` in one part
 local CLIP_BYTES = 30000 -- bytes of a part, counted by its rows (see send_clip)
 
-local function send_clip(bp)
+local function send_clip(bp, i)
   local found, tiles = {}, {}
   local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
   for _, b in pairs(listed(function() return bp.get_blueprint_entities() end)) do
@@ -654,9 +654,12 @@ local function send_clip(bp)
       msg.p = p
       msg.n = #parts
     end
+    -- The slot the blueprint is in (bp_look, copy into the library stack); a clipboard's has none.
+    msg.i = i
     transport.send_reliable_priority(msg)
   end
 end
+M.send_clip = send_clip
 
 -- Vehicles and rolling stock aren't copied (Ctrl+C, Ctrl+X): they are taken off the blueprint's list,
 -- which is written back (dense, numbered anew) only when something was taken off.
@@ -687,17 +690,28 @@ local function cut_targets(mapping)
   return out
 end
 
+-- The answer to a copy with nothing in it. With `library` (a copy into the library stack) it names that
+-- stack, so the client knows which answer it is.
+local function empty_clip(library)
+  return { t = "clip", l = {}, i = library and -1 or nil }
+end
+
 -- {x1, y1, x2, y2, cut, bp}: copies the area into the clipboard (cut = 1 also marks what was copied for
 -- deconstruction, as Factorio's cut does; a copied ghost is removed at once), or with bp = 1 makes a new
 -- blueprint of it in the main inventory. Without bp, vehicles and rolling stock are left out.
+-- With bp = 1, to = -1 and new = 1 the blueprint goes into the library stack whatever is there (a kept
+-- one goes to the inventory first; `keep` = 1 keeps this one), and the clipboard is left alone. It
+-- answers `clip` with `i` = -1.
 function M.copy(cmd)
   local c = puppet.get()
   if not c then
     return
   end
+  local to = math.floor(tonumber(cmd.to) or 0)
+  local library = cmd.bp == 1 and cmd.new == 1 and to == -1
   local area, why = area_of(cmd)
   if not area then
-    transport.send_reliable_priority({ t = "clip", l = {} })
+    transport.send_reliable_priority(empty_clip(library))
     return puppet.message(why)
   end
   local work = copy_work()
@@ -709,8 +723,20 @@ function M.copy(cmd)
   end
   if not work.is_blueprint_setup() then
     work.clear()
-    transport.send_reliable_priority({ t = "clip", l = {} })
+    transport.send_reliable_priority(empty_clip(library))
     return puppet.message("Nothing to copy there")
+  end
+  if library then
+    if not (M.blueprint_put and M.blueprint_put(c)) then
+      work.clear()
+      transport.send_reliable_priority(empty_clip(true))
+      return
+    end
+    local slot = M.blueprint_stack(c, -1, true)
+    slot.set_stack(work)
+    work.clear()
+    storage.f3d.lib_keep = cmd.keep == 1 or nil
+    return send_clip(slot, -1)
   end
   -- The copy has something: it becomes the clipboard (an empty one leaves the clipboard as it was).
   local stack = clipboard()
@@ -719,7 +745,6 @@ function M.copy(cmd)
   if cmd.bp == 1 then
     local main = c.get_main_inventory()
     local slot, index
-    local to = math.floor(tonumber(cmd.to) or 0)
     if to ~= 0 then
       -- Select new contents: into that blueprint (a main slot, or -1 the library one), keeping its
       -- name and description.
