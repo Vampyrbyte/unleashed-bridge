@@ -1142,11 +1142,11 @@ local function set_deconstruction(stack, set, cmd)
   end
   local name = text_of(cmd.name)
   if set == "ef" then
-    if not name then
+    if cmd.name == nil then
       stack.set_entity_filter(n, nil)
       return true
     end
-    if not prototypes.entity[name] then
+    if not (name and prototypes.entity[name]) then
       return false
     end
     local filter = { name = name }
@@ -1158,11 +1158,11 @@ local function set_deconstruction(stack, set, cmd)
     return stack.set_entity_filter(n, filter) == true
   end
   if set == "tf" then
-    if not name then
+    if cmd.name == nil then
       stack.set_tile_filter(n, nil)
       return true
     end
-    if not prototypes.tile[name] then
+    if not (name and prototypes.tile[name]) then
       return false
     end
     return stack.set_tile_filter(n, name) == true
@@ -1179,13 +1179,13 @@ local function set_mapping(stack, cmd)
     return false
   end
   local name = text_of(cmd.name)
-  if not name then
+  if cmd.name == nil then
     stack.set_mapper(n, side, nil)
     return true
   end
   local typ = cmd.type
   local protos = (typ == "item" and prototypes.item) or (typ == "entity" and prototypes.entity) or nil
-  if not (protos and protos[name]) then
+  if not (name and protos and protos[name]) then
     return false
   end
   local old = n <= (stack.mapper_count or 0) and stack.get_mapper(n, side) or nil
@@ -1214,9 +1214,10 @@ end
 local function set_planner(stack, kind, cmd)
   local set = cmd.set
   if set == "label" then
+    -- The icons first: only they can be refused, and then the label and description stay too.
+    apply_icons(stack, known_icons(cmd.ic))
     stack.label = type(cmd.name) == "string" and cmd.name or ""
     stack.planner_description = type(cmd.text) == "string" and cmd.text or ""
-    apply_icons(stack, known_icons(cmd.ic))
     return true
   end
   if kind == "d" then

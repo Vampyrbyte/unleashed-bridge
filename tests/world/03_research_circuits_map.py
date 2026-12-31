@@ -1375,8 +1375,8 @@ dp.preview_icons = lua.eval('{{signal = {type = "item", name = "iron-plate"}, in
 up_p.set_mapper(1, "from", lua.table_from({"type": "entity", "name": "transport-belt"}))
 up_p.set_mapper(1, "to", lua.table_from({"type": "entity", "name": "fast-transport-belt"}))
 up_p.set_mapper(5, "to", lua.table_from({"type": "entity", "name": "wooden-chest", "quality": "rare"}))
-up_p.set_mapper(6, "from", lua.table_from({"type": "item", "name": "speed-module"}))
-up_p.set_mapper(6, "to", lua.table_from({"type": "item", "name": "productivity-module", "module_limit": 3}))
+up_p.set_mapper(6, "from", lua.table_from({"type": "item", "name": "speed-module", "module_filter": "beacon"}))
+up_p.set_mapper(6, "to", lua.table_from({"type": "item", "name": "productivity-module", "module_limit": 3, "module_slots": 2}))
 send({"t": "pl_open", "q": 41, "i": pw_d})
 send({"t": "pl_open", "q": 42, "i": pw_u})
 send({"t": "pl_open", "q": 43, "i": pw_plate})
@@ -1418,6 +1418,14 @@ send({"t": "pl_set", "q": 65, "i": pw_d, "set": "ef", "n": 0, "name": "wooden-ch
 send({"t": "pl_set", "q": 66, "i": pw_d, "set": "tf", "n": 1, "name": "no-such-tile"})
 send({"t": "pl_set", "q": 67, "i": pw_d, "set": "map", "n": 1, "side": "from", "type": "item", "name": "iron-plate"})
 send({"t": "pl_set", "q": 68, "i": pw_plate, "set": "trees", "v": 1})
+# Changes that must leave the planner as it is: places outside 1 to 1000, names that aren't names, bad icons.
+send({"t": "pl_set", "q": 81, "i": pw_d, "set": "label", "name": "Iconed", "text": "Two", "ic": [[2, "item", "iron-plate"], [4, "item", "no-such-item"]]})
+send({"t": "pl_set", "q": 82, "i": pw_d, "set": "label", "name": "Half", "ic": [1]})
+send({"t": "pl_set", "q": 83, "i": pw_d, "set": "ef", "n": 1001, "name": "wooden-chest"})
+send({"t": "pl_set", "q": 84, "i": pw_d, "set": "ef", "n": 1.5, "name": "wooden-chest"})
+send({"t": "pl_set", "q": 85, "i": pw_d, "set": "ef", "n": 1, "name": 5})
+send({"t": "pl_set", "q": 86, "i": pw_d, "set": "tf", "n": 1, "name": ""})
+send({"t": "pl_set", "q": 87, "i": pw_u, "set": "map", "n": 1, "side": "from", "type": "entity", "name": ""})
 tick(2)
 msgs = take()
 plws = {m["q"]: m for m in of_type(msgs, "plw")}
@@ -1442,6 +1450,16 @@ check(plws[67].get("maps") is None and plws[67].get("ef") == plws[64].get("ef") 
       "pl_set map on a deconstruction planner changes nothing")
 check(plws[68].get("no") == 1 and any(m["text"] == "That isn't a planner" for m in of_type(msgs, "msg")),
       "pl_set on an iron plate answers plw with no")
+check(plws[81].get("ic") == [[2, "item", "iron-plate"]] and plws[81].get("name") == "Iconed",
+      f"pl_set label writes the icons, and leaves an unknown one out: {plws[81]}")
+check(plws[82].get("name") == "Iconed" and plws[82].get("text") == "Two" and plws[82].get("ic") == plws[81].get("ic")
+      and any(m["text"] == "Can't change this planner" for m in of_type(msgs, "msg")),
+      f"pl_set label with icons that can't be read changes nothing, and says so: {plws[82]}")
+check(dp.get_entity_filter(0) is None and [dp.entity_filter_count, dp.tile_filter_count] == [12, 1]
+      and all(plws[q].get("ef") == plws[81].get("ef") and plws[q].get("tf") == plws[81].get("tf") for q in (83, 84, 85, 86)),
+      f"a place outside 1 to 1000 or a name that isn't one changes no filter: {plws[86].get('ef')} {plws[86].get('tf')}")
+check(plws[87].get("maps")[0] == [1, ["entity", "transport-belt"], ["entity", "fast-transport-belt"]],
+      f"an empty name doesn't empty a mapping's side: {plws[87].get('maps')}")
 # Upgrade planner: a mapping's sides; a module keeps its limit when it stays the same item.
 send({"t": "pl_set", "q": 71, "i": pw_u, "set": "map", "n": 7, "side": "from", "type": "entity", "name": "transport-belt",
       "quality": "uncommon", "cmp": "\u2265"})
@@ -1454,12 +1472,18 @@ check(plws[71].get("maps")[-1] == [7, ["entity", "transport-belt", "uncommon", "
 check(plws[72].get("maps")[-1] == [7, ["entity", "transport-belt", "uncommon", "\u2265"], ["entity", "fast-transport-belt", "rare"]]
       and up_p.get_mapper(7, "to").comparator is None, f"pl_set map to: a quality and no comparator: {plws[72].get('maps')}")
 # Checked between the changes: the module's limit is not in plw.
+send({"t": "pl_set", "q": 78, "i": pw_u, "set": "map", "n": 6, "side": "from", "type": "item", "name": "speed-module",
+      "quality": "rare"})
 send({"t": "pl_set", "q": 73, "i": pw_u, "set": "map", "n": 6, "side": "to", "type": "item", "name": "productivity-module",
       "quality": "rare"})
 tick(2)
 take()
-check(up_p.get_mapper(6, "to").module_limit == 3 and up_p.get_mapper(6, "to").quality == "rare",
-      "pl_set map to the same module with another quality keeps its module limit")
+check(up_p.get_mapper(6, "to").module_limit == 3 and up_p.get_mapper(6, "to").module_slots == 2
+      and up_p.get_mapper(6, "to").quality == "rare",
+      "pl_set map to the same module with another quality keeps its module limit and slots")
+check(up_p.get_mapper(6, "from").module_filter == "beacon" and up_p.get_mapper(6, "from").quality == "rare"
+      and up_p.get_mapper(6, "from").comparator == "=",
+      "pl_set map from the same module with another quality keeps its entity filter")
 send({"t": "pl_set", "q": 74, "i": pw_u, "set": "map", "n": 6, "side": "to", "type": "item", "name": "speed-module"})
 tick(2)
 take()
