@@ -14,6 +14,7 @@ local transport = require("scripts.transport")
 local history = require("scripts.history")
 local tracker = require("scripts.tracker")
 local ui_actions = require("scripts.ui_actions")
+local registry = require("scripts.registry")
 
 local M = {}
 
@@ -51,6 +52,33 @@ local function stack_at(c, i, empty)
 end
 -- ui_actions.copy writes a reselected blueprint through this (planners requires ui_actions).
 ui_actions.blueprint_stack = stack_at
+
+-- The hand lets go of the library stack. A kept one (a copy made with `keep`, lib_keep) moves to the
+-- main inventory's first empty slot; anything else is cleared. False when a kept one can't go (full).
+local function put_away(c)
+  local s = storage.f3d
+  local stack = cursor_stack()
+  if not stack.valid_for_read then
+    return true
+  end
+  if s.lib_keep then
+    local inventory = c.get_main_inventory()
+    local slot = inventory and inventory.find_empty_stack()
+    if not slot then
+      puppet.message("Inventory full")
+      return false
+    end
+    slot.set_stack(stack)
+    stack.clear()
+    puppet.send_inventory_now()
+  else
+    stack.clear()
+  end
+  s.lib_keep = nil
+  return true
+end
+-- ui_actions.copy puts the library stack away through this before it writes a new blueprint there.
+ui_actions.blueprint_put = put_away
 
 -- A book stands for its active page.
 local function blueprint_of(stack)
@@ -99,7 +127,10 @@ end
 -- to other directions of the same rail (found in the real game: tools/live_check.py check_flips).
 -- Signals, train stops and rolling stock are refused (FLIP_REFUSED): which side of the track they
 -- stand on changes, and that hasn't been checked against the game.
-local MIRROR_TYPES = { ["assembling-machine"] = true, ["furnace"] = true }
+-- Types whose prototypes have use_mirroring (crafting machines, mining drills, inserters): reading it on
+-- another type may raise.
+local USE_MIRRORING_TYPES = { ["assembling-machine"] = true, furnace = true, ["rocket-silo"] = true,
+  ["mining-drill"] = true, inserter = true }
 local FLIP_REFUSED = { ["rail-signal"] = true, ["rail-chain-signal"] = true, ["train-stop"] = true, ["locomotive"] = true,
   ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
 local RAIL_MIRROR = {
@@ -138,8 +169,20 @@ local function mirrored(bp)
       return nil, "Blueprints with " .. t .. " can't be flipped here"
     end
     e.position = mirror_vector(e.position)
-    e.direction = RAIL_MIRROR[t] and RAIL_MIRROR[t](e.direction or 0) or (16 - (e.direction or 0)) % 16
-    if MIRROR_TYPES[t] then
+    local d = e.direction or 0
+    if RAIL_MIRROR[t] then
+      e.direction = RAIL_MIRROR[t](d)
+    elseif t == "storage-tank" and proto.two_direction_only and (d % 8 == 0 or d % 8 == 4) then
+      -- Such a tank faces north or east only, so a flip swaps the two in place of a reflection: 0 and 4, and 8
+      -- and 12 (the same pair in the other half turn). Generators have two_direction_only too, but their
+      -- direction is reflected as any other's (a steam engine facing north looks the same flipped, seen in the game).
+      e.direction = d + 4 - 2 * (d % 8)
+    else
+      e.direction = (16 - d) % 16
+    end
+    -- An inserter with its own pickup or drop place keeps its mirror flag; the places are reflected.
+    local own_places = t == "inserter" and (e.pickup_position or e.drop_position)
+    if USE_MIRRORING_TYPES[t] and proto.use_mirroring and not own_places then
       e.mirror = not e.mirror or nil
     end
     if t == "splitter" or t == "lane-splitter" then
@@ -164,6 +207,9 @@ local function mirrored(bp)
   end
   return copy
 end
+-- ui_actions.paste (Ctrl+V with `bm` and `m`) uses these (planners requires ui_actions).
+ui_actions.build_mode = build_mode
+ui_actions.mirrored = mirrored
 
 -- {i (main inventory slot, -1 the library one), x, y (fixed), d, sf? (1: super-forced), bm? (0
 -- normal, 1 forced, 2 super-forced), m? (1: flipped east-west)}: the blueprint's ghosts, centred
@@ -197,6 +243,26 @@ function M.blueprint(cmd)
   end
   if #ghosts == 0 then
     puppet.message("Nothing to place there")
+  end
+end
+
+-- {i}: the blueprint at slot `i` (-1 the library one) as a `clip` with `i` in every part, so the client
+-- can draw it on the hand. A slot with no blueprint, or an empty one, answers an empty `clip`.
+function M.look(cmd)
+  local c = puppet.get()
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if stack and stack.is_blueprint and stack.is_blueprint_setup() then
+    return ui_actions.send_clip(stack, i)
+  end
+  transport.send_reliable_priority({ t = "clip", l = {}, i = i })
+end
+
+-- {}: the hand lets go of the library stack (see put_away).
+function M.put(_)
+  local c = puppet.get()
+  if c then
+    put_away(c)
   end
 end
 
@@ -288,51 +354,171 @@ function M.decon(cmd)
 end
 
 -- A copy of an upgrade planner with every mapping the other way round (in the history's scratch
--- stack): Factorio's downgrade, its right-drag.
+-- stack): Factorio's downgrade, its right-drag. The "to" side becomes the "from" side with exactly its
+-- quality (normal when it has none), and the target gets the "from" side's quality without its
+-- comparator (normal when it has none). Nothing else of a mapping is carried over.
 local function reversed(stack)
   local copy = history.scratch()
   copy.set_stack({ name = "upgrade-planner", count = 1 })
   for i = 1, stack.mapper_count do
     local from, to = stack.get_mapper(i, "from"), stack.get_mapper(i, "to")
     if from and from.name and to and to.name then
-      copy.set_mapper(i, "from", to)
-      copy.set_mapper(i, "to", from)
+      copy.set_mapper(i, "from", { type = to.type, name = to.name, quality = to.quality or "normal", comparator = "=" })
+      copy.set_mapper(i, "to", { type = from.type, name = from.name, quality = from.quality or "normal" })
     end
   end
   return copy
 end
 
--- {i (slot of an upgrade planner, -1 the library one), x1, y1, x2, y2, cancel, down? (1: the
--- mappings the other way round, Factorio's right-drag downgrade)}: marks the area for upgrade by
--- the planner's mappings, or with cancel = 1 unmarks it.
+-- Whether a planner's mappings include one whole pair (both names).
+local function has_complete_mapping(stack)
+  for i = 1, stack.mapper_count do
+    local from, to = stack.get_mapper(i, "from"), stack.get_mapper(i, "to")
+    if from and from.name and to and to.name then
+      return true
+    end
+  end
+  return false
+end
+
+-- The upgrade pairs the prototypes give, once per load: each entity prototype with a next_upgrade
+-- maps back from that target to itself (`from` the target, `to` the entity). Where several share one
+-- target, the first by order and then name wins. Sorted by the target's name.
+local downgrade_pairs
+local function prototype_pairs()
+  if downgrade_pairs then
+    return downgrade_pairs
+  end
+  local list = {}
+  for name, p in pairs(prototypes.entity) do
+    local target = p.next_upgrade
+    if target then
+      list[#list + 1] = { from = target.name, to = name, order = p.order, name = name }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.order ~= b.order then
+      return a.order < b.order
+    end
+    return a.name < b.name
+  end)
+  local seen, out = {}, {}
+  for _, pair in ipairs(list) do
+    if not seen[pair.from] then
+      seen[pair.from] = true
+      out[#out + 1] = { from = pair.from, to = pair.to }
+    end
+  end
+  table.sort(out, function(a, b) return a.from < b.from end)
+  downgrade_pairs = out
+  return out
+end
+
+-- The qualities a prototype stands in the area with, as entities and as ghosts: each name once, in the
+-- order of the qualities' level and then name (normal first).
+local function qualities_standing(surface, area, force, name)
+  local seen, list = {}, {}
+  for _, filter in ipairs({ { name = name }, { ghost_name = name } }) do
+    filter.area, filter.force = area, force
+    for _, e in ipairs(surface.find_entities_filtered(filter)) do
+      local qname = e.quality and e.quality.name or "normal"
+      if not seen[qname] then
+        seen[qname] = true
+        list[#list + 1] = qname
+      end
+    end
+  end
+  table.sort(list, function(a, b)
+    local la, lb = prototypes.quality[a].level, prototypes.quality[b].level
+    if la ~= lb then
+      return la < lb
+    end
+    return a < b
+  end)
+  return list
+end
+
+-- Fills the scratch planner `copy` with the prototype pairs whose target stands in the area (as an
+-- entity, or as a ghost of it): one mapping per quality standing there, with that quality on both sides,
+-- so a downgrade keeps the quality. Stops at the first mapping the game refuses.
+local function fill_from_prototypes(c, copy, area)
+  local surface = puppet.surface(c)
+  local n = 0
+  for _, pair in ipairs(prototype_pairs()) do
+    for _, quality in ipairs(qualities_standing(surface, area, c.force, pair.from)) do
+      n = n + 1
+      local ok, err = pcall(function()
+        copy.set_mapper(n, "from", { type = "entity", name = pair.from, quality = quality, comparator = "=" })
+        copy.set_mapper(n, "to", { type = "entity", name = pair.to, quality = quality })
+      end)
+      if not ok then
+        log("[unleashed-bridge] downgrade: stopped at mapping " .. n .. ": " .. tostring(err))
+        return
+      end
+    end
+  end
+end
+
+-- The planner to mark a downgrade with: the planner's own mappings the other way round, or, when it
+-- has no whole mapping (an empty planner, `empty`: the scratch one itself), the prototypes' pairs.
+-- The scratch stack is used for the copy, so the planner itself is never it unless `empty`.
+local function downgrade(c, stack, area, empty)
+  if not empty and has_complete_mapping(stack) then
+    return reversed(stack)
+  end
+  local copy = history.scratch()
+  copy.set_stack({ name = "upgrade-planner", count = 1 })
+  fill_from_prototypes(c, copy, area)
+  return copy
+end
+
+-- {i (slot of an upgrade planner, -1 the library one, or 0 for an empty planner the game would
+-- upgrade each entity of by its next_upgrade), x1, y1, x2, y2, cancel, down? (1: the mappings the
+-- other way round, Factorio's right-drag downgrade)}: marks the area for upgrade by the planner's
+-- mappings, or with cancel = 1 unmarks it.
 function M.upgrade(cmd)
   local c = puppet.get()
   if not c then
     return
   end
-  local stack = stack_at(c, cmd.i)
-  if not (stack and stack.is_upgrade_item) then
-    return puppet.message("That isn't an upgrade planner")
+  local empty = (tonumber(cmd.i) or 0) == 0
+  local stack
+  if not empty then
+    stack = stack_at(c, cmd.i)
+    if not (stack and stack.is_upgrade_item) then
+      return puppet.message("That isn't an upgrade planner")
+    end
   end
   -- Unlike deconstruction planners, upgrade planners have no area methods (2.1): the surface
   -- takes the planner as `item`.
-  local spec = { force = c.force, area = area_of(cmd), item = stack }
+  local spec = { force = c.force, area = area_of(cmd) }
   if not spec.area or not map.check_charted(c, centre_of(spec.area)) then
     return
   end
+  if empty then
+    stack = history.scratch()
+    stack.set_stack({ name = "upgrade-planner", count = 1 })
+  end
+  spec.item = stack
   local cancel = cmd.cancel == 1 or cmd.cancel == true
   local down = cmd.down == 1 and not cancel
   local before = cancel and history.marked(puppet.surface(c), spec.area, true) or history.unmarked(puppet.surface(c), spec.area, true)
   if cancel then
     puppet.surface(c).cancel_upgrade_area(spec)
   elseif down then
-    spec.item = reversed(stack)
-    puppet.surface(c).upgrade_area(spec)
+    spec.item = downgrade(c, stack, spec.area, empty)
+    -- A planner with no whole mapping would upgrade each entity, so only a complete one marks.
+    if has_complete_mapping(spec.item) then
+      puppet.surface(c).upgrade_area(spec)
+    end
     spec.item.clear()
   else
     puppet.surface(c).upgrade_area(spec)
   end
   history.marks(c, before, true, cancel)
+  if empty then
+    stack.clear()
+  end
 end
 
 -- {i}: the planner window's delete button: the blueprint, book or planner at slot `i` (-1 the
@@ -342,6 +528,10 @@ function M.delete(cmd)
   local stack = c and stack_at(c, cmd.i)
   if stack and (stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item) then
     stack.clear()
+  end
+  -- The library stack is gone, so its kept mark goes with it.
+  if tonumber(cmd.i) == -1 then
+    storage.f3d.lib_keep = nil
   end
 end
 
@@ -443,6 +633,11 @@ local function import_into(c, i, data)
       return nil
     end
   else
+    -- A kept blueprint in the library stack goes away first; when it can't, nothing is imported. A library
+    -- stack that isn't kept is written over as it is, so a string that doesn't import leaves it there.
+    if i == -1 and storage.f3d.lib_keep and not put_away(c) then
+      return nil
+    end
     stack = stack_at(c, i, true)
   end
   if not stack then
@@ -464,6 +659,9 @@ local function import_into(c, i, data)
   end
   if i ~= -1 then
     puppet.send_inventory_now()
+  else
+    -- A library record is not a kept one: the hand's put-away clears it.
+    storage.f3d.lib_keep = nil
   end
   return slot
 end
@@ -480,6 +678,717 @@ function M.set(cmd)
   if slot then
     local stack = stack_at(c, slot)
     transport.send_reliable_priority({ t = "bp_ok", q = math.floor(tonumber(cmd.q) or 0), i = slot, item = stack and stack.name or "" })
+  end
+end
+
+---------------------------------------------------------------------------------------------
+-- The blueprint's window: its name, description, icons, grid and contents (bp_open, bp_save), and
+-- what "Select new contents" keeps of the blueprint it replaces (ui_actions.copy).
+
+-- The prototype class each signal type names, and whether a signal of that type and name exists.
+local SIGNAL_CLASS = {
+  item = "item", fluid = "fluid", virtual = "virtual_signal", entity = "entity", recipe = "recipe",
+  ["space-location"] = "space_location", ["asteroid-chunk"] = "asteroid_chunk", quality = "quality",
+}
+local function known_signal(kind, name)
+  local class = SIGNAL_CLASS[kind]
+  local protos = class and prototypes[class]
+  return type(name) == "string" and protos ~= nil and protos[name] ~= nil
+end
+
+-- The icons among `rows` ([index, type, name, quality?], as the window sends them) that name a signal
+-- Factorio has, as preview_icons. The others are left out.
+local function known_icons(rows)
+  local out = {}
+  for _, row in ipairs(type(rows) == "table" and rows or {}) do
+    local kind, name = row[2], row[3]
+    if known_signal(kind, name) then
+      local signal = { type = kind, name = name }
+      if type(row[4]) == "string" and row[4] ~= "" then
+        signal.quality = row[4]
+      end
+      out[#out + 1] = { index = math.floor(tonumber(row[1]) or 0), signal = signal }
+    end
+  end
+  return out
+end
+
+-- A blueprint's icons as the window reads them: [index, type, name, quality?] by index. The quality is
+-- left out when normal; a signal with no type is an item.
+local function window_icons(stack)
+  local out = {}
+  local ok, icons = pcall(function() return stack.preview_icons end)
+  for _, icon in pairs(ok and icons or {}) do
+    local sig = icon.signal or {}
+    if sig.name then
+      local row = { icon.index or 0, sig.type or "item", sig.name }
+      if sig.quality and sig.quality ~= "normal" then
+        row[4] = sig.quality
+      end
+      out[#out + 1] = row
+    end
+  end
+  table.sort(out, function(a, b) return a[1] < b[1] end)
+  return out
+end
+
+-- A pair [x, y] from a JSON list (or an object with x and y); nil when it isn't one.
+local function pair_of(v)
+  if type(v) ~= "table" then
+    return nil
+  end
+  return { math.floor(tonumber(v[1] or v.x) or 0), math.floor(tonumber(v[2] or v.y) or 0) }
+end
+
+-- Whether n is in one of the ranges [a, b, c, d, ...] (both ends included).
+local function in_ranges(list, n)
+  if type(list) ~= "table" then
+    return false
+  end
+  for k = 1, #list, 2 do
+    local a = tonumber(list[k]) or 0
+    local b = tonumber(list[k + 1]) or a
+    if n >= a and n <= b then
+      return true
+    end
+  end
+  return false
+end
+
+-- A list from a Factorio call, or {} when it fails or is nil.
+local function list_of(fn)
+  local ok, list = pcall(fn)
+  return ok and list or {}
+end
+
+-- A field of a stack, or nil when it can't be read.
+local function field_of(stack, key)
+  local ok, value = pcall(function() return stack[key] end)
+  return ok and value or nil
+end
+
+-- The grid as the window reads it: `snap` [w, h] (nil when there is no grid), `abs` 1 when absolute and
+-- `pos` [x, y] when the grid has a position.
+local function grid_state(stack, state)
+  local snap = field_of(stack, "blueprint_snap_to_grid")
+  if snap then
+    state.snap = { snap.x or snap[1], snap.y or snap[2] }
+    state.abs = field_of(stack, "blueprint_absolute_snapping") and 1 or nil
+  end
+  local pos = field_of(stack, "blueprint_position_relative_to_grid")
+  if pos then
+    state.pos = { pos.x or pos[1], pos.y or pos[2] }
+  end
+  return state
+end
+-- ui_actions.send_clip puts the grid into the clip's first part with this.
+ui_actions.grid_state = grid_state
+
+-- A blueprint's icons and grid as the window reads them (bpw's ic, snap, abs and pos).
+local function window_state(stack)
+  return grid_state(stack, { ic = window_icons(stack) })
+end
+
+-- Writes the icons (preview_icons, from known_icons) and the grid. A nil `snap` is no grid; with `abs` 1 the
+-- position is `pos`, or 0, 0 when there is none.
+local function apply_icons(stack, icons)
+  stack.preview_icons = icons
+end
+local function apply_grid(stack, snap, abs, pos)
+  if not snap then
+    stack.blueprint_snap_to_grid = nil
+    return
+  end
+  stack.blueprint_snap_to_grid = { x = snap[1], y = snap[2] }
+  stack.blueprint_absolute_snapping = abs == 1
+  if abs == 1 then
+    stack.blueprint_position_relative_to_grid = { x = pos and pos[1] or 0, y = pos and pos[2] or 0 }
+  end
+end
+
+-- The entities of a blueprint kept after a removal, numbered anew 1, 2, 3 in order. Their wires' rows
+-- [number, connector, number, connector] follow the new numbers; a row naming a removed entity is dropped.
+-- A locomotive's or wagon's stock_connections is one table {stock, front, back} that names entities by
+-- number, its own `stock` included: a neighbour taken out becomes nil, so a table with no neighbour
+-- keeps only `stock`.
+local function renumbered(kept)
+  local new = {}
+  for k, b in ipairs(kept) do
+    new[b.entity_number] = k
+  end
+  for k, b in ipairs(kept) do
+    b.entity_number = k
+    if type(b.wires) == "table" then
+      local rows = {}
+      for _, w in ipairs(b.wires) do
+        local from, to = new[w[1]], new[w[3]]
+        if from and to then
+          rows[#rows + 1] = { from, w[2], to, w[4] }
+        end
+      end
+      b.wires = #rows > 0 and rows or nil
+    end
+    if type(b.stock_connections) == "table" then
+      local c = b.stock_connections
+      b.stock_connections = {
+        stock = c.stock and new[c.stock],
+        front = c.front and new[c.front],
+        back = c.back and new[c.back],
+      }
+    end
+  end
+  return kept
+end
+
+-- The item a prototype places, as {name, count}; nil when it places none.
+local function first_item(proto)
+  local ok, items = pcall(function() return proto.items_to_place_this end)
+  local first = ok and items and items[1]
+  return first and first.name and { first.name, first.count or 1 } or nil
+end
+
+-- A request's count: the sum over its inventories (1 each when no count), or the grid's count.
+local function request_count(r)
+  local items = type(r.items) == "table" and r.items or {}
+  if items.in_inventory then
+    local n = 0
+    for _, p in ipairs(items.in_inventory) do
+      n = n + (p.count or 1)
+    end
+    return n
+  end
+  return items.grid_count or 0
+end
+
+-- The largest `bpw` the client gets whole; a bigger one leaves its modules out and sends `cut`.
+local WINDOW_BYTES = 40000
+
+-- Sends `bpw` for the blueprint `stack` at slot `i`: its name, description, icons, grid, the items its
+-- prototypes place (`pl` and `tpl`) and its modules (`mods`, left out with `cut` when too big).
+local function send_window(q, i, stack)
+  local state = window_state(stack)
+  local msg = { t = "bpw", q = q, i = i, ic = state.ic, snap = state.snap, abs = state.abs, pos = state.pos }
+  local name, text = field_of(stack, "label"), field_of(stack, "blueprint_description")
+  if type(name) == "string" and name ~= "" then
+    msg.name = name
+  end
+  if type(text) == "string" and text ~= "" then
+    msg.text = text
+  end
+  local pl, tpl, mods = {}, {}, {}
+  local seen, seen_tiles = {}, {}
+  for _, b in ipairs(list_of(function() return stack.get_blueprint_entities() end)) do
+    if not seen[b.name] then
+      seen[b.name] = true
+      local id = registry.entity_id(b.name)
+      local proto = id > 0 and prototypes.entity[b.name]
+      local first = proto and first_item(proto)
+      if first then
+        pl[#pl + 1] = { id, first[1], first[2] }
+      end
+    end
+    for _, r in ipairs(type(b.items) == "table" and b.items or {}) do
+      local id = type(r.id) == "table" and r.id or {}
+      if id.name then
+        local row = { b.entity_number, id.name, request_count(r) }
+        if type(id.quality) == "string" and id.quality ~= "" and id.quality ~= "normal" then
+          row[4] = id.quality
+        end
+        mods[#mods + 1] = row
+      end
+    end
+  end
+  for _, t in ipairs(list_of(function() return stack.get_blueprint_tiles() end)) do
+    if not seen_tiles[t.name] then
+      seen_tiles[t.name] = true
+      local first = prototypes.tile[t.name] and first_item(prototypes.tile[t.name])
+      if first then
+        tpl[#tpl + 1] = { t.name, first[1], first[2] }
+      end
+    end
+  end
+  msg.pl, msg.tpl = pl, tpl
+  -- The bytes the rows and the name and description take (the client's limit, see WINDOW_BYTES).
+  local size = #(msg.name or "") + #(msg.text or "")
+  for _, row in ipairs(pl) do
+    size = size + #row[2] + 30
+  end
+  for _, row in ipairs(tpl) do
+    size = size + #row[2] + #row[1] + 30
+  end
+  for _, row in ipairs(mods) do
+    size = size + #row[2] + 30
+  end
+  if size > WINDOW_BYTES then
+    msg.cut = 1
+  else
+    msg.mods = mods
+  end
+  transport.send_reliable_priority(msg)
+end
+
+-- {q, i}: the window of the blueprint at slot `i` (-1 the library one): `bpw` first, then its contents as
+-- `clip` with `en` and `tn` (the entity numbers and tile places), so the window can show and take out each
+-- thing. Not a blueprint: `bpw` with `no` and a message.
+function M.open(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if not (stack and stack.is_blueprint) then
+    puppet.message("That isn't a blueprint")
+    transport.send_reliable_priority({ t = "bpw", q = q, i = i, no = 1 })
+    return
+  end
+  send_window(q, i, stack)
+  ui_actions.send_clip(stack, i, true)
+end
+
+-- Refuses a save: the message (when there is one) and `bp_ok` with `no`, so the client stays in its window.
+local function save_refused(q, i, why)
+  if why then
+    puppet.message(why)
+  end
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = i, item = "", no = 1 })
+end
+
+-- The planner windows (pl_open, pl_set, pl_copy). Both planners are one kind of window with their own
+-- fields; the kind is "d" (deconstruction) or "u" (upgrade) in every message.
+local FILTER_MODE = defines.deconstruction_item.entity_filter_mode
+local TILE_FILTER_MODE = defines.deconstruction_item.tile_filter_mode
+local TILE_SELECTION = defines.deconstruction_item.tile_selection_mode
+-- The tile selection as the window's `ts`: normal 0, always 1, never 2, only 3.
+local TILE_MODE_NUMBER = {
+  [TILE_SELECTION.normal] = 0, [TILE_SELECTION.always] = 1, [TILE_SELECTION.never] = 2, [TILE_SELECTION.only] = 3,
+}
+local TILE_MODE_BY_NUMBER = {
+  [0] = TILE_SELECTION.normal, TILE_SELECTION.always, TILE_SELECTION.never, TILE_SELECTION.only,
+}
+
+-- "d" for a deconstruction planner, "u" for an upgrade planner, nil for anything else (or no stack).
+local function planner_kind(stack)
+  if not stack then
+    return nil
+  end
+  if stack.is_deconstruction_item then
+    return "d"
+  end
+  if stack.is_upgrade_item then
+    return "u"
+  end
+  return nil
+end
+
+-- The result of a method call on a stack, or nil when it fails (an index out of range, say).
+local function call_of(stack, key, ...)
+  local ok, value = pcall(function(...) return stack[key](...) end, ...)
+  return ok and value or nil
+end
+
+-- A string from a message, or nil when it is missing or empty.
+local function text_of(v)
+  return type(v) == "string" and v ~= "" and v or nil
+end
+
+-- A quality as its name: a string, or a LuaQualityPrototype's name; nil when there is none.
+local function quality_name(q)
+  if type(q) == "table" then
+    q = q.name
+  end
+  return text_of(q)
+end
+
+-- A place in a planner's filter or mapping list: a whole number from 1 to 1000, else nil.
+local function place_of(v)
+  local n = tonumber(v)
+  if n and n == math.floor(n) and n >= 1 and n <= 1000 then
+    return math.floor(n)
+  end
+  return nil
+end
+
+-- An entity filter as a row of `ef`: [index, name, quality?, comparator?]. With no quality it is any
+-- quality, and the comparator comes only with a quality.
+local function ef_row(index, f)
+  local row = { index, f.name }
+  local q = quality_name(f.quality)
+  if q then
+    row[3] = q
+    row[4] = f.comparator or "="
+  end
+  return row
+end
+
+-- A mapping's "from" side as the window reads it: [type, name, quality?, comparator?], or 0 when empty.
+local function source_row(m)
+  if not (m and m.name) then
+    return 0
+  end
+  local row = { m.type or "item", m.name }
+  local q = quality_name(m.quality)
+  if q then
+    row[3] = q
+    row[4] = m.comparator or "="
+  end
+  return row
+end
+
+-- A mapping's "to" side as the window reads it: [type, name, quality?], or 0 when empty. No quality is
+-- normal here.
+local function target_row(m)
+  if not (m and m.name) then
+    return 0
+  end
+  local row = { m.type or "item", m.name }
+  local q = quality_name(m.quality)
+  if q then
+    row[3] = q
+  end
+  return row
+end
+
+-- Sends `plw` for the planner `stack` at slot `i`: its kind, label and description, icons and what its
+-- window shows. The lists are left out when empty (Factorio's JSON writes an empty table as an object).
+-- A deconstruction planner's filters are read by place, gaps included (`ef`, `tf`); an upgrade planner's
+-- mappings by place, with an empty side as 0 (`maps`).
+local function send_planner(q, i, stack)
+  local kind = planner_kind(stack)
+  local msg = { t = "plw", q = q, i = i, kind = kind }
+  local name, text = field_of(stack, "label"), field_of(stack, "planner_description")
+  if type(name) == "string" and name ~= "" then
+    msg.name = name
+  end
+  if type(text) == "string" and text ~= "" then
+    msg.text = text
+  end
+  local ic = window_icons(stack)
+  if #ic > 0 then
+    msg.ic = ic
+  end
+  if kind == "d" then
+    if field_of(stack, "trees_and_rocks_only") then
+      msg.trees = 1
+    end
+    if field_of(stack, "entity_filter_mode") == FILTER_MODE.blacklist then
+      msg.em = 1
+    end
+    if field_of(stack, "tile_filter_mode") == TILE_FILTER_MODE.blacklist then
+      msg.tm = 1
+    end
+    msg.ts = TILE_MODE_NUMBER[field_of(stack, "tile_selection_mode")] or 0
+    local ef, tf = {}, {}
+    for k = 1, field_of(stack, "entity_filter_count") or 0 do
+      local f = call_of(stack, "get_entity_filter", k)
+      if f and f.name then
+        ef[#ef + 1] = ef_row(k, f)
+      end
+    end
+    for k = 1, field_of(stack, "tile_filter_count") or 0 do
+      local tile = call_of(stack, "get_tile_filter", k)
+      if tile then
+        tf[#tf + 1] = { k, tile }
+      end
+    end
+    if #ef > 0 then
+      msg.ef = ef
+    end
+    if #tf > 0 then
+      msg.tf = tf
+    end
+  else
+    local maps = {}
+    for k = 1, field_of(stack, "mapper_count") or 0 do
+      local a = source_row(call_of(stack, "get_mapper", k, "from"))
+      local b = target_row(call_of(stack, "get_mapper", k, "to"))
+      if a ~= 0 or b ~= 0 then
+        maps[#maps + 1] = { k, a, b }
+      end
+    end
+    if #maps > 0 then
+      msg.maps = maps
+    end
+  end
+  transport.send_reliable_priority(msg)
+end
+
+-- Writes the deconstruction planner's `set` (`trees`, `em`, `tm`, `ts`, `ef`, `tf`). Returns whether it
+-- wrote anything: a value out of range or an unknown name changes nothing.
+local function set_deconstruction(stack, set, cmd)
+  if set == "trees" or set == "em" or set == "tm" then
+    local v = tonumber(cmd.v)
+    if v ~= 0 and v ~= 1 then
+      return false
+    end
+    if set == "trees" then
+      stack.trees_and_rocks_only = v == 1
+    elseif set == "em" then
+      stack.entity_filter_mode = v == 1 and FILTER_MODE.blacklist or FILTER_MODE.whitelist
+    else
+      stack.tile_filter_mode = v == 1 and TILE_FILTER_MODE.blacklist or TILE_FILTER_MODE.whitelist
+    end
+    return true
+  end
+  if set == "ts" then
+    local mode = TILE_MODE_BY_NUMBER[tonumber(cmd.v)]
+    if not mode then
+      return false
+    end
+    stack.tile_selection_mode = mode
+    return true
+  end
+  local n = place_of(cmd.n)
+  if not n then
+    return false
+  end
+  local name = text_of(cmd.name)
+  if set == "ef" then
+    if cmd.name == nil then
+      stack.set_entity_filter(n, nil)
+      return true
+    end
+    if not (name and prototypes.entity[name]) then
+      return false
+    end
+    local filter = { name = name }
+    local quality = text_of(cmd.quality)
+    if quality then
+      filter.quality = quality
+      filter.comparator = text_of(cmd.cmp) or "="
+    end
+    return stack.set_entity_filter(n, filter) == true
+  end
+  if set == "tf" then
+    if cmd.name == nil then
+      stack.set_tile_filter(n, nil)
+      return true
+    end
+    if not (name and prototypes.tile[name]) then
+      return false
+    end
+    return stack.set_tile_filter(n, name) == true
+  end
+  return false
+end
+
+-- Writes the upgrade planner's mapping `n` (`map`): one side, with its type, name and quality, and with
+-- the comparator on a "from" side only. The same type and name on that side keep its module settings.
+local function set_mapping(stack, cmd)
+  local n = place_of(cmd.n)
+  local side = cmd.side
+  if not n or (side ~= "from" and side ~= "to") then
+    return false
+  end
+  local name = text_of(cmd.name)
+  if cmd.name == nil then
+    stack.set_mapper(n, side, nil)
+    return true
+  end
+  local typ = cmd.type
+  local protos = (typ == "item" and prototypes.item) or (typ == "entity" and prototypes.entity) or nil
+  if not (name and protos and protos[name]) then
+    return false
+  end
+  local old = n <= (stack.mapper_count or 0) and stack.get_mapper(n, side) or nil
+  local mapper = { type = typ, name = name }
+  local quality = text_of(cmd.quality)
+  if quality then
+    mapper.quality = quality
+    if side == "from" then
+      mapper.comparator = text_of(cmd.cmp) or "="
+    end
+  end
+  if old and old.type == typ and old.name == name then
+    if side == "from" then
+      mapper.module_filter = old.module_filter
+    else
+      mapper.module_limit = old.module_limit
+      mapper.module_slots = old.module_slots
+    end
+  end
+  stack.set_mapper(n, side, mapper)
+  return true
+end
+
+-- Writes one change of `pl_set` to the planner `stack` (kind "d" or "u"). Returns whether it wrote
+-- something. A setting of the other kind changes nothing, as does a set the bridge doesn't know.
+local function set_planner(stack, kind, cmd)
+  local set = cmd.set
+  if set == "label" then
+    -- The icons first: only they can be refused, and then the label and description stay too.
+    apply_icons(stack, known_icons(cmd.ic))
+    stack.label = type(cmd.name) == "string" and cmd.name or ""
+    stack.planner_description = type(cmd.text) == "string" and cmd.text or ""
+    return true
+  end
+  if kind == "d" then
+    return set_deconstruction(stack, set, cmd)
+  end
+  if set == "map" then
+    return set_mapping(stack, cmd)
+  end
+  return false
+end
+
+-- {q, i}: the planner window's opening: `plw` for the planner at slot `i` (-1 the library one). Not a
+-- planner: a message and `plw` with `no`.
+function M.planner_open(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if not planner_kind(stack) then
+    puppet.message("That isn't a planner")
+    return transport.send_reliable_priority({ t = "plw", q = q, i = i, no = 1 })
+  end
+  send_planner(q, i, stack)
+end
+
+-- {q, i, set, ...}: one change by the planner window (see set_planner), then `plw` with the planner as it
+-- is now, also after a refusal. Not a planner: as planner_open.
+function M.planner_set(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  local kind = planner_kind(stack)
+  if not kind then
+    puppet.message("That isn't a planner")
+    return transport.send_reliable_priority({ t = "plw", q = q, i = i, no = 1 })
+  end
+  local ok, changed = pcall(set_planner, stack, kind, cmd)
+  if not ok then
+    log("[unleashed-bridge] planner change: " .. tostring(changed))
+    puppet.message("Can't change this planner")
+  elseif changed then
+    puppet.send_inventory_now()
+  end
+  send_planner(q, i, stack)
+end
+
+-- {q, i}: the planner window's copy button: the planner at slot `i` (1 or more) goes into the library
+-- stack, kept, as a blueprint's copy does, and the slot keeps it. Answers `bp_ok` (no clip).
+function M.planner_copy(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and i >= 1 and stack_at(c, i) or nil
+  if not planner_kind(stack) then
+    return save_refused(q, i, "That isn't a planner")
+  end
+  local item = stack.name
+  if not put_away(c) then
+    return save_refused(q, i)
+  end
+  cursor_stack().set_stack(stack)
+  storage.f3d.lib_keep = true
+  puppet.send_inventory_now()
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = item })
+end
+
+-- {q, i, to?, name?, text?, ic, snap?, abs?, pos?, re?, rt?, mv?}: the window's save. `re` and `rt` are ranges of
+-- entity numbers and tile places taken out; `mv` [dx, dy] moves the kept things by whole tiles. The blueprint is written only when the whole copy is made:
+-- with `to` -1 and a slot (the copy button) the copy goes to the library stack and the slot stays as it
+-- was; with `i` -1 it goes to the library stack; otherwise the slot is written. Answers `bp_ok`, after the
+-- clip when the library stack was written.
+function M.save(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if not (stack and stack.is_blueprint) then
+    return save_refused(q, i, "That isn't a blueprint")
+  end
+  local icons = known_icons(cmd.ic)
+  if #icons == 0 then
+    return save_refused(q, i, "Blueprint has to have at least one icon")
+  end
+  local entities = list_of(function() return stack.get_blueprint_entities() end)
+  local tiles = list_of(function() return stack.get_blueprint_tiles() end)
+  local kept, kept_tiles = {}, {}
+  for _, b in ipairs(entities) do
+    if not in_ranges(cmd.re, b.entity_number) then
+      kept[#kept + 1] = b
+    end
+  end
+  for n, t in ipairs(tiles) do
+    if not in_ranges(cmd.rt, n) then
+      kept_tiles[#kept_tiles + 1] = t
+    end
+  end
+  if #kept == 0 and #kept_tiles == 0 then
+    return save_refused(q, i, "Blueprint is empty")
+  end
+  local name = type(cmd.name) == "string" and cmd.name or nil
+  local text = type(cmd.text) == "string" and cmd.text or ""
+  -- `mv` moves what is kept by whole tiles (the grid's position moved the contents' origin).
+  local mv = pair_of(cmd.mv)
+  local moved = mv and (mv[1] ~= 0 or mv[2] ~= 0)
+  local function shifted(list)
+    if moved then
+      for _, row in ipairs(list) do
+        row.position = { x = row.position.x + mv[1], y = row.position.y + mv[2] }
+      end
+    end
+    return list
+  end
+  local copy = history.scratch()
+  local ok, err = pcall(function()
+    copy.set_stack(stack)
+    if #kept ~= #entities or (moved and #kept > 0) then
+      copy.set_blueprint_entities(renumbered(shifted(kept)), false)
+    end
+    if #kept_tiles ~= #tiles or (moved and #kept_tiles > 0) then
+      copy.set_blueprint_tiles(shifted(kept_tiles))
+    end
+    -- Icons and grid last: setting the entities may reset them.
+    copy.label = name or "" -- the game refuses nil here
+    copy.blueprint_description = text
+    apply_icons(copy, icons)
+    apply_grid(copy, pair_of(cmd.snap), math.floor(tonumber(cmd.abs) or 0), pair_of(cmd.pos))
+  end)
+  if not ok then
+    log("[unleashed-bridge] blueprint save: " .. tostring(err))
+    copy.clear()
+    return save_refused(q, i, "Can't save this blueprint")
+  end
+  local to_library = tonumber(cmd.to) == -1
+  if to_library and i ~= -1 and not put_away(c) then
+    copy.clear()
+    return save_refused(q, i)
+  end
+  local target, written = stack, i
+  if i == -1 or to_library then
+    target, written = cursor_stack(), -1
+    if to_library then
+      storage.f3d.lib_keep = true
+    end
+  end
+  target.set_stack(copy)
+  copy.clear()
+  puppet.send_inventory_now()
+  if written == -1 then
+    ui_actions.send_clip(cursor_stack(), -1)
+  end
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = written, item = "blueprint" })
+end
+
+-- ui_actions.copy keeps a blueprint's icons and grid through "Select new contents": read before its
+-- contents change (nil when it isn't set up), written after. Each part in its own pcall, so one failing
+-- leaves the other.
+ui_actions.window_read = function(stack)
+  local ok, set_up = pcall(function() return stack.is_blueprint_setup() end)
+  if ok and set_up then
+    return window_state(stack)
+  end
+  return nil
+end
+ui_actions.window_write = function(stack, state)
+  local icons = known_icons(state.ic)
+  if #icons > 0 then
+    pcall(apply_icons, stack, icons)
+  end
+  if state.snap then
+    pcall(apply_grid, stack, state.snap, state.abs, state.pos)
   end
 end
 

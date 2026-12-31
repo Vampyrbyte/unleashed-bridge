@@ -1719,7 +1719,7 @@ send({"t": "set_schedule", "u": hub.unit, "records": [{"station": "vulcanus", "w
 step(2)
 g = [m for m in of_type(take(), "gui") if m["u"] == hub.unit]
 h = g[-1]["hub"] if g else {}
-check(h and len(h["sec"]) == 2 and h["sec"][1]["f"] == [["iron-gear-wheel", "rare", 10, -1, "vulcanus", 5]]
+check(h and len(h["sec"]) == 2 and h["sec"][1]["f"] == [["iron-gear-wheel", "rare", 10, -1, "vulcanus", 5, 1]]
       and [r["station"] for r in h["sched"]["records"]] == ["vulcanus"] and g[-1]["slots"]["chest"][0][2] == "rare",
       f"the hub: requests, schedule, a rare stack: {h}")
 send({"t": "close"})

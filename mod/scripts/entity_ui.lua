@@ -8,12 +8,16 @@
 -- only, like screens.lua's.
 
 local circuit_settings = require("scripts.circuit_settings")
+local fluid_system = require("scripts.fluid_system")
+local item_filters = require("scripts.item_filters")
 
 local M = {}
 
 local TURRETS = { ["ammo-turret"] = "turret_ammo", ["artillery-turret"] = "artillery_turret_ammo",
   ["electric-turret"] = false, ["fluid-turret"] = false }
-local VEHICLES = { car = { "car_trunk", "car_ammo" }, ["spider-vehicle"] = { "spider_trunk", "spider_ammo" } }
+-- A vehicle's trunk, ammo and trash (its logistic trash slots, shown as the "vtrash" role).
+local VEHICLES = { car = { "car_trunk", "car_ammo", "car_trash" },
+  ["spider-vehicle"] = { "spider_trunk", "spider_ammo", "spider_trash" } }
 -- Entities with no inventory worth a screen of its own that Factorio still opens: their status,
 -- energy, fluid and circuit signals.
 local STATUS_ONLY = {
@@ -76,6 +80,13 @@ function M.no_output(kind)
     or kind == "pole" or kind == "panel"
 end
 
+-- A car's or spidertron's trash inventory (its logistic trash slots), or nil.
+function M.vehicle_trash(e)
+  local names = VEHICLES[e.type]
+  local index = names and define_index(names[3])
+  return index and e.get_inventory(index) or nil
+end
+
 -- Adds this module's inventories through add(role, inventory).
 function M.add_inventories(e, kind, add)
   if kind == "turret" then
@@ -87,6 +98,7 @@ function M.add_inventories(e, kind, add)
     local trunk, ammo = define_index(names[1]), define_index(names[2])
     add("trunk", trunk and e.get_inventory(trunk))
     add("car_ammo", ammo and e.get_inventory(ammo))
+    add("vtrash", M.vehicle_trash(e))
   elseif kind == "silo" then
     local index = define_index("crafter_input") or define_index("assembling_machine_input")
     add("input", index and e.get_inventory(index))
@@ -96,27 +108,23 @@ function M.add_inventories(e, kind, add)
   end
 end
 
-local function filter_name(f)
-  if type(f) == "string" then
-    return f
-  end
-  if type(f) ~= "table" then
-    return ""
-  end
-  local name = f.name
-  if type(name) == "table" then
-    name = name.name
-  end
-  return name or ""
-end
+-- A filter's item name and its `fq` wire form (item_filters.lua, shared with Alt-mode's views).
+local filter_name = item_filters.name
+local filter_wire = item_filters.wire
 
 local function inserter_info(e)
   local n = e.filter_slot_count
-  local filters = {}
+  local filters, wires, any = {}, {}, false
   for i = 1, n do
-    filters[i] = filter_name(e.get_filter(i))
+    local f = e.get_filter(i)
+    filters[i] = filter_name(f)
+    wires[i] = filter_wire(f)
+    any = any or wires[i] ~= 0
   end
   local info = { n = n, f = filters, st = e.inserter_stack_size_override }
+  if any then
+    info.fq = wires
+  end
   -- What the hand holds: [item, count], or nothing.
   local okh, held = pcall(function() return e.held_stack end)
   if okh and held and held.valid_for_read then
@@ -264,8 +272,52 @@ function M.pipeline_info(e)
   return { f and f.name or "", f and math.floor(f.amount + 0.5) or 0, math.floor(e.get_fluid_segment_capacity(1) + 0.5) }
 end
 
--- Adds the kind's own fields to a `gui` message.
-function M.fill(msg, e, kind, inventories)
+-- A fluid amount in thousandths, rounded (0 for none).
+local function milli(x)
+  if not x then
+    return 0
+  end
+  return math.floor(x * 1000 + 0.5)
+end
+
+-- gui.tk for a storage tank or pipe: {f (the fluid: the entity's, else its pipeline's, else the
+-- pipeline's filter, else ""), a and c (the entity's own amount in thousandths and capacity), pa and
+-- pc (the pipeline's), t (the temperature in tenths of the fluid that gave f; absent for a filter or
+-- none), s (the fluid system's contents, see fluid_system.lua; absent when nil)}. The system is
+-- worked out at most once a second: sc.sys and sc.sys_at keep it.
+function M.tank_info(e, sc)
+  local own = e.get_fluid(1)
+  local own_c = e.get_fluid_capacity(1)
+  local pipe_f, pipe_c = own, own_c
+  if e.has_fluid_segment(1) then
+    pipe_f, pipe_c = e.get_fluid_segment_fluid(1), e.get_fluid_segment_capacity(1)
+  end
+  local info = { f = "", a = milli(own and own.amount), c = math.floor(own_c + 0.5),
+    pa = milli(pipe_f and pipe_f.amount), pc = math.floor(pipe_c + 0.5) }
+  local src = own or pipe_f
+  if src then
+    info.f = src.name
+    info.t = math.floor((tonumber(src.temperature) or 0) * 10 + 0.5)
+  else
+    local okf, filter = pcall(function() return e.get_fluid_segment_filter(1) end)
+    if okf and filter then
+      info.f = filter.name
+    end
+  end
+  if sc then
+    local now = game.tick
+    if not sc.sys_at or now - sc.sys_at >= 60 then
+      local oks, sys = pcall(fluid_system.contents, e)
+      sc.sys = oks and sys or nil
+      sc.sys_at = now
+    end
+    info.s = sc.sys
+  end
+  return info
+end
+
+-- Adds the kind's own fields to a `gui` message. sc is the open screen (its fluid system cache).
+function M.fill(msg, e, kind, inventories, sc)
   local okb, left = pcall(M.burner_left, e)
   msg.bu = okb and left or nil
   if kind == "inserter" then
@@ -273,7 +325,9 @@ function M.fill(msg, e, kind, inventories)
     msg.ins = ok and info or nil
   elseif kind == "splitter" then
     local ok, info = pcall(function()
-      return { i = e.splitter_input_priority, o = e.splitter_output_priority, f = filter_name(e.splitter_filter) }
+      local fq = filter_wire(e.splitter_filter)
+      return { i = e.splitter_input_priority, o = e.splitter_output_priority, f = filter_name(e.splitter_filter),
+        fq = fq ~= 0 and fq or nil }
     end)
     msg.spl = ok and info or nil
   elseif kind == "switch" then
@@ -309,6 +363,8 @@ function M.fill(msg, e, kind, inventories)
   if PIPELINE[e.type] then
     local okp, pl = pcall(M.pipeline_info, e)
     msg.pl = okp and pl or nil
+    local okt, tk = pcall(M.tank_info, e, sc)
+    msg.tk = okt and tk or nil
   end
   local t = e.type
   if t == "lamp" or t == "train-stop" or t == "locomotive" or t == "spider-vehicle" then
@@ -345,15 +401,51 @@ end
 ---------------------------------------------------------------------------------------------
 -- Commands on the open screen (screens.lua checks it is open and in reach)
 
--- {u, f?: [item or "", ...] (filters by slot), m?: "whitelist"|"blacklist", use?: 0/1, st?: stack size (0 default)}
+-- The filter an entry of `f` (set_inserter, set_splitter) sets, given the item the slot has now (`current`).
+-- A name is the item in normal quality with "=", and keeps the slot's filter when it is the same item
+-- (false: leave it). [item, quality, comparator] sets that item in the quality ("": any quality) and
+-- comparator; an unknown quality or comparator gives normal and "=". ["", quality, comparator] with a
+-- known quality and comparator sets a filter with a quality and no item; any other "" clears.
+local function filter_from(entry, current)
+  if type(entry) == "string" then
+    if entry == "" or not prototypes.item[entry] then
+      return nil
+    end
+    if entry == current then
+      return false
+    end
+    return entry
+  end
+  if type(entry) ~= "table" or type(entry[1]) ~= "string" then
+    return nil
+  end
+  local item, quality, comparator = entry[1], entry[2], entry[3]
+  if item == "" then
+    if type(quality) == "string" and prototypes.quality[quality] and circuit_settings.COMPARATORS[comparator] then
+      return { quality = quality, comparator = comparator }
+    end
+    return nil
+  end
+  if not prototypes.item[item] then
+    return nil
+  end
+  if quality == "" then
+    return { name = item }
+  end
+  if type(quality) ~= "string" or not prototypes.quality[quality] or not circuit_settings.COMPARATORS[comparator] then
+    quality, comparator = "normal", "="
+  end
+  return { name = item, quality = quality, comparator = comparator }
+end
+
+-- {u, f?: [entry, ...] (filters by slot), m?: "whitelist"|"blacklist", use?: 0/1, st?: stack size (0 default)};
+-- an entry is an item name or [item, quality, comparator] (filter_from).
 function M.set_inserter(e, cmd)
   if type(cmd.f) == "table" then
     for i = 1, e.filter_slot_count do
-      local name = cmd.f[i]
-      if type(name) == "string" and name ~= "" and prototypes.item[name] then
-        e.set_filter(i, name)
-      else
-        e.set_filter(i, nil)
+      local value = filter_from(cmd.f[i], filter_name(e.get_filter(i)))
+      if value ~= false then
+        e.set_filter(i, value)
       end
     end
   end
@@ -373,7 +465,7 @@ end
 
 local PRIORITIES = { left = true, none = true, right = true }
 
--- {u, i?, o?: "left"|"none"|"right", f?: item or "" (no filter)}
+-- {u, i?, o?: "left"|"none"|"right", f?: item or "" (no filter), or [item, quality, comparator] (filter_from)}
 function M.set_splitter(e, cmd)
   if PRIORITIES[cmd.i] then
     e.splitter_input_priority = cmd.i
@@ -381,11 +473,10 @@ function M.set_splitter(e, cmd)
   if PRIORITIES[cmd.o] then
     e.splitter_output_priority = cmd.o
   end
-  if type(cmd.f) == "string" then
-    if cmd.f ~= "" and prototypes.item[cmd.f] then
-      e.splitter_filter = { name = cmd.f }
-    else
-      e.splitter_filter = nil
+  if type(cmd.f) == "string" or type(cmd.f) == "table" then
+    local value = filter_from(cmd.f, filter_name(e.splitter_filter))
+    if value ~= false then
+      e.splitter_filter = value
     end
   end
 end
@@ -470,16 +561,25 @@ function M.set_artillery(e, cmd)
   e.artillery_auto_targeting = cmd.on == 1
 end
 
--- {u, pipe (0/1)}: flush the open tank's or pipe's fluid (pipe 1: its whole fluid segment, as
--- Factorio's "Pipeline contents" button; else what the entity itself holds).
+-- {u, pipe (0/1/2), f?}: flush the open tank's or pipe's fluid (pipe 1: its whole fluid segment, as
+-- Factorio's "Pipeline contents" button; pipe 2: the whole fluid system, only fluid f when given;
+-- else what the entity itself holds). The system's contents are worked out again on the next state.
 function M.flush(e, cmd)
+  local sc = storage.f3d and storage.f3d.screen
+  if sc then
+    sc.sys_at = nil
+  end
+  if cmd.pipe == 2 then
+    fluid_system.clear(e, type(cmd.f) == "string" and cmd.f or nil)
+    return
+  end
   if cmd.pipe == 1 then
     e.clear_fluid_segment_fluid(1)
     return
   end
   local f = e.get_fluid(1)
   if f and f.amount > 0 then
-    e.remove_fluid({ index = 1, amount = f.amount })
+    e.remove_fluid(1, f.amount)
   end
 end
 

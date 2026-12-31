@@ -90,14 +90,14 @@ class Space:
         if kind == "hub":
             m["inv"] = {"chest": {"iron-plate": 400, "metallic-asteroid-chunk": 12,
                                   "rocket-fuel": 20}, "trash": {}}
-            m["sec"] = [section([["iron-plate", "normal", 200, -1, "nauvis", -1],
-                                 ["rocket-fuel", "normal", 50, 100, "nauvis", 20]])]
+            m["sec"] = [section([["iron-plate", "normal", 200, -1, "nauvis", -1, 1],
+                                 ["rocket-fuel", "normal", 50, 100, "nauvis", 20, 2]])]
             m["prov"] = 0
             m["interrupts"] = []
             m["waits"] = {}
         elif kind == "pad":
             m["inv"] = {"chest": {"iron-plate": 100, "processing-unit": 20}, "trash": {}}
-            m["sec"] = [section([["processing-unit", "normal", 50, -1, "", -1]])]
+            m["sec"] = [section([["processing-unit", "normal", 50, -1, "", -1, 1]])]
             m["pcb"] = None
         elif kind == "silo":
             m["inv"] = {"input": {"processing-unit": 40, "low-density-structure": 40, "rocket-fuel": 40},
@@ -240,8 +240,8 @@ class Space:
                 if 1 <= i <= len(m["sec"]):
                     sec = m["sec"][i - 1]
                     if isinstance(msg.get("f"), list):
-                        sec["f"] = [[str(f[0]), str(f[1] or "normal"), int(f[2]), int(f[3]), str(f[4]), int(f[5])]
-                                    for f in msg["f"] if isinstance(f, list) and len(f) == 6]
+                        sec["f"] = [[str(f[0]), str(f[1] or "normal"), int(f[2]), int(f[3]), str(f[4]), int(f[5]), k]
+                                    for k, f in enumerate(msg["f"], 1) if isinstance(f, list) and len(f) == 6]
                     if isinstance(msg.get("g"), str) and int(msg.get("i", 0)):
                         sec["g"] = msg["g"]
                     if msg.get("on") in (0, 1):
