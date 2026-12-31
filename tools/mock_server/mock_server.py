@@ -642,6 +642,8 @@ LOD_BUILDING = {
 EID = {p[0]: i + 1 for i, p in enumerate(ENTITY_PROTOS)}
 mock_creature_showcase.EID.update(EID)
 mock_enemy_showcase.EID.update(EID)
+# `pq` (QW0): the small pole's reach and area in the rare quality, as the game gives them (the bridge's list).
+POLE_QUALITIES = [[EID["small-electric-pole"], "rare", 11.5, 4.5]]
 # `eprops`, as Factorio 2.1.23 sends them: reaches, and the overlays drawn on hover and while placing.
 EPROPS = [
     [EID["underground-belt"], 5, 0, 0], [EID["small-electric-pole"], 0, 7.5, 2.5, {"cw": 7.5}], [EID["pipe-to-ground"], 10, 0, 0],
@@ -2170,6 +2172,7 @@ class MockGame(mock_info.InfoMixin):
                                     for name in ITEM_PROTOS])
         self.send_reliable({"t": "ready"})
         self.send_reliable({"t": "eprops", "l": EPROPS})
+        self.send_reliable({"t": "pq", "l": POLE_QUALITIES})
         self.send_reliable({"t": "steps", **STEPS})
         self.send_reliable({"t": "quals", "l": [["normal", 0, 1, "cccccc"], ["uncommon", 1, 1, "33e633"], ["rare", 2, 0, "1a66ff"],
                                                 ["epic", 3, 0, "b23aff"], ["legendary", 5, 0, "ff7f00"]]})
@@ -2314,7 +2317,7 @@ class MockGame(mock_info.InfoMixin):
                                "z": msg.get("z") == 1, "dc": msg.get("dc") == 1, "b": msg.get("b") == 1,
                                "bl": msg.get("bl") == 1, "bs": msg.get("bs") == 1, "mg": msg.get("mg") != 0,
                                "lv": msg.get("lv") == 1, "dd": msg.get("dd"), "bin": binary_version(msg.get("bin")),
-                               "rb": msg.get("rb") == 1, "rb_snap": True,
+                               "rb": msg.get("rb") == 1, "rb_snap": True, "av": msg.get("av") == 1,
                                "ie": msg.get("ie") if msg.get("ie") in (1, 2) else 0,
                                "ho": msg.get("ho") == 1, "dq": msg.get("dq") == 1,
                                "lod": msg.get("lod") in (1, True)}
@@ -2514,7 +2517,7 @@ class MockGame(mock_info.InfoMixin):
                 self._bump_lod_rev(math.floor(target.x / CHUNK), math.floor(target.y / CHUNK))
                 self.send_reliable({"t": "upd", "e": target.record()})
                 self.record_history({"what": "rotation", "e": target, "rev": bool(msg.get("rev"))})
-        elif t in ("bp_get", "bp_set", "bp_page", "bp_lib", "bp_rec", "bp_del", "undo", "redo"):
+        elif t in ("bp_get", "bp_open", "bp_set", "bp_page", "bp_lib", "bp_rec", "bp_del", "undo", "redo"):
             self.library_command(t, msg)
         elif t == "craft":
             self.craft(str(msg.get("recipe", "")), int(msg.get("n", 1)))
@@ -2684,7 +2687,7 @@ class MockGame(mock_info.InfoMixin):
                     cl["sec"].append(target)
                 for sec in cl["sec"]:
                     sec["f"] = []
-                target["f"] = [[r[0], "normal", int(r[1]), int(r[2]), "", -1] for r in msg["l"]
+                target["f"] = [[r[0], "normal", int(r[1]), int(r[2]), "", -1, k] for k, r in enumerate(msg["l"], 1)
                                if isinstance(r, list) and len(r) >= 3 and r[0] in ITEM_PROTOS]
             for key in ("on", "trash"):
                 if key in msg:
@@ -3335,6 +3338,22 @@ class MockGame(mock_info.InfoMixin):
             if not data:
                 return self.send_string(q, "", "", i, err="Nothing to export there")
             self.send_string(q, data, PLANNER_ITEMS[bp_kind(bp_decode(data))], i)
+        elif t == "bp_open":
+            # The blueprint window's opening: `bpw` with the label and icons of the string (no items or modules here).
+            # No `clip` follows: the mock has no `bp_look` and does not turn the string's entities into clip parts,
+            # so the contents with `en` and `tn` are missing. `bp_save` has no answer in the mock either.
+            i = int(msg.get("i", 0))
+            record = bp_decode(self.planner_string(i) or "")
+            body = record.get("blueprint") if bp_kind(record) == "blueprint" else None
+            if not isinstance(body, dict):
+                self.message("That isn't a blueprint")
+                return self.send_reliable({"t": "bpw", "q": q, "i": i, "no": 1})
+            icons = [[ic.get("index", 0), ic["signal"].get("type", "item"), ic["signal"]["name"]]
+                     for ic in body.get("icons", []) if isinstance(ic.get("signal"), dict) and ic["signal"].get("name")]
+            win = {"t": "bpw", "q": q, "i": i, "ic": icons, "pl": [], "tpl": [], "mods": []}
+            if body.get("label"):
+                win["name"] = body["label"]
+            self.send_reliable(win)
         elif t == "bp_set":
             if isinstance(msg.get("s"), str):
                 data = msg["s"]
@@ -3578,7 +3597,7 @@ class MockGame(mock_info.InfoMixin):
             m["lg"] = {"mode": mode, **({"requests": []} if mode == "requester" else {"filter": ""})}
             m["inv"] = {"chest": {"iron-plate": 120, "copper-plate": 60}} if mode == "storage" else {"chest": {}, "trash": {}}
             if mode == "requester":  # its request sections and settings (machine_info.lua's lc)
-                m["sec"] = [{"i": 1, "g": "", "on": 1, "m": 1, "man": 1, "f": [["iron-plate", "", 100, -1, "", -1]]}]
+                m["sec"] = [{"i": 1, "g": "", "on": 1, "m": 1, "man": 1, "f": [["iron-plate", "", 100, -1, "", -1, 1]]}]
                 m["tu"], m["rb"] = 0, 0
         self.machines[entity.unit] = m
         return m
@@ -4065,7 +4084,7 @@ class MockGame(mock_info.InfoMixin):
             if msg.get("cut") == 1:  # the mock doesn't copy ghosts, but cutting still deletes them
                 self.remove_ghosts(x1, y1, x2, y2)
             if not found:
-                self.send_now({"t": "clip", "l": []})
+                self.send_reliable({"t": "clip", "l": []})
                 return self.message("Nothing to copy there")
             to = int(msg.get("to", 0))
             if msg.get("bp") == 1 and to != 0:
@@ -4095,7 +4114,9 @@ class MockGame(mock_info.InfoMixin):
             mx = (min(b[0] for b in boxes) + max(b[2] for b in boxes)) / 2
             my = (min(b[1] for b in boxes) + max(b[3] for b in boxes)) / 2
             self.clipboard = [[EID[e.name], fixed(e.x - mx), fixed(e.y - my), e.dir] for e in found]
-            self.send_now({"t": "clip", "l": self.clipboard})
+            size = [round(max(b[2] for b in boxes) - min(b[0] for b in boxes)),
+                    round(max(b[3] for b in boxes) - min(b[1] for b in boxes))]
+            self.send_reliable({"t": "clip", "l": self.clipboard, "s": size})
             if msg.get("cut") == 1:
                 for e in found:
                     e.extra["d"] = 1
@@ -4303,12 +4324,19 @@ class MockGame(mock_info.InfoMixin):
         # The mod watches furnaces and wired machines; the mock looks at its opened machines (the only
         # ones whose recipe or filters change) and sends what changed (`aiu`).
         changed = []
+        views = bool(self.client and self.client.get("av"))  # a client with `av` gets views (`avu`), not icons
         for unit in list(self.machines):
             e = self.entities.get(unit)
             if e is not None and self.refresh_alt(e) and self.watched(e):
                 icon = e.extra.get("ai")
-                changed.append([unit] + (icon if icon else [""]))
-        if changed:
+                if views:
+                    # The mock models the recipe views only; other icons are sent as none.
+                    changed.append([unit, ["r", icon[1]] if icon and icon[0] == "recipe" else 0])
+                else:
+                    changed.append([unit] + (icon if icon else [""]))
+        if changed and views:
+            self.send_reliable({"t": "avu", "l": changed})
+        elif changed:
             self.send_reliable({"t": "aiu", "l": changed})
         self.tick_alt_contents()
         if not self.alt:
@@ -4383,12 +4411,41 @@ class MockGame(mock_info.InfoMixin):
         if rows:
             self.send_reliable({"t": "am", "g": c["g"], "l": rows})
 
+    def tick_alt_fluids(self):
+        """With `av`: `af` with the storage tanks in the focus square whose fluid changed. The mock has no tanks of its
+        own: one that a test gives `extra["fluid"]` (its fluid's name) is read."""
+        c = self.altc
+        fx, fy, fr = self.focus
+        sent = c.setdefault("fsent", {})
+        seen, rows = set(), []
+        for e in self.entities.values():
+            if (not e.unit or e.name != "storage-tank" or not self.watched(e)
+                    or abs(e.x - fx) > fr or abs(e.y - fy) > fr):
+                continue
+            fluid = e.extra.get("fluid")
+            if fluid:
+                seen.add(e.unit)
+            if fluid != sent.get(e.unit):
+                if fluid:
+                    sent[e.unit] = fluid
+                    rows.append([e.unit, fluid])
+                else:
+                    sent.pop(e.unit, None)
+                    rows.append([e.unit])
+        for unit in [u for u in sent if u not in seen]:
+            del sent[unit]
+            rows.append([unit])
+        if rows:
+            self.send_reliable({"t": "af", "g": c["g"], "l": rows})
+
     def tick_alt_contents(self):
         """J6: once a second while `altc` is on, `ac` with the chests in the focus square whose icons changed."""
         c = self.altc
         if c is None:
             return
         self.tick_alt_machines()
+        if self.client and self.client.get("av"):
+            self.tick_alt_fluids()
         fx, fy, fr = self.focus
         seen, rows = set(), []
         for e in self.entities.values():
@@ -6172,8 +6229,9 @@ class MockGame(mock_info.InfoMixin):
             if 1 <= i <= len(secs):
                 sec = secs[i - 1]
                 if isinstance(msg.get("f"), list):
-                    sec["f"] = [[str(f[0]), str(f[1] or "normal"), int(f[2]), int(f[3]), str(f[4]), int(f[5])]
-                                for f in msg["f"] if isinstance(f, list) and len(f) == 6 and f[0] in ITEM_PROTOS]
+                    sec["f"] = [[str(f[0]), str(f[1] or "normal"), int(f[2]), int(f[3]), str(f[4]), int(f[5]), k]
+                                for k, f in enumerate(msg["f"], 1)
+                                if isinstance(f, list) and len(f) == 6 and f[0] in ITEM_PROTOS]
                 if isinstance(msg.get("g"), str) and int(msg.get("i", 0)):
                     sec["g"] = msg["g"]
                     if msg["g"] and msg["g"] not in self.char_logistics["lgs"]:
