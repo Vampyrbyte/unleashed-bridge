@@ -2517,7 +2517,7 @@ class MockGame(mock_info.InfoMixin):
                 self._bump_lod_rev(math.floor(target.x / CHUNK), math.floor(target.y / CHUNK))
                 self.send_reliable({"t": "upd", "e": target.record()})
                 self.record_history({"what": "rotation", "e": target, "rev": bool(msg.get("rev"))})
-        elif t in ("bp_get", "bp_open", "bp_set", "bp_page", "bp_lib", "bp_rec", "bp_del", "undo", "redo"):
+        elif t in ("bp_get", "bp_open", "bp_set", "bp_page", "bp_lib", "bp_rec", "bp_del", "undo", "redo", "pl_open"):
             self.library_command(t, msg)
         elif t == "craft":
             self.craft(str(msg.get("recipe", "")), int(msg.get("n", 1)))
@@ -3351,6 +3351,24 @@ class MockGame(mock_info.InfoMixin):
             icons = [[ic.get("index", 0), ic["signal"].get("type", "item"), ic["signal"]["name"]]
                      for ic in body.get("icons", []) if isinstance(ic.get("signal"), dict) and ic["signal"].get("name")]
             win = {"t": "bpw", "q": q, "i": i, "ic": icons, "pl": [], "tpl": [], "mods": []}
+            if body.get("label"):
+                win["name"] = body["label"]
+            self.send_reliable(win)
+        elif t == "pl_open":
+            # The planner window's opening: `plw` with the kind, label and icons of the planner's string. The mock
+            # keeps no filters or mappings, so `ef`, `tf` and `maps` are left out.
+            i = int(msg.get("i", 0))
+            record = bp_decode(self.planner_string(i) or "")
+            key = bp_kind(record)
+            if key not in ("deconstruction_planner", "upgrade_planner"):
+                self.message("That isn't a planner")
+                return self.send_reliable({"t": "plw", "q": q, "i": i, "no": 1})
+            body = record[key]
+            win = {"t": "plw", "q": q, "i": i, "kind": "d" if key == "deconstruction_planner" else "u"}
+            icons = [[ic.get("index", 0), ic["signal"].get("type", "item"), ic["signal"]["name"]]
+                     for ic in body.get("icons", []) if isinstance(ic.get("signal"), dict) and ic["signal"].get("name")]
+            if icons:
+                win["ic"] = icons
             if body.get("label"):
                 win["name"] = body["label"]
             self.send_reliable(win)

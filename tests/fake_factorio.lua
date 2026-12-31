@@ -212,6 +212,11 @@ defines = strict("defines", {
   }),
   build_check_type = strict("defines.build_check_type", { script = 0, manual = 1, manual_ghost = 2 }),
   build_mode = strict("defines.build_mode", { normal = 0, forced = 1, superforced = 2 }),
+  deconstruction_item = strict("defines.deconstruction_item", {
+    entity_filter_mode = strict("defines.deconstruction_item.entity_filter_mode", { whitelist = 0, blacklist = 1 }),
+    tile_filter_mode = strict("defines.deconstruction_item.tile_filter_mode", { whitelist = 0, blacklist = 1 }),
+    tile_selection_mode = strict("defines.deconstruction_item.tile_selection_mode", { normal = 0, always = 1, never = 2, only = 3 }),
+  }),
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
   inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
     inventory_split = 4 }),
@@ -1418,6 +1423,101 @@ local BLUEPRINT_FIELDS = {
   blueprint_position_relative_to_grid = "relpos",
 }
 
+-- A planner's fields, kept in its slot: ef (index -> {name, quality, comparator}), tf (index -> tile name),
+-- emode, tmode and tsel (the game's defines numbers, whitelist and normal being 0), trees (trees and rocks
+-- only), mappers (a list of {from, to}; an empty mapping is {}) and pdesc (its description).
+local PLANNERS = { ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
+
+local function shallow(t)
+  if not t then
+    return nil
+  end
+  local out = {}
+  for k, v in pairs(t) do
+    out[k] = v
+  end
+  return out
+end
+
+-- The planner fields of a stack, copied as a copy of a planner stack has them.
+local function planner_fields(from)
+  local out = { trees = from.trees, emode = from.emode, tmode = from.tmode, tsel = from.tsel, pdesc = from.pdesc }
+  if from.ef then
+    out.ef = {}
+    for k, f in pairs(from.ef) do
+      out.ef[k] = shallow(f)
+    end
+  end
+  out.tf = shallow(from.tf)
+  if from.mappers then
+    out.mappers = {}
+    for j, m in ipairs(from.mappers) do
+      out.mappers[j] = { from = shallow(m.from), to = shallow(m.to) }
+    end
+  end
+  return out
+end
+
+-- The largest index of a sparse list, 0 when empty: the count the game gives filters (gaps included).
+local function last_index(t)
+  local n = 0
+  for k in pairs(t or {}) do
+    if k > n then
+      n = k
+    end
+  end
+  return n
+end
+
+-- set_entity_filter: nil empties the index; a name the game doesn't know is refused (false). As the game
+-- does, a filter set while the tile selection is normal makes it never (always stays).
+local function write_entity_filter(slot, index, filter)
+  slot.ef = slot.ef or {}
+  if filter == nil then
+    slot.ef[index] = nil
+    return true
+  end
+  if not (type(filter) == "table" and prototypes.entity[filter.name]) then
+    return false
+  end
+  slot.ef[index] = { name = filter.name, quality = filter.quality, comparator = filter.comparator }
+  if (slot.tsel or 0) == 0 then
+    slot.tsel = 2
+  end
+  return true
+end
+
+local function write_tile_filter(slot, index, filter)
+  slot.tf = slot.tf or {}
+  if filter == nil then
+    slot.tf[index] = nil
+    return true
+  end
+  if not tile_protos[filter] then
+    return false
+  end
+  slot.tf[index] = filter
+  return true
+end
+
+-- set_mapper: nil empties a side. The comparator is kept as given (any one). Trailing empty mappings go, so
+-- the count drops as in the game.
+local function write_mapper(slot, index, kind, mapper)
+  assert(kind == "from" or kind == "to", "set_mapper(index, 'from' | 'to', mapper)")
+  slot.mappers = slot.mappers or {}
+  for j = #slot.mappers + 1, index do
+    slot.mappers[j] = {}
+  end
+  slot.mappers[index][kind] = shallow(mapper)
+  while #slot.mappers > 0 do
+    local last = slot.mappers[#slot.mappers]
+    if last.from or last.to then
+      break
+    end
+    slot.mappers[#slot.mappers] = nil
+  end
+end
+
 -- A view of one slot, like LuaItemStack: reads follow the slot, count is writable, and
 -- transfer_stack / swap_stack / set_stack / clear change it. Reading an empty stack's item is
 -- an error, as in the game.
@@ -1472,8 +1572,33 @@ local function item_stack(slots, i)
         return slot.name == "deconstruction-planner"
       elseif k == "is_upgrade_item" then
         return slot.name == "upgrade-planner"
-      elseif k == "label" and (slot.name == "blueprint" or slot.name == "blueprint-book") then
+      elseif k == "label" and (slot.name == "blueprint" or slot.name == "blueprint-book" or PLANNERS[slot.name]) then
         return slot.label
+      elseif k == "planner_description" and PLANNERS[slot.name] then
+        return slot.pdesc
+      elseif slot.name == "deconstruction-planner" and k == "entity_filter_count" then
+        return last_index(slot.ef)
+      elseif slot.name == "deconstruction-planner" and k == "tile_filter_count" then
+        return last_index(slot.tf)
+      elseif slot.name == "deconstruction-planner" and k == "get_entity_filter" then
+        return function(index)
+          local f = (slot.ef or {})[index]
+          return f and shallow(f) or nil
+        end
+      elseif slot.name == "deconstruction-planner" and k == "set_entity_filter" then
+        return function(index, filter) return write_entity_filter(slot, index, filter) end
+      elseif slot.name == "deconstruction-planner" and k == "get_tile_filter" then
+        return function(index) return (slot.tf or {})[index] end
+      elseif slot.name == "deconstruction-planner" and k == "set_tile_filter" then
+        return function(index, filter) return write_tile_filter(slot, index, filter) end
+      elseif slot.name == "deconstruction-planner" and k == "trees_and_rocks_only" then
+        return slot.trees == true
+      elseif slot.name == "deconstruction-planner" and k == "entity_filter_mode" then
+        return slot.emode or defines.deconstruction_item.entity_filter_mode.whitelist
+      elseif slot.name == "deconstruction-planner" and k == "tile_filter_mode" then
+        return slot.tmode or defines.deconstruction_item.tile_filter_mode.whitelist
+      elseif slot.name == "deconstruction-planner" and k == "tile_selection_mode" then
+        return slot.tsel or defines.deconstruction_item.tile_selection_mode.normal
       elseif slot.name == "upgrade-planner" and k == "mapper_count" then
         return #(slot.mappers or {})
       elseif slot.name == "upgrade-planner" and k == "get_mapper" then
@@ -1488,18 +1613,7 @@ local function item_stack(slots, i)
           return m.to
         end
       elseif slot.name == "upgrade-planner" and k == "set_mapper" then
-        return function(index, kind, mapper)
-          assert(kind == "from" or kind == "to", "set_mapper(index, 'from' | 'to', mapper)")
-          -- A `from` with a quality needs a comparator; the fake models only "=".
-          if kind == "from" and mapper and mapper.quality and mapper.quality ~= "" then
-            assert(mapper.comparator == "=", "set_mapper: a from with a quality needs comparator '='")
-          end
-          slot.mappers = slot.mappers or {}
-          for j = #slot.mappers + 1, index do
-            slot.mappers[j] = {}
-          end
-          slot.mappers[index][kind] = mapper
-        end
+        return function(index, kind, mapper) return write_mapper(slot, index, kind, mapper) end
       elseif k == "preview_icons" and (slot.name == "blueprint" or slot.name == "blueprint-book"
           or slot.name == "deconstruction-planner" or slot.name == "upgrade-planner") then
         return slot.icons or {}
@@ -1532,10 +1646,31 @@ local function item_stack(slots, i)
         slots[i][BLUEPRINT_FIELDS[k]] = v
         return
       end
-      if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book") then
+      if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book"
+          or PLANNERS[slots[i].name]) then
         assert(type(v) == "string", "bad argument #1 of 2 to '__newindex' (string expected)")
         slots[i].label = v ~= "" and v or nil
         return
+      end
+      if k == "planner_description" and slots[i] and PLANNERS[slots[i].name] then
+        assert(type(v) == "string", "planner_description must be a string")
+        slots[i].pdesc = v ~= "" and v or nil
+        return
+      end
+      if slots[i] and slots[i].name == "deconstruction-planner" then
+        if k == "trees_and_rocks_only" then
+          slots[i].trees = v == true
+          return
+        elseif k == "entity_filter_mode" or k == "tile_filter_mode" or k == "tile_selection_mode" then
+          local modes = defines.deconstruction_item[k]
+          local ok = false
+          for _, mode in pairs(modes) do
+            ok = ok or mode == v
+          end
+          assert(ok, k .. ": a defines.deconstruction_item value")
+          slots[i][k == "entity_filter_mode" and "emode" or k == "tile_filter_mode" and "tmode" or "tsel"] = v
+          return
+        end
       end
       if k == "preview_icons" and slots[i] then
         slots[i].icons = v
@@ -1613,6 +1748,11 @@ local function item_stack(slots, i)
       slots[i] = from and { name = from.name, count = from.count, quality = from.quality, bp = from.bp,
         tiles = from.tiles, label = from.label, icons = from.icons, desc = from.desc, snap = from.snap,
         abs = from.abs, relpos = from.relpos } or nil
+      if from and PLANNERS[from.name] then
+        for key, v in pairs(planner_fields(from)) do
+          slots[i][key] = v
+        end
+      end
       return true
     end
     slots[i] = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
@@ -4890,7 +5030,7 @@ local function make_surface(index, name, default_tile)
     local slot = h and h[1][h[2]]
     -- The planner's mappings, in order, when it has any: a mapping without a quality takes every quality
     -- and gives normal; one with a quality takes only that quality (the game's comparator "=").
-    local list, text = nil, {}
+    local list, text, comparators = nil, {}, {}
     if slot and slot.mappers and #slot.mappers > 0 then
       map = {}
       list = {}
@@ -4898,6 +5038,7 @@ local function make_surface(index, name, default_tile)
         if m.from and m.from.name and m.to and m.to.name then
           map[m.from.name] = m.to.name
           list[#list + 1] = m
+          comparators[#comparators + 1] = m.from.comparator
           text[#text + 1] = m.from.name .. "/" .. (m.from.quality or "normal") .. "=" .. m.to.name .. "/" .. (m.to.quality or "normal")
         end
       end
@@ -4905,6 +5046,8 @@ local function make_surface(index, name, default_tile)
     -- The mapping the last upgrade used, for the tests (and as text, "from/quality=to/quality;...").
     F.last_upgrade_map = map
     F.last_upgrade_text = table.concat(text, ";")
+    -- The comparators of its "from" sides, in the mappings' order (a side with no quality has none).
+    F.last_upgrade_comparators = comparators
     for _, e in ipairs(in_area(planner(p).area)) do
       local target_name, target_q = map[e.name], nil
       if list then

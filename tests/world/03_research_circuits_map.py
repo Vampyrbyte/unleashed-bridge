@@ -959,6 +959,8 @@ check(F.upgrade_marks[belt_b] is None, f"down with a slot planner with no mappin
 # on both sides, the normal one first. The ghost of an uncommon belt counts too.
 area_q = {"x1": fixed(60), "y1": fixed(80), "x2": fixed(63), "y2": fixed(81)}
 area_qg = {"x1": fixed(60), "y1": fixed(82), "x2": fixed(63), "y2": fixed(83)}
+# A rare one placed first: the mappings still come normal, uncommon, rare (by level, not by placing).
+spawn("fast-transport-belt", 62.5, 80.5, force="player", quality="rare")
 fast_q_normal = spawn("fast-transport-belt", 60.5, 80.5, force="player")
 fast_q_uncommon = spawn("fast-transport-belt", 61.5, 80.5, force="player", quality="uncommon")
 F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "fast-transport-belt", "quality": "uncommon",
@@ -966,8 +968,9 @@ F.surface.create_entity(lua.table_from({"name": "entity-ghost", "inner_name": "f
 send({"t": "upgrade", "i": 0, "down": 1, **area_q})
 tick(2)
 take()
-check(F.last_upgrade_text == "fast-transport-belt/normal=transport-belt/normal;fast-transport-belt/uncommon=transport-belt/uncommon",
-      f"down keeps the quality: one mapping per quality, normal first: {F.last_upgrade_text}")
+check(F.last_upgrade_text == "fast-transport-belt/normal=transport-belt/normal;fast-transport-belt/uncommon=transport-belt/uncommon"
+      ";fast-transport-belt/rare=transport-belt/rare",
+      f"down keeps the quality: one mapping per quality, normal first, rare last: {F.last_upgrade_text}")
 check(F.upgrade_marks[fast_q_normal] is not None and F.upgrade_marks[fast_q_normal].name == "transport-belt"
       and F.upgrade_quality[fast_q_normal] is None, "a normal fast belt downgrades to a normal belt")
 check(F.upgrade_marks[fast_q_uncommon] is not None and F.upgrade_marks[fast_q_uncommon].name == "transport-belt"
@@ -1354,6 +1357,182 @@ for i in bw_slots:
     inv[i].clear()
 tick(2)
 take()
+# PW0: the planner windows' bridge. pl_open answers plw (the kind, label, description, icons; a deconstruction
+# planner's modes and filters by place, gaps included; an upgrade planner's mappings with 0 for an empty side);
+# pl_set changes one thing and answers plw; pl_copy puts a copy in the library stack, kept.
+pw_d = bpx_put("deconstruction-planner")
+pw_u = bpx_put("upgrade-planner")
+pw_plate = bpx_put("iron-plate")
+pw_empty = next(i for i in range(1, size + 1) if not inv[i].valid_for_read)
+dp, up_p = inv[pw_d], inv[pw_u]
+dp.set_entity_filter(1, lua.table_from({"name": "wooden-chest"}))
+dp.set_entity_filter(12, lua.table_from({"name": "transport-belt", "quality": "uncommon", "comparator": "\u2265"}))
+dp.set_tile_filter(1, "concrete")
+lua.eval("function(s) s.entity_filter_mode = defines.deconstruction_item.entity_filter_mode.blacklist end")(dp)
+dp.label = "Clear it"
+dp.planner_description = "Some text"
+dp.preview_icons = lua.eval('{{signal = {type = "item", name = "iron-plate"}, index = 1}}')
+up_p.set_mapper(1, "from", lua.table_from({"type": "entity", "name": "transport-belt"}))
+up_p.set_mapper(1, "to", lua.table_from({"type": "entity", "name": "fast-transport-belt"}))
+up_p.set_mapper(5, "to", lua.table_from({"type": "entity", "name": "wooden-chest", "quality": "rare"}))
+up_p.set_mapper(6, "from", lua.table_from({"type": "item", "name": "speed-module"}))
+up_p.set_mapper(6, "to", lua.table_from({"type": "item", "name": "productivity-module", "module_limit": 3}))
+send({"t": "pl_open", "q": 41, "i": pw_d})
+send({"t": "pl_open", "q": 42, "i": pw_u})
+send({"t": "pl_open", "q": 43, "i": pw_plate})
+send({"t": "pl_open", "q": 44, "i": pw_empty})
+tick(2)
+msgs = take()
+plws = {m["q"]: m for m in of_type(msgs, "plw")}
+w = plws.get(41, {})
+check(w.get("kind") == "d" and w.get("i") == pw_d and w.get("name") == "Clear it" and w.get("text") == "Some text"
+      and w.get("ic") == [[1, "item", "iron-plate"]] and "no" not in w, f"pl_open answers plw with the label, text and icons: {w}")
+check(w.get("em") == 1 and "tm" not in w and "trees" not in w and w.get("ts") == 2,
+      f"pl_open: the blacklist, and the tile selection never (an entity filter turns normal into never): {w}")
+check(w.get("ef") == [[1, "wooden-chest"], [12, "transport-belt", "uncommon", "\u2265"]] and w.get("tf") == [[1, "concrete"]],
+      f"pl_open: the filters by place (a gap left out), a quality with its comparator: {w.get('ef')} {w.get('tf')}")
+w = plws.get(42, {})
+check(w.get("kind") == "u" and "name" not in w and "ic" not in w and "ts" not in w and "ef" not in w, f"pl_open: an upgrade planner with no label or icons: {w}")
+check(w.get("maps") == [[1, ["entity", "transport-belt"], ["entity", "fast-transport-belt"]], [5, 0, ["entity", "wooden-chest", "rare"]],
+                        [6, ["item", "speed-module"], ["item", "productivity-module"]]],
+      f"pl_open: the mappings by place, 0 for an empty side, no empty mapping: {w.get('maps')}")
+check(plws.get(43, {}).get("no") == 1 and plws.get(44, {}).get("no") == 1
+      and any(m["text"] == "That isn't a planner" for m in of_type(msgs, "msg")),
+      f"pl_open on an iron plate and an empty slot answers plw with no, and says so: {[plws.get(43), plws.get(44)]}")
+# pl_set: each set once; each answer is the planner as it is now.
+send({"t": "pl_set", "q": 51, "i": pw_d, "set": "label", "name": "Sweep", "text": "Trees", "ic": []})
+send({"t": "pl_set", "q": 52, "i": pw_d, "set": "trees", "v": 1})
+send({"t": "pl_set", "q": 53, "i": pw_d, "set": "em", "v": 0})
+send({"t": "pl_set", "q": 54, "i": pw_d, "set": "tm", "v": 1})
+send({"t": "pl_set", "q": 55, "i": pw_d, "set": "ts", "v": 0})
+send({"t": "pl_set", "q": 56, "i": pw_d, "set": "ef", "n": 3, "name": "wooden-chest"})
+send({"t": "pl_set", "q": 57, "i": pw_d, "set": "ts", "v": 1})
+send({"t": "pl_set", "q": 58, "i": pw_d, "set": "ef", "n": 4, "name": "transport-belt"})
+send({"t": "pl_set", "q": 59, "i": pw_d, "set": "ts", "v": 7})
+send({"t": "pl_set", "q": 60, "i": pw_d, "set": "ef", "n": 2, "name": "transport-belt", "quality": "rare", "cmp": "\u2264"})
+send({"t": "pl_set", "q": 61, "i": pw_d, "set": "ef", "n": 2})
+send({"t": "pl_set", "q": 62, "i": pw_d, "set": "tf", "n": 2, "name": "concrete"})
+send({"t": "pl_set", "q": 63, "i": pw_d, "set": "tf", "n": 2})
+send({"t": "pl_set", "q": 64, "i": pw_d, "set": "ef", "n": 4, "name": "no-such-entity"})
+send({"t": "pl_set", "q": 65, "i": pw_d, "set": "ef", "n": 0, "name": "wooden-chest"})
+send({"t": "pl_set", "q": 66, "i": pw_d, "set": "tf", "n": 1, "name": "no-such-tile"})
+send({"t": "pl_set", "q": 67, "i": pw_d, "set": "map", "n": 1, "side": "from", "type": "item", "name": "iron-plate"})
+send({"t": "pl_set", "q": 68, "i": pw_plate, "set": "trees", "v": 1})
+tick(2)
+msgs = take()
+plws = {m["q"]: m for m in of_type(msgs, "plw")}
+check(plws[51].get("name") == "Sweep" and plws[51].get("text") == "Trees" and "ic" not in plws[51],
+      f"pl_set label: the name and text are taken, and no icons (none is no icon): {plws[51]}")
+check(plws[52].get("trees") == 1 and plws[53].get("em") is None and plws[54].get("tm") == 1,
+      f"pl_set trees, em (whitelist left out) and tm: {plws[52].get('trees')} {plws[53].get('em')} {plws[54].get('tm')}")
+check(plws[55].get("ts") == 0 and plws[56].get("ts") == 2 and [3, "wooden-chest"] in plws[56].get("ef", []),
+      f"pl_set ts 0, then an entity filter turns normal into never: {plws[55].get('ts')} {plws[56].get('ts')}")
+check(plws[57].get("ts") == 1 and plws[58].get("ts") == 1, "an entity filter leaves always as it is")
+check(plws[59].get("ts") == 1, f"pl_set ts with a value out of range changes nothing: {plws[59].get('ts')}")
+check(plws[60].get("ef") and [2, "transport-belt", "rare", "\u2264"] in plws[60]["ef"],
+      f"pl_set ef with a quality takes the comparator: {plws[60].get('ef')}")
+check([2, "transport-belt", "rare", "\u2264"] not in plws[61].get("ef", []) and not any(r[0] == 2 for r in plws[61].get("ef", [])),
+      f"pl_set ef with no name empties the filter: {plws[61].get('ef')}")
+check(plws[62].get("tf") == [[1, "concrete"], [2, "concrete"]] and plws[63].get("tf") == [[1, "concrete"]],
+      f"pl_set tf sets and empties a tile filter: {plws[62].get('tf')} {plws[63].get('tf')}")
+check(plws[64].get("ef") == [[1, "wooden-chest"], [3, "wooden-chest"], [4, "transport-belt"], [12, "transport-belt", "uncommon", "\u2265"]]
+      and plws[65].get("ef") == plws[64].get("ef") and plws[66].get("tf") == [[1, "concrete"]],
+      f"an unknown name and place 0 change nothing, and the answer comes all the same: {plws[64].get('ef')}")
+check(plws[67].get("maps") is None and plws[67].get("ef") == plws[64].get("ef") and plws[67].get("kind") == "d",
+      "pl_set map on a deconstruction planner changes nothing")
+check(plws[68].get("no") == 1 and any(m["text"] == "That isn't a planner" for m in of_type(msgs, "msg")),
+      "pl_set on an iron plate answers plw with no")
+# Upgrade planner: a mapping's sides; a module keeps its limit when it stays the same item.
+send({"t": "pl_set", "q": 71, "i": pw_u, "set": "map", "n": 7, "side": "from", "type": "entity", "name": "transport-belt",
+      "quality": "uncommon", "cmp": "\u2265"})
+send({"t": "pl_set", "q": 72, "i": pw_u, "set": "map", "n": 7, "side": "to", "type": "entity", "name": "fast-transport-belt",
+      "quality": "rare", "cmp": "\u2265"})
+tick(2)
+plws = {m["q"]: m for m in of_type(take(), "plw")}
+check(plws[71].get("maps")[-1] == [7, ["entity", "transport-belt", "uncommon", "\u2265"], 0],
+      f"pl_set map from: a quality and its comparator: {plws[71].get('maps')}")
+check(plws[72].get("maps")[-1] == [7, ["entity", "transport-belt", "uncommon", "\u2265"], ["entity", "fast-transport-belt", "rare"]]
+      and up_p.get_mapper(7, "to").comparator is None, f"pl_set map to: a quality and no comparator: {plws[72].get('maps')}")
+# Checked between the changes: the module's limit is not in plw.
+send({"t": "pl_set", "q": 73, "i": pw_u, "set": "map", "n": 6, "side": "to", "type": "item", "name": "productivity-module",
+      "quality": "rare"})
+tick(2)
+take()
+check(up_p.get_mapper(6, "to").module_limit == 3 and up_p.get_mapper(6, "to").quality == "rare",
+      "pl_set map to the same module with another quality keeps its module limit")
+send({"t": "pl_set", "q": 74, "i": pw_u, "set": "map", "n": 6, "side": "to", "type": "item", "name": "speed-module"})
+tick(2)
+take()
+check(up_p.get_mapper(6, "to").name == "speed-module" and up_p.get_mapper(6, "to").module_limit is None,
+      "pl_set map to another module drops the module limit")
+send({"t": "pl_set", "q": 75, "i": pw_u, "set": "map", "n": 7, "side": "from"})
+send({"t": "pl_set", "q": 76, "i": pw_u, "set": "map", "n": 8, "side": "to", "type": "item", "name": "no-such-item"})
+send({"t": "pl_set", "q": 77, "i": pw_u, "set": "ef", "n": 1, "name": "wooden-chest"})
+tick(2)
+plws = {m["q"]: m for m in of_type(take(), "plw")}
+check(plws[75].get("maps")[-1] == [7, 0, ["entity", "fast-transport-belt", "rare"]] and up_p.get_mapper(7, "from").name is None,
+      f"pl_set map with no name empties its side: {plws[75].get('maps')}")
+check(up_p.mapper_count == 7 and plws[76].get("maps")[-1][0] == 7 and plws[77].get("maps")[0][0] == 1
+      and not any(r[0] == 8 for r in plws[76].get("maps", [])), "an unknown item changes nothing; ef is not an upgrade planner's")
+# Right drag with the planner's own mappings: the "to" side is exactly its quality, the target the "from" side's quality.
+pw_r = bpx_put("upgrade-planner")
+area_pw = {"x1": fixed(100), "y1": fixed(100), "x2": fixed(103), "y2": fixed(101)}
+fast_pw_n = spawn("fast-transport-belt", 100.5, 100.5, force="player")
+fast_pw_u = spawn("fast-transport-belt", 101.5, 100.5, force="player", quality="uncommon")
+inv[pw_r].set_mapper(1, "from", lua.table_from({"type": "entity", "name": "transport-belt", "quality": "uncommon", "comparator": "\u2265"}))
+inv[pw_r].set_mapper(1, "to", lua.table_from({"type": "entity", "name": "fast-transport-belt", "quality": "rare"}))
+send({"t": "upgrade", "i": pw_r, "down": 1, **area_pw})
+tick(2)
+take()
+check(F.last_upgrade_text == "fast-transport-belt/rare=transport-belt/uncommon" and F.last_upgrade_comparators[1] == "=",
+      f"right drag, uncommon >= to rare: the reversed mapping, comparator =: {F.last_upgrade_text}")
+inv[pw_r].set_mapper(1, "from", lua.table_from({"type": "entity", "name": "transport-belt"}))
+inv[pw_r].set_mapper(1, "to", lua.table_from({"type": "entity", "name": "fast-transport-belt"}))
+send({"t": "upgrade", "i": pw_r, "down": 1, **area_pw})
+tick(2)
+take()
+check(F.upgrade_marks[fast_pw_n] is not None and F.upgrade_marks[fast_pw_n].name == "transport-belt" and F.upgrade_marks[fast_pw_u] is None
+      and F.last_upgrade_comparators[1] == "=",
+      f"right drag without qualities: only the normal fast belt is marked, comparator =: {F.upgrade_marks[fast_pw_u]}")
+for e in (fast_pw_n, fast_pw_u):
+    e.destroy()
+# pl_copy: the copy goes to the library stack, kept; the slot keeps the planner.
+send({"t": "bp_del", "i": -1})
+tick(1)
+take()
+send({"t": "pl_copy", "q": 81, "i": pw_u})
+send({"t": "pl_copy", "q": 82, "i": -1})
+send({"t": "pl_copy", "q": 83, "i": pw_plate})
+tick(2)
+msgs = take()
+oks = {m["q"]: m for m in of_type(msgs, "bp_ok")}
+check(oks[81].get("i") == -1 and oks[81].get("item") == "upgrade-planner" and "no" not in oks[81] and not of_type(msgs, "clip"),
+      f"pl_copy answers bp_ok with i -1 and the item, and no clip: {oks.get(81)}")
+check(inv[pw_u].valid_for_read and inv[pw_u].name == "upgrade-planner" and inv[pw_u].mapper_count == up_p.mapper_count
+      and bpx_lib().name == "upgrade-planner" and bpx_lib().mapper_count == up_p.mapper_count and g.storage.f3d.lib_keep is True,
+      "pl_copy: the slot keeps its planner, the library stack has the same mappings, kept")
+check(oks[82].get("no") == 1 and oks[83].get("no") == 1 and any(m["text"] == "That isn't a planner" for m in of_type(msgs, "msg")),
+      "pl_copy with no slot (-1) or an iron plate is refused, and the library stack stays")
+filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        filled.append(i)
+send({"t": "pl_copy", "q": 84, "i": pw_d})
+tick(2)
+msgs = take()
+oks = {m["q"]: m for m in of_type(msgs, "bp_ok")}
+check(oks[84].get("no") == 1 and any(m["text"] == "Inventory full" for m in of_type(msgs, "msg"))
+      and bpx_lib().name == "upgrade-planner" and g.storage.f3d.lib_keep is True,
+      "pl_copy with a full inventory is refused, and the kept copy stays in the library stack")
+for i in filled:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+for i in (pw_d, pw_u, pw_plate, pw_r):
+    inv[i].clear()
+tick(2)
+take()
+
 # bp_set: a new one in the inventory, in parts; the cursor's library stack (-1)
 data = "0FAKE|blueprint|From the library|transport-belt,wooden-chest"
 send({"t": "bp_set", "q": 3, "i": 0, "id": 41, "part": 2, "parts": 2, "d": data[20:]})

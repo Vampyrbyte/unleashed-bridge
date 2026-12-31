@@ -354,15 +354,17 @@ function M.decon(cmd)
 end
 
 -- A copy of an upgrade planner with every mapping the other way round (in the history's scratch
--- stack): Factorio's downgrade, its right-drag.
+-- stack): Factorio's downgrade, its right-drag. The "to" side becomes the "from" side with exactly its
+-- quality (normal when it has none), and the target gets the "from" side's quality without its
+-- comparator (normal when it has none). Nothing else of a mapping is carried over.
 local function reversed(stack)
   local copy = history.scratch()
   copy.set_stack({ name = "upgrade-planner", count = 1 })
   for i = 1, stack.mapper_count do
     local from, to = stack.get_mapper(i, "from"), stack.get_mapper(i, "to")
     if from and from.name and to and to.name then
-      copy.set_mapper(i, "from", to)
-      copy.set_mapper(i, "to", from)
+      copy.set_mapper(i, "from", { type = to.type, name = to.name, quality = to.quality or "normal", comparator = "=" })
+      copy.set_mapper(i, "to", { type = from.type, name = from.name, quality = from.quality or "normal" })
     end
   end
   return copy
@@ -948,6 +950,338 @@ local function save_refused(q, i, why)
     puppet.message(why)
   end
   transport.send_reliable_priority({ t = "bp_ok", q = q, i = i, item = "", no = 1 })
+end
+
+-- The planner windows (pl_open, pl_set, pl_copy). Both planners are one kind of window with their own
+-- fields; the kind is "d" (deconstruction) or "u" (upgrade) in every message.
+local FILTER_MODE = defines.deconstruction_item.entity_filter_mode
+local TILE_FILTER_MODE = defines.deconstruction_item.tile_filter_mode
+local TILE_SELECTION = defines.deconstruction_item.tile_selection_mode
+-- The tile selection as the window's `ts`: normal 0, always 1, never 2, only 3.
+local TILE_MODE_NUMBER = {
+  [TILE_SELECTION.normal] = 0, [TILE_SELECTION.always] = 1, [TILE_SELECTION.never] = 2, [TILE_SELECTION.only] = 3,
+}
+local TILE_MODE_BY_NUMBER = {
+  [0] = TILE_SELECTION.normal, TILE_SELECTION.always, TILE_SELECTION.never, TILE_SELECTION.only,
+}
+
+-- "d" for a deconstruction planner, "u" for an upgrade planner, nil for anything else (or no stack).
+local function planner_kind(stack)
+  if not stack then
+    return nil
+  end
+  if stack.is_deconstruction_item then
+    return "d"
+  end
+  if stack.is_upgrade_item then
+    return "u"
+  end
+  return nil
+end
+
+-- The result of a method call on a stack, or nil when it fails (an index out of range, say).
+local function call_of(stack, key, ...)
+  local ok, value = pcall(function(...) return stack[key](...) end, ...)
+  return ok and value or nil
+end
+
+-- A string from a message, or nil when it is missing or empty.
+local function text_of(v)
+  return type(v) == "string" and v ~= "" and v or nil
+end
+
+-- A quality as its name: a string, or a LuaQualityPrototype's name; nil when there is none.
+local function quality_name(q)
+  if type(q) == "table" then
+    q = q.name
+  end
+  return text_of(q)
+end
+
+-- A place in a planner's filter or mapping list: a whole number from 1 to 1000, else nil.
+local function place_of(v)
+  local n = tonumber(v)
+  if n and n == math.floor(n) and n >= 1 and n <= 1000 then
+    return math.floor(n)
+  end
+  return nil
+end
+
+-- An entity filter as a row of `ef`: [index, name, quality?, comparator?]. With no quality it is any
+-- quality, and the comparator comes only with a quality.
+local function ef_row(index, f)
+  local row = { index, f.name }
+  local q = quality_name(f.quality)
+  if q then
+    row[3] = q
+    row[4] = f.comparator or "="
+  end
+  return row
+end
+
+-- A mapping's "from" side as the window reads it: [type, name, quality?, comparator?], or 0 when empty.
+local function source_row(m)
+  if not (m and m.name) then
+    return 0
+  end
+  local row = { m.type or "item", m.name }
+  local q = quality_name(m.quality)
+  if q then
+    row[3] = q
+    row[4] = m.comparator or "="
+  end
+  return row
+end
+
+-- A mapping's "to" side as the window reads it: [type, name, quality?], or 0 when empty. No quality is
+-- normal here.
+local function target_row(m)
+  if not (m and m.name) then
+    return 0
+  end
+  local row = { m.type or "item", m.name }
+  local q = quality_name(m.quality)
+  if q then
+    row[3] = q
+  end
+  return row
+end
+
+-- Sends `plw` for the planner `stack` at slot `i`: its kind, label and description, icons and what its
+-- window shows. The lists are left out when empty (Factorio's JSON writes an empty table as an object).
+-- A deconstruction planner's filters are read by place, gaps included (`ef`, `tf`); an upgrade planner's
+-- mappings by place, with an empty side as 0 (`maps`).
+local function send_planner(q, i, stack)
+  local kind = planner_kind(stack)
+  local msg = { t = "plw", q = q, i = i, kind = kind }
+  local name, text = field_of(stack, "label"), field_of(stack, "planner_description")
+  if type(name) == "string" and name ~= "" then
+    msg.name = name
+  end
+  if type(text) == "string" and text ~= "" then
+    msg.text = text
+  end
+  local ic = window_icons(stack)
+  if #ic > 0 then
+    msg.ic = ic
+  end
+  if kind == "d" then
+    if field_of(stack, "trees_and_rocks_only") then
+      msg.trees = 1
+    end
+    if field_of(stack, "entity_filter_mode") == FILTER_MODE.blacklist then
+      msg.em = 1
+    end
+    if field_of(stack, "tile_filter_mode") == TILE_FILTER_MODE.blacklist then
+      msg.tm = 1
+    end
+    msg.ts = TILE_MODE_NUMBER[field_of(stack, "tile_selection_mode")] or 0
+    local ef, tf = {}, {}
+    for k = 1, field_of(stack, "entity_filter_count") or 0 do
+      local f = call_of(stack, "get_entity_filter", k)
+      if f and f.name then
+        ef[#ef + 1] = ef_row(k, f)
+      end
+    end
+    for k = 1, field_of(stack, "tile_filter_count") or 0 do
+      local tile = call_of(stack, "get_tile_filter", k)
+      if tile then
+        tf[#tf + 1] = { k, tile }
+      end
+    end
+    if #ef > 0 then
+      msg.ef = ef
+    end
+    if #tf > 0 then
+      msg.tf = tf
+    end
+  else
+    local maps = {}
+    for k = 1, field_of(stack, "mapper_count") or 0 do
+      local a = source_row(call_of(stack, "get_mapper", k, "from"))
+      local b = target_row(call_of(stack, "get_mapper", k, "to"))
+      if a ~= 0 or b ~= 0 then
+        maps[#maps + 1] = { k, a, b }
+      end
+    end
+    if #maps > 0 then
+      msg.maps = maps
+    end
+  end
+  transport.send_reliable_priority(msg)
+end
+
+-- Writes the deconstruction planner's `set` (`trees`, `em`, `tm`, `ts`, `ef`, `tf`). Returns whether it
+-- wrote anything: a value out of range or an unknown name changes nothing.
+local function set_deconstruction(stack, set, cmd)
+  if set == "trees" or set == "em" or set == "tm" then
+    local v = tonumber(cmd.v)
+    if v ~= 0 and v ~= 1 then
+      return false
+    end
+    if set == "trees" then
+      stack.trees_and_rocks_only = v == 1
+    elseif set == "em" then
+      stack.entity_filter_mode = v == 1 and FILTER_MODE.blacklist or FILTER_MODE.whitelist
+    else
+      stack.tile_filter_mode = v == 1 and TILE_FILTER_MODE.blacklist or TILE_FILTER_MODE.whitelist
+    end
+    return true
+  end
+  if set == "ts" then
+    local mode = TILE_MODE_BY_NUMBER[tonumber(cmd.v)]
+    if not mode then
+      return false
+    end
+    stack.tile_selection_mode = mode
+    return true
+  end
+  local n = place_of(cmd.n)
+  if not n then
+    return false
+  end
+  local name = text_of(cmd.name)
+  if set == "ef" then
+    if not name then
+      stack.set_entity_filter(n, nil)
+      return true
+    end
+    if not prototypes.entity[name] then
+      return false
+    end
+    local filter = { name = name }
+    local quality = text_of(cmd.quality)
+    if quality then
+      filter.quality = quality
+      filter.comparator = text_of(cmd.cmp) or "="
+    end
+    return stack.set_entity_filter(n, filter) == true
+  end
+  if set == "tf" then
+    if not name then
+      stack.set_tile_filter(n, nil)
+      return true
+    end
+    if not prototypes.tile[name] then
+      return false
+    end
+    return stack.set_tile_filter(n, name) == true
+  end
+  return false
+end
+
+-- Writes the upgrade planner's mapping `n` (`map`): one side, with its type, name and quality, and with
+-- the comparator on a "from" side only. The same type and name on that side keep its module settings.
+local function set_mapping(stack, cmd)
+  local n = place_of(cmd.n)
+  local side = cmd.side
+  if not n or (side ~= "from" and side ~= "to") then
+    return false
+  end
+  local name = text_of(cmd.name)
+  if not name then
+    stack.set_mapper(n, side, nil)
+    return true
+  end
+  local typ = cmd.type
+  local protos = (typ == "item" and prototypes.item) or (typ == "entity" and prototypes.entity) or nil
+  if not (protos and protos[name]) then
+    return false
+  end
+  local old = n <= (stack.mapper_count or 0) and stack.get_mapper(n, side) or nil
+  local mapper = { type = typ, name = name }
+  local quality = text_of(cmd.quality)
+  if quality then
+    mapper.quality = quality
+    if side == "from" then
+      mapper.comparator = text_of(cmd.cmp) or "="
+    end
+  end
+  if old and old.type == typ and old.name == name then
+    if side == "from" then
+      mapper.module_filter = old.module_filter
+    else
+      mapper.module_limit = old.module_limit
+      mapper.module_slots = old.module_slots
+    end
+  end
+  stack.set_mapper(n, side, mapper)
+  return true
+end
+
+-- Writes one change of `pl_set` to the planner `stack` (kind "d" or "u"). Returns whether it wrote
+-- something. A setting of the other kind changes nothing, as does a set the bridge doesn't know.
+local function set_planner(stack, kind, cmd)
+  local set = cmd.set
+  if set == "label" then
+    stack.label = type(cmd.name) == "string" and cmd.name or ""
+    stack.planner_description = type(cmd.text) == "string" and cmd.text or ""
+    apply_icons(stack, known_icons(cmd.ic))
+    return true
+  end
+  if kind == "d" then
+    return set_deconstruction(stack, set, cmd)
+  end
+  if set == "map" then
+    return set_mapping(stack, cmd)
+  end
+  return false
+end
+
+-- {q, i}: the planner window's opening: `plw` for the planner at slot `i` (-1 the library one). Not a
+-- planner: a message and `plw` with `no`.
+function M.planner_open(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  if not planner_kind(stack) then
+    puppet.message("That isn't a planner")
+    return transport.send_reliable_priority({ t = "plw", q = q, i = i, no = 1 })
+  end
+  send_planner(q, i, stack)
+end
+
+-- {q, i, set, ...}: one change by the planner window (see set_planner), then `plw` with the planner as it
+-- is now, also after a refusal. Not a planner: as planner_open.
+function M.planner_set(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_at(c, i)
+  local kind = planner_kind(stack)
+  if not kind then
+    puppet.message("That isn't a planner")
+    return transport.send_reliable_priority({ t = "plw", q = q, i = i, no = 1 })
+  end
+  local ok, changed = pcall(set_planner, stack, kind, cmd)
+  if not ok then
+    log("[unleashed-bridge] planner change: " .. tostring(changed))
+    puppet.message("Can't change this planner")
+  elseif changed then
+    puppet.send_inventory_now()
+  end
+  send_planner(q, i, stack)
+end
+
+-- {q, i}: the planner window's copy button: the planner at slot `i` (1 or more) goes into the library
+-- stack, kept, as a blueprint's copy does, and the slot keeps it. Answers `bp_ok` (no clip).
+function M.planner_copy(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and i >= 1 and stack_at(c, i) or nil
+  if not planner_kind(stack) then
+    return save_refused(q, i, "That isn't a planner")
+  end
+  local item = stack.name
+  if not put_away(c) then
+    return save_refused(q, i)
+  end
+  cursor_stack().set_stack(stack)
+  storage.f3d.lib_keep = true
+  puppet.send_inventory_now()
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = item })
 end
 
 -- {q, i, to?, name?, text?, ic, snap?, abs?, pos?, re?, rt?, mv?}: the window's save. `re` and `rt` are ranges of

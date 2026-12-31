@@ -6,14 +6,14 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "pq", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "bpw", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
+            "bp", "bp_ok", "bpl", "bpw", "plw", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
              "mnd", "pku", "rpatch", "ext", "pols", "lodm", "lodr", "lod"}
 CLIENT = {
     "alt", "altc", "bfar", "blueprint", "bonuses", "bp_del", "bp_get", "bp_look", "bp_lib", "bp_page", "bp_put", "bp_rec",
-    "bp_open", "bp_save", "bp_set",
+    "bp_open", "bp_save", "bp_set", "pl_copy", "pl_open", "pl_set",
     "bre", "budget", "build", "bye", "cancel_craft", "chat", "close", "cmd", "copy", "craft", "decon", "drive",
     "drop", "enter", "eq_move", "eq_put", "eq_take", "eq_toggle", "ext", "fast", "flip", "flush", "focus", "gfx",
     "gun", "hello", "hinfo", "inv_filter", "land", "lnet", "lnets", "lod_sub", "lpad", "map", "mine", "mine_stop",
@@ -550,6 +550,11 @@ def _list(v):
 
 def _items(v):
     return v if isinstance(v, list) else []
+
+
+def _plw_side(v, lengths):
+    """A plw mapping side: 0 when empty, else [type, name, ...] of one of the given lengths, all strings."""
+    return v == 0 or (isinstance(v, list) and len(v) in lengths and all(isinstance(x, str) for x in v))
 
 
 def _clip_extra(v):
@@ -2757,6 +2762,44 @@ def problems(msg):
                 if not (isinstance(rec, list) and len(rec) in (3, 4) and _int(rec[0]) and isinstance(rec[1], str)
                         and _int(rec[2]) and (len(rec) == 3 or isinstance(rec[3], str))):
                     out.append(f"bpw: mods entry must be [entity number, item, count, quality?]: {rec!r}")
+    elif t == "plw":
+        need("q", "i")
+        if "no" in msg:
+            if msg["no"] != 1:
+                out.append(f"plw: no is 1 for a slot with no planner: {msg['no']!r}")
+        else:
+            need("kind", check=lambda v: v in ("d", "u"))
+            for key in ("name", "text"):
+                if key in msg and not isinstance(msg[key], str):
+                    out.append(f"plw: {key} must be a string: {msg[key]!r}")
+            if "ic" in msg and not _list(msg["ic"]):
+                out.append(f"plw: ic is a list, left out when empty: {msg['ic']!r}")
+            for rec in _items(msg.get("ic")):
+                if not (isinstance(rec, list) and len(rec) in (3, 4) and _int(rec[0]) and isinstance(rec[1], str)
+                        and isinstance(rec[2], str) and (len(rec) == 3 or isinstance(rec[3], str))):
+                    out.append(f"plw: ic entry must be [index, type, name, quality?]: {rec!r}")
+            if msg.get("kind") == "d":
+                for key in ("trees", "em", "tm"):
+                    if key in msg and msg[key] != 1:
+                        out.append(f"plw: {key} is 1 when set: {msg[key]!r}")
+                need("ts", check=lambda v: _int(v) and 0 <= v <= 3)
+                for rec in _items(msg.get("ef")):
+                    if not (isinstance(rec, list) and len(rec) in (2, 3, 4) and _int(rec[0]) and isinstance(rec[1], str)
+                            and all(isinstance(v, str) for v in rec[2:])):
+                        out.append(f"plw: ef entry must be [index, name, quality?, comparator?]: {rec!r}")
+                for rec in _items(msg.get("tf")):
+                    if not (isinstance(rec, list) and len(rec) == 2 and _int(rec[0]) and isinstance(rec[1], str)):
+                        out.append(f"plw: tf entry must be [index, tile name]: {rec!r}")
+                if "maps" in msg:
+                    out.append("plw: maps is for an upgrade planner only")
+            else:
+                for key in ("trees", "em", "tm", "ts", "ef", "tf"):
+                    if key in msg:
+                        out.append(f"plw: {key} is for a deconstruction planner only")
+                for rec in _items(msg.get("maps")):
+                    if not (isinstance(rec, list) and len(rec) == 3 and _int(rec[0])
+                            and _plw_side(rec[1], (2, 4)) and _plw_side(rec[2], (2, 3))):
+                        out.append(f"plw: maps entry must be [index, from, to] with 0 for an empty side: {rec!r}")
     elif t == "bp":
         need("q", "part", "parts", "i")
         need("s", check=lambda v: isinstance(v, str))
