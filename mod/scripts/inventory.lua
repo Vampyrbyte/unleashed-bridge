@@ -230,6 +230,23 @@ local function planner_icons(inventory)
   return out, table.concat(sig, ",")
 end
 
+-- The game's own numbers of the blueprints, planners and books in the main inventory, [[slot, number], ...]: a
+-- number stays its item's when the inventory is sorted, so a window can follow it. Also a signature of them.
+local function planner_numbers(inventory)
+  local out, sig = {}, {}
+  for i = 1, #inventory do
+    local stack = inventory[i]
+    if stack.valid_for_read and PLANNERS[stack.name] then
+      local ok, number = pcall(function() return stack.item_number end)
+      if ok and number then
+        out[#out + 1] = { i, number }
+        sig[#sig + 1] = i .. ":" .. number
+      end
+    end
+  end
+  return out, table.concat(sig, ",")
+end
+
 local function send_slots(c, s)
   local lists = {}
   for _, pair in ipairs(ROLES) do
@@ -245,10 +262,12 @@ local function send_slots(c, s)
     fsig[i] = table.concat(f, "=")
   end
   local icons, isig = {}, ""
+  local numbers, nsig = {}, ""
   if main then
     icons, isig = planner_icons(main)
+    numbers, nsig = planner_numbers(main)
   end
-  local sig = signature(lists) .. "|" .. table.concat(fsig, ",") .. "|" .. isig
+  local sig = signature(lists) .. "|" .. table.concat(fsig, ",") .. "|" .. isig .. "|" .. nsig
   if sig ~= s.slots_sig then
     s.slots_sig = sig
     local msg = { t = "slots", l = lists }
@@ -257,6 +276,9 @@ local function send_slots(c, s)
     end
     if #icons > 0 then
       msg.ic = icons
+    end
+    if #numbers > 0 then
+      msg.num = numbers
     end
     transport.send_reliable_priority(msg)
   end
