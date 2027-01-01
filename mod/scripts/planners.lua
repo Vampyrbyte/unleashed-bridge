@@ -426,7 +426,10 @@ function M.look(cmd)
 end
 
 -- {to?}: the hand lets go of the library stack (see put_away). With `to`, a main slot that is empty, a kept
--- library stack goes there instead, and the library stack with its kept mark and `lib_from` is gone.
+-- library stack goes there instead, and the library stack with its kept mark and `lib_from` is gone. In a slot with
+-- another blueprint, planner or book the two are swapped, as a click with the hand does it: what was there is in the
+-- library stack now, kept, and goes back into the book's place as the page would have (so does the game's).
+-- Answered then as look does for -1.
 function M.put(cmd)
   local c = puppet.get()
   if not c then
@@ -444,6 +447,15 @@ function M.put(cmd)
       storage.f3d.lib_from = nil
       puppet.send_inventory_now()
       return
+    end
+    local there = slot and slot.valid_for_read and slot
+    if there and (there.is_blueprint or there.is_blueprint_book
+      or there.is_deconstruction_item or there.is_upgrade_item) then
+      if not there.swap_stack(kept) then
+        put_away(c)
+      end
+      puppet.send_inventory_now()
+      return look_at(c, -1)
     end
   end
   put_away(c)

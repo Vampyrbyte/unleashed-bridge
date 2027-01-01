@@ -1631,6 +1631,27 @@ check(not bk_at(inv[bk_book], 1).valid_for_read and any(inv[i].valid_for_read an
 # The same clicks again, quickly: the page is gone, and the answer is the book as it is (not "no book").
 send({"t": "bk_take", "q": 344, "i": bk_book, "pt": [1], "k": 1})
 send({"t": "bk_take", "q": 345, "i": bk_book, "pt": [1], "k": 0})
+# A page in the library stack and a slot with another blueprint (bp_put `to`): swapped, and bp_put puts that one into
+# the page's place.
+bk_sw = bpx_put("blueprint-book")
+for bk_name in ("Swap A", "Swap B"):
+    bk_add(inv[bk_sw], "blueprint")
+    bk_at(inv[bk_sw], bk_size(inv[bk_sw])).label = bk_name
+bk_swi = bpx_put("blueprint")
+inv[bk_swi].label = "Swap C"
+send({"t": "bk_take", "q": 346, "i": bk_sw, "pt": [1], "k": 0})
+send({"t": "bp_put", "to": bk_swi})
+check(inv[bk_swi].label == "Swap A" and bpx_lib().label == "Swap C", "bp_put `to` a slot with a blueprint swaps the two")
+send({"t": "bp_put"})
+check(bk_at(inv[bk_sw], 1).label == "Swap C" and not bpx_lib().valid_for_read and inv[bk_swi].label == "Swap A",
+      "and the one that came out goes into the page's place")
+bk_swd = bpx_put("deconstruction-planner")
+send({"t": "bk_take", "q": 347, "i": bk_sw, "pt": [2], "k": 0})
+send({"t": "bp_put", "to": bk_swd})
+check(inv[bk_swd].label == "Swap B" and bpx_lib().name == "deconstruction-planner", "a planner in the slot is swapped too")
+send({"t": "bp_put"})
+for i in (bk_sw, bk_swi, bk_swd):
+    inv[i].clear()
 bk_two = bpx_put("blueprint-book")
 bk_add(inv[bk_two], "blueprint")
 bk_add(inv[bk_two], "blueprint")
