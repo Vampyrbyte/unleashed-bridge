@@ -153,7 +153,10 @@ local function filter_list(inventory)
   return out
 end
 
-local PLANNERS = { blueprint = true, ["blueprint-book"] = true, ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
+-- Whether a stack with an item is a blueprint, a book or a planner, a mod's own too.
+local function is_planner(stack)
+  return stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item
+end
 
 -- The levels of books a held page may be down through (a book in a book in ...).
 local HELD_DEPTH = 8
@@ -187,7 +190,7 @@ local function planner_icons(inventory)
   local out, sig = {}, {}
   for i = 1, #inventory do
     local stack = inventory[i]
-    if stack.valid_for_read and PLANNERS[stack.name] then
+    if stack.valid_for_read and is_planner(stack) then
       local ok, icons = pcall(function() return stack.preview_icons end)
       local list = {}
       for _, icon in pairs(ok and icons or {}) do
@@ -236,7 +239,7 @@ local function planner_numbers(inventory)
   local out, sig = {}, {}
   for i = 1, #inventory do
     local stack = inventory[i]
-    if stack.valid_for_read and PLANNERS[stack.name] then
+    if stack.valid_for_read and is_planner(stack) then
       local ok, number = pcall(function() return stack.item_number end)
       if ok and number then
         out[#out + 1] = { i, number }
@@ -698,6 +701,12 @@ function M.tick()
       end
     end
   end
+end
+
+-- The slots again, also when nothing changed: a click that was refused is answered too.
+function M.resend_slots(c)
+  storage.f3d.slots_sig = nil
+  send_slots(c, storage.f3d)
 end
 
 -- After a handshake: everything again for the new client.

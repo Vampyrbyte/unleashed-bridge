@@ -1818,6 +1818,9 @@ check([bk_bkw[q][0].get("a") for q in (313, 314, 315, 316, 317)] == [3, 4, 1, 4,
 check(any(m.get("i") == bk_book and m.get("b") == "deconstruction" and m.get("bk") == 1 for m in bk_clips),
       "bk_page without q answers as bp_look does for the slot: the book's hand, a planner, with bk 1")
 check(not any(m.get("i") == bk_one for m in bk_clips), "bk_page without q in a book with one page answers nothing")
+bk_kinds = [(m.get("t"), m.get("q")) for m in bk_msgs]
+bk_before = [[t for t, _ in bk_kinds[max(0, bk_kinds.index(("bkw", q)) - 3):bk_kinds.index(("bkw", q))]] for q in (331, 332, 333)]
+check(all("slots" in kinds for kinds in bk_before), f"bk_put from a slot answers with the slots too when it is refused: {bk_before}")
 bk_again = [bk_bkw.get(q, [{}])[0] for q in (344, 345)]
 check(all("no" not in m and m.get("size") == 4 and 1 not in bk_places(m) for m in bk_again)
       and any(m["q"] == 345 and m.get("no") == 1 for m in of_type(bk_msgs, "bp_ok")),

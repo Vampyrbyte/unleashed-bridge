@@ -1754,6 +1754,9 @@ function M.book_put(cmd)
   local n = math.floor(tonumber(cmd.n) or -1)
   local book = c and stack_for(c, cmd)
   if not (book and book.is_blueprint_book) then
+    if c and s >= 1 then
+      inventory.resend_slots(c)
+    end
     return book_refused(q, i)
   end
   local src = stack_at(c, s)
@@ -1796,6 +1799,9 @@ function M.book_put(cmd)
   end
   if s == -1 then
     look_at(c, -1)
+  elseif s >= 1 then
+    -- The client's hand waits for what the slot holds now, refused or not.
+    inventory.resend_slots(c)
   end
   send_book(q, i, book)
 end
