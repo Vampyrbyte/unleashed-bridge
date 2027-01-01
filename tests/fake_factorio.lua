@@ -1605,6 +1605,11 @@ end
 -- A book's pages as a LuaInventory, made after item_stack: book_pages(book).
 local book_pages
 
+-- The slot filters of each inventory by its slots, and the last item number given out (item_number: a book's own,
+-- which it keeps when it is swapped to another slot).
+local slot_filters = setmetatable({}, { __mode = "k" })
+local last_number = 0
+
 -- A view of one slot, like LuaItemStack: reads follow the slot, count is writable, and
 -- transfer_stack / swap_stack / set_stack / clear change it. Reading an empty stack's item is
 -- an error, as in the game.
@@ -1624,6 +1629,12 @@ local function item_stack(slots, i)
       end
       if k == "name" or k == "count" then
         return slot[k]
+      elseif slot.name == "blueprint-book" and k == "item_number" then
+        if not slot.number then
+          last_number = last_number + 1
+          slot.number = last_number
+        end
+        return slot.number
       elseif slot.name == "blueprint" and BLUEPRINT_FIELDS[k] then
         if k == "blueprint_description" then
           return slot.desc or ""
@@ -1841,6 +1852,12 @@ local function item_stack(slots, i)
   end
   methods.set_stack = function(spec)
     local h = spec and stack_handles[spec]
+    -- A slot filtered to another item refuses it: nothing changes, and false.
+    local filter = (slot_filters[slots] or {})[i]
+    local incoming = h and h[1][h[2]] or not h and spec
+    if filter and incoming and incoming.name ~= filter.name then
+      return false
+    end
     if h then -- another LuaItemStack: a copy of it, blueprint and all
       local from = h[1][h[2]]
       -- (The label, icons and window fields come with it, as the game's copy does.)
@@ -2115,6 +2132,7 @@ local function make_inventory(size)
   -- Slot filters (the character's middle click): an ItemFilter by slot. A name alone means normal
   -- quality, "=" (2.1's ItemFilter); a table without a quality matches any quality.
   local filters = {}
+  slot_filters[slots] = filters
   inv.supports_filters = function() return true end
   inv.get_filter = function(i)
     assert(i >= 1 and i <= size, "get_filter: index out of range")

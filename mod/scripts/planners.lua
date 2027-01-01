@@ -103,25 +103,16 @@ local function path_parent(pt)
   return out
 end
 
--- Puts the stack back into the book it was taken out of (lib_from: the slot `i` and the places `pt`, the page's
--- last). The place is free when it is empty within the book, or past the book's last page: then the stack goes
--- there, with empty blueprints added first where the places below it are missing (they are cleared again).
--- True when it went (the stack is then empty).
-local function back_in_book(c, from, stack)
-  local place = type(from.pt) == "table" and from.pt[#from.pt]
-  local book = place and stack_on(c, from.i, path_parent(from.pt))
-  if not (book and book.valid_for_read and book.is_blueprint_book) then
-    return false
-  end
-  local pages = book.get_inventory(defines.inventory.item_main)
+-- Puts the stack into the empty place `place` of a book's `pages`, which may be past its last page: a book ends
+-- at its last page and `insert` fills the first empty place, so empty blueprints go into the empty places below
+-- it first, and are cleared again. True when it went (the stack is then empty).
+local function put_at(pages, place, stack)
   if place <= #pages then
     if pages[place].valid_for_read then
       return false
     end
     return pages[place].swap_stack(stack) and true or false
   end
-  -- The places below the page: `used` of them hold a page, and an empty blueprint goes into the first free one
-  -- (or at the end), so the next place is the page's.
   local used = 0
   for k = 1, #pages do
     if pages[k].valid_for_read then
@@ -144,13 +135,50 @@ local function back_in_book(c, from, stack)
     used = used + 1
   end
   local went = used >= place - 1 and pages.insert(stack) == 1
-  for _, at in ipairs(added) do
-    pages[at].clear()
+  -- From the last one down: clearing the last page shortens the book.
+  for k = #added, 1, -1 do
+    pages[added[k]].clear()
   end
   if went then
     stack.clear()
   end
   return went
+end
+
+-- The number Factorio gives an item and keeps wherever it is moved to, or nil when it has none.
+local function number_of(stack)
+  local ok, number = pcall(function() return stack.item_number end)
+  return ok and number or nil
+end
+
+-- Puts the stack back into the book it was taken out of (lib_from: the slot `i`, the places `pt` with the page's
+-- last, and the number `id` of the book in the slot). When that book is in another slot by now (the inventory was
+-- sorted), it is looked for. True when it went (the stack is then empty).
+local function back_in_book(c, from, stack)
+  local place = type(from.pt) == "table" and from.pt[#from.pt]
+  local i = from.i
+  if from.id and i >= 1 then
+    local main = c.get_main_inventory()
+    local function is_it(k)
+      return main[k].valid_for_read and main[k].is_blueprint_book and number_of(main[k]) == from.id
+    end
+    if not main then
+      return false
+    elseif i > #main or not is_it(i) then
+      i = nil
+      for k = 1, #main do
+        if is_it(k) then
+          i = k
+          break
+        end
+      end
+    end
+  end
+  local book = place and i and stack_on(c, i, path_parent(from.pt))
+  if not (book and book.valid_for_read and book.is_blueprint_book) then
+    return false
+  end
+  return put_at(book.get_inventory(defines.inventory.item_main), place, stack)
 end
 
 -- The hand lets go of the library stack. A page taken out of a book goes back into its place (back_in_book).
@@ -409,8 +437,8 @@ function M.put(cmd)
   if to >= 1 and kept and kept.valid_for_read then
     local main = c.get_main_inventory()
     local slot = main and to <= #main and main[to]
-    if slot and not slot.valid_for_read then
-      slot.set_stack(kept)
+    -- A slot with a filter refuses it: then it is put away as without `to`.
+    if slot and not slot.valid_for_read and slot.set_stack(kept) then
       kept.clear()
       storage.f3d.lib_keep = nil
       storage.f3d.lib_from = nil
@@ -1645,8 +1673,9 @@ function M.book_take(cmd)
   if how == 0 then
     -- A book in the library stack can't be put into it beside itself.
     if i == -1 then
-      return transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+      return save_refused(q, i, "Put the book away first")
     end
+    local id = number_of(stack_at(c, i))
     if not put_away(c) then
       return save_refused(q, i)
     end
@@ -1657,7 +1686,7 @@ function M.book_take(cmd)
       from_pt[k] = math.floor(tonumber(cmd.pt[k]))
     end
     storage.f3d.lib_keep = true
-    storage.f3d.lib_from = { i = i, pt = from_pt }
+    storage.f3d.lib_from = { i = i, pt = from_pt, id = id }
     puppet.send_inventory_now()
     transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = lib.name })
     look_at(c, -1)
@@ -1718,6 +1747,8 @@ function M.book_put(cmd)
     why = "Can't put that in this book"
   elseif n >= 1 and n <= #pages then
     done = pages[n].swap_stack(src)
+  elseif n > #pages then
+    done = put_at(pages, n, src)
   else
     done = pages.insert(src) == 1
     if done then
@@ -1736,9 +1767,8 @@ function M.book_put(cmd)
     -- longer a page to go back to).
     if s == -1 then
       local lib = cursor_stack()
-      if not lib.valid_for_read then
-        storage.f3d.lib_keep = nil
-      end
+      -- The page is the character's own, also when what went in was a copy of a library record (not kept).
+      storage.f3d.lib_keep = lib.valid_for_read and true or nil
       storage.f3d.lib_from = nil
     end
   end

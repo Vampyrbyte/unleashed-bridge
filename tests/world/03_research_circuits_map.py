@@ -1667,9 +1667,9 @@ bpx_lib().set_stack(lua.table_from({"name": "deconstruction-planner", "count": 1
 g.storage.f3d.lib_keep = True
 g.storage.f3d.lib_from = lua.table_from({"i": bk_pb, "pt": lua.table_from([2])})
 send({"t": "bk_put", "q": 335, "i": bk_pb, "n": 5, "s": -1})
-check(bk_at(inv[bk_pb], 2).name == "deconstruction-planner" and not bpx_lib().valid_for_read
-      and g.storage.f3d.lib_keep is None and g.storage.f3d.lib_from is None,
-      "bk_put past the end with a gap before it fills the gap, and the library stack's kept mark goes")
+check(bk_at(inv[bk_pb], 5).name == "deconstruction-planner" and not bk_at(inv[bk_pb], 2).valid_for_read
+      and not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None and g.storage.f3d.lib_from is None,
+      "bk_put past the end goes to that place, the gap before it stays, and the library stack's kept mark goes")
 bpx_lib().set_stack(lua.table_from({"name": "deconstruction-planner", "count": 1}))
 g.storage.f3d.lib_keep = True
 g.storage.f3d.lib_from = lua.table_from({"i": bk_pb, "pt": lua.table_from([1])})
@@ -1678,6 +1678,29 @@ check(bpx_lib().name == "blueprint" and bk_at(inv[bk_pb], 1).name == "deconstruc
       and g.storage.f3d.lib_keep is True and g.storage.f3d.lib_from is None,
       "bk_put a swap: the page that came out is in the library stack, still kept, and no longer a page to go back to")
 send({"t": "bp_del", "i": -1})
+# A copy of a library record (not kept) swapped with a page: the page is the character's own, so it is kept.
+bpx_lib().set_stack(lua.table_from({"name": "upgrade-planner", "count": 1}))
+g.storage.f3d.lib_keep = None
+send({"t": "bk_put", "q": 337, "i": bk_pb, "n": 5, "s": -1})
+check(bpx_lib().name == "deconstruction-planner" and bk_at(inv[bk_pb], 5).name == "upgrade-planner"
+      and g.storage.f3d.lib_keep is True, "bk_put of a stack that isn't kept: the page that came out is kept")
+# bp_put with a slot filtered to something else: the slot refuses it, and it goes to another one.
+bk_free = [i for i in range(1, size + 1) if not inv[i].valid_for_read]
+inv.set_filter(bk_free[1], "iron-plate")
+send({"t": "bp_put", "to": bk_free[1]})
+check(not inv[bk_free[1]].valid_for_read and inv[bk_free[0]].name == "deconstruction-planner" and not bpx_lib().valid_for_read,
+      "bp_put to a slot with another filter: the stack isn't lost, it goes to the first empty slot")
+inv.set_filter(bk_free[1], None)
+inv[bk_free[0]].clear()
+# The book is moved while its page is in the hand, and another book is in its slot: the page finds its own book.
+bk_other = bpx_put("blueprint-book")
+bk_add(inv[bk_other], "blueprint")
+send({"t": "bk_take", "q": 338, "i": bk_pb, "pt": [5], "k": 0})
+inv[bk_pb].swap_stack(inv[bk_other])
+send({"t": "bp_put"})
+check(bk_size(inv[bk_pb]) == 1 and bk_at(inv[bk_other], 5).name == "upgrade-planner" and not bpx_lib().valid_for_read,
+      "a page goes back into its own book, also when the book is in another slot by then")
+inv[bk_pb].swap_stack(inv[bk_other])
 # A page's window (bp_open, bp_save with a path) changes the page and not the book.
 bk_at(inv[bk_pb], 4).label = "Spare2"
 send({"t": "bp_open", "q": 340, "i": bk_pb, "pt": [4]})
