@@ -1552,9 +1552,233 @@ check(oks[84].get("no") == 1 and any(m["text"] == "Inventory full" for m in of_t
 for i in filled:
     inv[i].clear()
 send({"t": "bp_del", "i": -1})
+# BK0: the blueprint book's bridge. bk_open answers bkw (the active place, the size and the pages by place), bk_label
+# the name, description and icons, bk_page moves the active page over the empty places, bk_take takes a page into the
+# hand (bp_put puts it back into its place), into the inventory or with its item, and bk_put swaps or adds. A page is
+# named by a path (pt), also down through a book in a book. The sends and the state are checked here; the answers
+# are read after the tick below (bk_msgs), so these steps add no tick.
+bk_empty = [i for i in range(1, size + 1) if not inv[i].valid_for_read]
+bk_size = lua.eval("function(b) return #b.get_inventory(defines.inventory.item_main) end")
+bk_at = lua.eval("function(b, n) return b.get_inventory(defines.inventory.item_main)[n] end")
+bk_add = lua.eval("function(b, item) return b.get_inventory(defines.inventory.item_main).insert({name = item, count = 1}) end")
+bk_drop = lua.eval("function(b, n) b.get_inventory(defines.inventory.item_main)[n].clear() end")
+bk_rows = lambda m: [[r[0], r[1], r[2], r[3], r[4] if isinstance(r[4], list) else [], r[5]] for r in m["l"]]
+bk_places = lambda m: [r[0] for r in m["l"]]
+# A book with pages 1 (a set up blueprint), 2 (a gap), 3 (a planner) and 4 (a book with a gap at 1 and an empty blueprint at 2).
+bk_book = bpx_put("blueprint-book")
+bk_add(inv[bk_book], "blueprint")
+bk_add(inv[bk_book], "blueprint")
+bk_add(inv[bk_book], "deconstruction-planner")
+bk_add(inv[bk_book], "blueprint-book")
+bk_drop(inv[bk_book], 2)
+bk_at(inv[bk_book], 1).set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0}], recursive=True))
+bk_at(inv[bk_book], 1).label = "One"
+bk_at(inv[bk_book], 1).blueprint_description = "First"
+bk_at(inv[bk_book], 1).preview_icons = lua.eval('{{signal = {type = "item", name = "iron-plate"}, index = 1}}')
+bk_at(inv[bk_book], 3).label = "Three"
+bk_at(inv[bk_book], 4).label = "Nest"
+bk_add(bk_at(inv[bk_book], 4), "blueprint")
+bk_add(bk_at(inv[bk_book], 4), "blueprint")
+bk_drop(bk_at(inv[bk_book], 4), 1)
+check(bk_size(inv[bk_book]) == 4 and bk_size(bk_at(inv[bk_book], 4)) == 2,
+      "BK0 setup: a book's places run to its last used one (4 here, with a gap), and a book in it has 2")
+# The bridge's answers: a page by path, a refused path (a gap, a blueprint on the way, too deep, not a list), not a book.
+send({"t": "bk_open", "q": 301, "i": bk_book})
+send({"t": "bk_open", "q": 302, "i": bk_book, "pt": [2]})
+send({"t": "bk_open", "q": 303, "i": bk_book, "pt": [1]})
+send({"t": "bk_open", "q": 304, "i": pw_plate})
+send({"t": "bk_open", "q": 305, "i": bk_book, "pt": [4]})
+send({"t": "bk_open", "q": 306, "i": bk_book, "pt": [4, 2]})
+send({"t": "bk_open", "q": 307, "i": bk_book, "pt": [4, 1]})
+send({"t": "bk_open", "q": 308, "i": bk_book, "pt": [1, 1]})
+send({"t": "bk_open", "q": 309, "i": bk_book, "pt": [4, 4, 4, 4, 4, 4, 4, 4, 4]})
+send({"t": "bk_open", "q": 310, "i": bk_book, "pt": "3"})
+send({"t": "bk_label", "q": 311, "i": bk_book, "name": "Trains", "text": "Rail", "ic": [[1, "item", "transport-belt"]]})
+check(inv[bk_book].label == "Trains" and inv[bk_book].blueprint_description == "Rail"
+      and inv[bk_book].preview_icons[1].signal.name == "transport-belt",
+      "bk_label sets the book's name, description and icons")
+# bk_page: over the gap, round the ends, and without q (answers as look does, nothing else).
+send({"t": "bk_page", "q": 313, "i": bk_book, "d": 1})
+send({"t": "bk_page", "q": 314, "i": bk_book, "d": 1})
+send({"t": "bk_page", "q": 315, "i": bk_book, "d": 1})
+send({"t": "bk_page", "q": 316, "i": bk_book, "d": -1})
+send({"t": "bk_page", "i": bk_book, "d": -1})
+check(inv[bk_book].active_index == 3, f"bk_page without q moves the active page on: {inv[bk_book].active_index}")
+send({"t": "bk_page", "q": 317, "i": bk_book, "d": -1})
+check(inv[bk_book].active_index == 1, "bk_page -1 from 3 goes over the gap to 1")
+# bk_take to the hand (k 0): the page leaves its place, and bp_put puts it back into the same place.
+send({"t": "bk_take", "q": 320, "i": bk_book, "pt": [3], "k": 0})
+check(not bk_at(inv[bk_book], 3).valid_for_read and g.storage.f3d.lib_from.i == bk_book
+      and g.storage.f3d.lib_from.pt[1] == 3 and g.storage.f3d.lib_keep is True and bpx_lib().name == "deconstruction-planner",
+      "bk_take k 0: the page is in the hand, kept, and remembered with its place")
+send({"t": "bp_put"})
+check(bk_at(inv[bk_book], 3).valid_for_read and bk_at(inv[bk_book], 3).name == "deconstruction-planner"
+      and bk_at(inv[bk_book], 3).label == "Three" and g.storage.f3d.lib_from is None and not bpx_lib().valid_for_read,
+      "bp_put puts the page back into its own place, and the hand is empty")
+# Taking the active page moves the active place on (round the end); the page comes back above the size, with the gap kept.
+inv[bk_book].active_index = 4
+send({"t": "bk_take", "q": 321, "i": bk_book, "pt": [4], "k": 0})
+check(inv[bk_book].active_index == 1 and bk_size(inv[bk_book]) == 3, "a taken active page moves on, round the end; the book shrinks")
+send({"t": "bp_put"})
+check(bk_at(inv[bk_book], 4).name == "blueprint-book" and bk_size(bk_at(inv[bk_book], 4)) == 2
+      and not bk_at(inv[bk_book], 2).valid_for_read and bk_size(inv[bk_book]) == 4 and inv[bk_book].active_index == 1,
+      "a page that comes back past the last place goes there, the gap before it is kept, and the active page stays")
+# bk_take into the inventory (k 1), and every page of one item into it (k 2).
+send({"t": "bk_take", "q": 322, "i": bk_book, "pt": [1], "k": 1})
+check(not bk_at(inv[bk_book], 1).valid_for_read and any(inv[i].valid_for_read and inv[i].label == "One" for i in bpx_blueprints())
+      and inv[bk_book].active_index == 3, "bk_take k 1: the page is in the inventory with its contents, and the active page moves on")
+bk_two = bpx_put("blueprint-book")
+bk_add(inv[bk_two], "blueprint")
+bk_add(inv[bk_two], "blueprint")
+bk_add(inv[bk_two], "deconstruction-planner")
+send({"t": "bk_take", "q": 323, "i": bk_two, "pt": [1], "k": 2})
+check(not bk_at(inv[bk_two], 1).valid_for_read and not bk_at(inv[bk_two], 2).valid_for_read
+      and bk_at(inv[bk_two], 3).name == "deconstruction-planner" and bk_size(inv[bk_two]) == 3,
+      "bk_take k 2: every page of the same item goes into the inventory, the others stay")
+# bk_put: swap into a gap, refusals (an iron plate, the book itself, past the end), a new page at 0, the end with a gap
+# before it, and the library stack (a swap leaves the page that came out kept, an insert empties it).
+bk_pb = bpx_put("blueprint-book")
+bk_add(inv[bk_pb], "blueprint")
+bk_add(inv[bk_pb], "blueprint")
+bk_add(inv[bk_pb], "deconstruction-planner")
+bk_drop(inv[bk_pb], 2)
+bk_spare = bpx_put("blueprint")
+inv[bk_spare].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0}], recursive=True))
+inv[bk_spare].label = "Spare"
+bk_spare2 = bpx_put("blueprint")
+inv[bk_spare2].set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0}], recursive=True))
+inv[bk_spare2].label = "Spare2"
+send({"t": "bk_put", "q": 330, "i": bk_pb, "n": 2, "s": bk_spare})
+check(bk_at(inv[bk_pb], 2).valid_for_read and bk_at(inv[bk_pb], 2).label == "Spare" and not inv[bk_spare].valid_for_read,
+      "bk_put into a gap within the book: the stack is in the place, and the gap's empty place is in the slot")
+send({"t": "bk_put", "q": 331, "i": bk_pb, "n": 4, "s": pw_plate})
+send({"t": "bk_put", "q": 332, "i": bk_pb, "n": 4, "s": bk_pb})
+send({"t": "bk_put", "q": 333, "i": bk_pb, "n": 9, "s": bk_spare2})
+check(bk_size(inv[bk_pb]) == 3 and inv[bk_pb].label is None and inv[bk_spare2].valid_for_read,
+      "bk_put refused (an iron plate, the book itself, past the end): the book and the stack stay as they were")
+send({"t": "bk_put", "q": 334, "i": bk_pb, "n": 0, "s": bk_spare2})
+check(bk_at(inv[bk_pb], 4).label == "Spare2" and not inv[bk_spare2].valid_for_read,
+      "bk_put at 0 with no empty place: a new page at the end")
+bk_drop(inv[bk_pb], 2)
+bpx_lib().set_stack(lua.table_from({"name": "deconstruction-planner", "count": 1}))
+g.storage.f3d.lib_keep = True
+g.storage.f3d.lib_from = lua.table_from({"i": bk_pb, "pt": lua.table_from([2])})
+send({"t": "bk_put", "q": 335, "i": bk_pb, "n": 5, "s": -1})
+check(bk_at(inv[bk_pb], 2).name == "deconstruction-planner" and not bpx_lib().valid_for_read
+      and g.storage.f3d.lib_keep is None and g.storage.f3d.lib_from is None,
+      "bk_put past the end with a gap before it fills the gap, and the library stack's kept mark goes")
+bpx_lib().set_stack(lua.table_from({"name": "deconstruction-planner", "count": 1}))
+g.storage.f3d.lib_keep = True
+g.storage.f3d.lib_from = lua.table_from({"i": bk_pb, "pt": lua.table_from([1])})
+send({"t": "bk_put", "q": 336, "i": bk_pb, "n": 1, "s": -1})
+check(bpx_lib().name == "blueprint" and bk_at(inv[bk_pb], 1).name == "deconstruction-planner"
+      and g.storage.f3d.lib_keep is True and g.storage.f3d.lib_from is None,
+      "bk_put a swap: the page that came out is in the library stack, still kept, and no longer a page to go back to")
+send({"t": "bp_del", "i": -1})
+# A page's window (bp_open, bp_save with a path) changes the page and not the book.
+bk_at(inv[bk_pb], 4).label = "Spare2"
+send({"t": "bp_open", "q": 340, "i": bk_pb, "pt": [4]})
+send({"t": "bp_save", "q": 341, "i": bk_pb, "pt": [4], "ic": [[1, "item", "iron-plate"]], "name": "Saved", "text": "Kept"})
+check(bk_at(inv[bk_pb], 4).label == "Saved" and inv[bk_pb].label is None and bk_at(inv[bk_pb], 4).valid_for_read,
+      "bp_save with a path writes the page, and the book keeps its own name")
+# decon and upgrade with a book: its active page is the planner, and a blueprint page refuses.
+bk_mk = bpx_put("blueprint-book")
+bk_add(inv[bk_mk], "deconstruction-planner")
+bk_add(inv[bk_mk], "blueprint")
+bk_mk_chest = spawn("wooden-chest", 60.5, 60.5, force="player")
+bk_mk_chest2 = spawn("wooden-chest", 63.5, 60.5, force="player")
+send({"t": "decon", "i": bk_mk, "x1": fixed(60), "y1": fixed(60), "x2": fixed(62), "y2": fixed(61)})
+inv[bk_mk].active_index = 2
+send({"t": "decon", "i": bk_mk, "x1": fixed(63), "y1": fixed(60), "x2": fixed(64), "y2": fixed(61)})
+check(F.decon_marks[bk_mk_chest] is True and F.decon_marks[bk_mk_chest2] is None,
+      "decon with a book marks by its active page (a planner), and a blueprint page marks nothing")
+bk_mu = bpx_put("blueprint-book")
+bk_add(inv[bk_mu], "upgrade-planner")
+bk_at(inv[bk_mu], 1).set_mapper(1, "from", lua.table_from({"type": "entity", "name": "transport-belt"}))
+bk_at(inv[bk_mu], 1).set_mapper(1, "to", lua.table_from({"type": "entity", "name": "fast-transport-belt"}))
+bk_up_belt = spawn("transport-belt", 70.5, 60.5, force="player")
+send({"t": "upgrade", "i": bk_mu, "x1": fixed(70), "y1": fixed(60), "x2": fixed(71), "y2": fixed(61)})
+check(F.upgrade_marks[bk_up_belt] is not None and F.upgrade_marks[bk_up_belt].name == "fast-transport-belt",
+      "upgrade with a book marks by its active page (an upgrade planner)")
+# bk_open in two parts: three pages whose labels are long.
+bk_long = bpx_put("blueprint-book")
+for n in range(3):
+    bk_add(inv[bk_long], "deconstruction-planner")
+    bk_at(inv[bk_long], n + 1).label = "L" * 9000
+bk_eb = bpx_put("blueprint-book")
+send({"t": "bp_look", "i": bk_eb})
+send({"t": "bk_open", "q": 350, "i": bk_long})
 for i in (pw_d, pw_u, pw_plate, pw_r):
     inv[i].clear()
 tick(2)
+bk_msgs = take()
+# The answers: every one is read here, from the tick above.
+bk_bkw = {}
+for m in of_type(bk_msgs, "bkw"):
+    bk_bkw.setdefault(m["q"], []).append(m)
+bk_texts = [m["text"] for m in of_type(bk_msgs, "msg")]
+bk_clips = of_type(bk_msgs, "clip")
+one = bk_bkw.get(301, [{}])[0]
+check(len(bk_bkw.get(301, [])) == 1 and one.get("a") == 1 and one.get("size") == 4 and "ic" not in one and "name" not in one
+      and bk_rows(one) == [[1, "blueprint", "One", "First", [[1, "item", "iron-plate"]], 1],
+                           [3, "deconstruction-planner", "Three", "", [], 1],
+                           [4, "blueprint-book", "Nest", "", [], 1]],
+      f"bk_open answers bkw: the pages by place with their label, text, icons and set, the active place and the size: {bk_bkw.get(301)}")
+check(all(bk_bkw.get(q, [{}])[0].get("no") == 1 for q in (302, 303, 306, 307, 308, 309, 310))
+      and all(m.get("no") == 1 for m in bk_bkw.get(304, [])),
+      "bk_open: a gap, a blueprint on the way, a path too deep or not a list, and an iron plate answer bkw with no")
+check("That isn't a blueprint book" in bk_texts, f"bk_open on a non-book says so: {bk_texts}")
+inner = bk_bkw.get(305, [{}])[0]
+check([r[:5] for r in bk_rows(inner)] == [[2, "blueprint", "", "", []]] and inner.get("size") == 2 and "no" not in inner,
+      f"bk_open by path into a book in a book: its pages by place, and the book's size: {bk_bkw.get(305)}")
+label_m = bk_bkw.get(311, [{}])[0]
+check(label_m.get("name") == "Trains" and label_m.get("text") == "Rail" and label_m.get("ic") == [[1, "item", "transport-belt"]],
+      f"bk_label answers bkw with the name, text and icons: {label_m}")
+check([bk_bkw[q][0].get("a") for q in (313, 314, 315, 316, 317)] == [3, 4, 1, 4, 1],
+      f"bk_page: the next place with a page, over the gap, round the ends: {[bk_bkw.get(q) and bk_bkw[q][0].get('a') for q in (313, 314, 315, 316, 317)]}")
+check(any(m.get("i") == bk_book and m.get("b") == "deconstruction" and m.get("bk") == 1 for m in bk_clips),
+      "bk_page without q answers as bp_look does for the slot: the book's hand, a planner, with bk 1")
+t320 = bk_bkw.get(320, [{}])[0]
+check(bk_places(t320) == [1, 4] and t320.get("a") == 1 and t320.get("size") == 4,
+      f"bk_take k 0 answers bkw for the book, the taken place gone: {bk_places(t320)}")
+check(any(m.get("i") == -1 and m.get("b") == "deconstruction" and "bk" not in m for m in bk_clips)
+      and any(m["t"] == "bp_ok" and m["q"] == 320 and m["i"] == -1 and m["item"] == "deconstruction-planner" for m in bk_msgs),
+      "bk_take k 0 answers bp_ok for the library stack, then its hand as bp_look does (a deconstruction planner)")
+t321 = bk_bkw.get(321, [{}])[0]
+check(bk_places(t321) == [1, 3] and t321.get("a") == 1 and t321.get("size") == 3,
+      f"bk_take of the active page: the book's places after it went, and its active place moved on: {t321.get('a')}")
+check(any(m.get("i") == bk_eb and m.get("b") == "none" and m.get("bk") == 1 for m in bk_clips),
+      f"a book with no pages answers b none and bk 1 to the look: {[m for m in bk_clips if m.get('i') == bk_eb]}")
+t322 = bk_bkw.get(322, [{}])[0]
+check(bk_places(t322) == [3, 4] and t322.get("a") == 3, f"bk_take k 1 answers bkw for the book: {bk_places(t322)}")
+t323 = bk_bkw.get(323, [{}])[0]
+check(bk_places(t323) == [3] and t323.get("size") == 3, f"bk_take k 2 answers bkw with the rest: {bk_places(t323)}")
+check(any(m.get("i") == -1 and m.get("b") == "gone" for m in bk_clips), "bk_put from the library stack that emptied answers gone")
+check(all(bk_bkw.get(q) and "no" not in bk_bkw[q][0] for q in (330, 331, 332, 333, 334)),
+      "bk_put answers bkw for the book, refused or not (the book is there)")
+check("Only Blueprints can be inserted here, not iron-plate" in bk_texts, f"bk_put an iron plate: the message says so: {bk_texts}")
+check("A book can't go into itself" in bk_texts and "Can't put that in this book" in bk_texts,
+      f"bk_put the book into itself, and past the end: the messages say so: {bk_texts}")
+check(bk_bkw.get(335) and "no" not in bk_bkw[335][0], "bk_put from the library stack answers bkw for the book")
+p340 = of_type(bk_msgs, "bpw")
+check(any(m["q"] == 340 and "no" not in m and m.get("name") == "Spare2" for m in p340)
+      and any(m["t"] == "bp_ok" and m["q"] == 341 and "no" not in m for m in bk_msgs),
+      "bp_open and bp_save with a path answer for the page")
+check("That isn't a deconstruction planner" in bk_texts,
+      f"decon with a blueprint as the book's active page is refused: {bk_texts}")
+part_m = bk_bkw.get(350, [])
+check(len(part_m) == 2 and [m.get("p") for m in part_m] == [1, 2] and all(m.get("n") == 2 for m in part_m)
+      and "name" not in part_m[1] and "a" not in part_m[1] and part_m[0].get("size") == 3
+      and [r[2] for m in part_m for r in bk_rows(m)] == ["L" * 9000] * 3,
+      f"bk_open of a long book comes in two parts, the rows in order, and the name and places in part 1: {[m.get('p') for m in part_m]}")
+for e in (bk_mk_chest, bk_mk_chest2, bk_up_belt):
+    e.destroy()
+for i in range(1, size + 1):
+    if i in bk_empty and inv[i].valid_for_read:
+        inv[i].clear()
 take()
 
 # bp_set: a new one in the inventory, in parts; the cursor's library stack (-1)

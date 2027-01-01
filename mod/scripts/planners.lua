@@ -15,6 +15,7 @@ local history = require("scripts.history")
 local tracker = require("scripts.tracker")
 local ui_actions = require("scripts.ui_actions")
 local registry = require("scripts.registry")
+local inventory = require("scripts.inventory")
 
 local M = {}
 
@@ -53,12 +54,118 @@ end
 -- ui_actions.copy writes a reselected blueprint through this (planners requires ui_actions).
 ui_actions.blueprint_stack = stack_at
 
--- The hand lets go of the library stack. A kept one (a copy made with `keep`, lib_keep) moves to the
--- main inventory's first empty slot; anything else is cleared. False when a kept one can't go (full).
+-- The places a command's `pt` may list: a page, in a book, in a book, ... at most this many deep.
+local PATH_MAX = 8
+
+-- The stack at `i` and, down the places `pt` lists (each a page of the book before it), the page there. With
+-- no `pt` (or an empty one) the stack at `i` itself. Nil when `pt` isn't a list or has more than PATH_MAX
+-- places, a place isn't a whole number from 1 to the book's places, something on the way isn't a book, or
+-- the page is empty.
+local function stack_on(c, i, pt)
+  local stack = stack_at(c, i)
+  if pt == nil or (type(pt) == "table" and #pt == 0) then
+    return stack
+  end
+  if type(pt) ~= "table" or #pt > PATH_MAX then
+    return nil
+  end
+  for k = 1, #pt do
+    if not (stack and stack.valid_for_read and stack.is_blueprint_book) then
+      return nil
+    end
+    local pages = stack.get_inventory(defines.inventory.item_main)
+    local n = tonumber(pt[k])
+    if not (n and n == math.floor(n) and n >= 1 and n <= #pages) then
+      return nil
+    end
+    stack = pages[n]
+    if not stack.valid_for_read then
+      return nil
+    end
+  end
+  return stack
+end
+
+-- The stack a command names: its `i` and `pt` (see stack_on).
+local function stack_for(c, cmd)
+  return stack_on(c, cmd.i, cmd.pt)
+end
+
+-- A list of places without its last one (the book a page is in), or nil when `pt` isn't a non-empty list.
+local function path_parent(pt)
+  if type(pt) ~= "table" or #pt < 1 then
+    return nil
+  end
+  local out = {}
+  for k = 1, #pt - 1 do
+    out[k] = pt[k]
+  end
+  return out
+end
+
+-- Puts the stack back into the book it was taken out of (lib_from: the slot `i` and the places `pt`, the page's
+-- last). The place is free when it is empty within the book, or past the book's last page: then the stack goes
+-- there, with empty blueprints added first where the places below it are missing (they are cleared again).
+-- True when it went (the stack is then empty).
+local function back_in_book(c, from, stack)
+  local place = type(from.pt) == "table" and from.pt[#from.pt]
+  local book = place and stack_on(c, from.i, path_parent(from.pt))
+  if not (book and book.valid_for_read and book.is_blueprint_book) then
+    return false
+  end
+  local pages = book.get_inventory(defines.inventory.item_main)
+  if place <= #pages then
+    if pages[place].valid_for_read then
+      return false
+    end
+    return pages[place].swap_stack(stack) and true or false
+  end
+  -- The places below the page: `used` of them hold a page, and an empty blueprint goes into the first free one
+  -- (or at the end), so the next place is the page's.
+  local used = 0
+  for k = 1, #pages do
+    if pages[k].valid_for_read then
+      used = used + 1
+    end
+  end
+  local added = {}
+  while used < place - 1 do
+    local at = #pages + 1
+    for k = 1, #pages do
+      if not pages[k].valid_for_read then
+        at = k
+        break
+      end
+    end
+    if pages.insert({ name = "blueprint", count = 1 }) == 0 then
+      break
+    end
+    added[#added + 1] = at
+    used = used + 1
+  end
+  local went = used >= place - 1 and pages.insert(stack) == 1
+  for _, at in ipairs(added) do
+    pages[at].clear()
+  end
+  if went then
+    stack.clear()
+  end
+  return went
+end
+
+-- The hand lets go of the library stack. A page taken out of a book goes back into its place (back_in_book).
+-- Otherwise a kept one (a copy made with `keep`, lib_keep) moves to the main inventory's first empty slot;
+-- anything else is cleared. False when a kept one can't go (full).
 local function put_away(c)
   local s = storage.f3d
   local stack = cursor_stack()
   if not stack.valid_for_read then
+    return true
+  end
+  if s.lib_from and back_in_book(c, s.lib_from, stack) then
+    s.lib_keep = nil
+    s.lib_from = nil
+    puppet.send_inventory_now()
     return true
   end
   if s.lib_keep then
@@ -75,21 +182,11 @@ local function put_away(c)
     stack.clear()
   end
   s.lib_keep = nil
+  s.lib_from = nil
   return true
 end
 -- ui_actions.copy puts the library stack away through this before it writes a new blueprint there.
 ui_actions.blueprint_put = put_away
-
--- A book stands for its active page.
-local function blueprint_of(stack)
-  if stack.is_blueprint_book then
-    local ok, page = pcall(function()
-      return stack.get_inventory(defines.inventory.item_main)[stack.active_index]
-    end)
-    return ok and page or nil
-  end
-  return stack
-end
 
 -- The command's area, or nil (and the reason said) when it is bigger than world.MAX_AREA a side.
 local function area_of(cmd)
@@ -217,7 +314,7 @@ ui_actions.mirrored = mirrored
 function M.blueprint(cmd)
   local c = puppet.get()
   local stack = c and stack_at(c, cmd.i)
-  local bp = stack and blueprint_of(stack)
+  local bp = inventory.held_of(stack)
   if not (bp and bp.valid_for_read and bp.is_blueprint and bp.is_blueprint_setup()) then
     return puppet.message("That isn't a blueprint")
   end
@@ -246,24 +343,82 @@ function M.blueprint(cmd)
   end
 end
 
--- {i}: the blueprint at slot `i` (-1 the library one) as a `clip` with `i` in every part, so the client
--- can draw it on the hand. A slot with no blueprint, or an empty one, answers an empty `clip`.
-function M.look(cmd)
-  local c = puppet.get()
-  local i = math.floor(tonumber(cmd.i) or 0)
-  local stack = c and stack_at(c, i)
-  if stack and stack.is_blueprint and stack.is_blueprint_setup() then
-    return ui_actions.send_clip(stack, i)
+-- What a hand holds for a stack, as `clip`'s `b` names it: "blueprint" (a set up one), "deconstruction",
+-- "upgrade", or "none" (an empty blueprint, or nothing).
+local function hand_kind(stack)
+  if not stack then
+    return "none"
   end
-  transport.send_reliable_priority({ t = "clip", l = {}, i = i })
+  if stack.is_blueprint then
+    return stack.is_blueprint_setup() and "blueprint" or "none"
+  end
+  if stack.is_deconstruction_item then
+    return "deconstruction"
+  end
+  if stack.is_upgrade_item then
+    return "upgrade"
+  end
+  return "none"
 end
 
--- {}: the hand lets go of the library stack (see put_away).
-function M.put(_)
-  local c = puppet.get()
-  if c then
-    put_away(c)
+-- The answer for slot `i` (-1 the library one): the blueprint there as a `clip` with `i` in every part, so the
+-- client can draw it on the hand. A slot with no blueprint, or an empty one, answers an empty `clip`. A book
+-- (and the library stack, for any stack) also says what the hand holds: `b` (hand_kind of its active page,
+-- "gone" for an empty library stack) and `bk` 1 for a book.
+local function look_at(c, i)
+  local stack = c and stack_at(c, i)
+  if not stack then
+    if i == -1 then
+      return transport.send_reliable_priority({ t = "clip", l = {}, i = -1, b = "gone" })
+    end
+    return transport.send_reliable_priority({ t = "clip", l = {}, i = i })
   end
+  local book = stack.is_blueprint_book
+  if not (book or i == -1) then
+    if stack.is_blueprint and stack.is_blueprint_setup() then
+      return ui_actions.send_clip(stack, i)
+    end
+    return transport.send_reliable_priority({ t = "clip", l = {}, i = i })
+  end
+  local held = stack
+  if book then
+    held = inventory.held_of(stack)
+  end
+  local b = hand_kind(held)
+  local bk = book and 1 or nil
+  if b == "blueprint" then
+    return ui_actions.send_clip(held, i, nil, { b = b, bk = bk })
+  end
+  transport.send_reliable_priority({ t = "clip", l = {}, i = i, b = b, bk = bk })
+end
+
+-- {i}: the answer for the slot `i` (see look_at).
+function M.look(cmd)
+  look_at(puppet.get(), math.floor(tonumber(cmd.i) or 0))
+end
+
+-- {to?}: the hand lets go of the library stack (see put_away). With `to`, a main slot that is empty, a kept
+-- library stack goes there instead, and the library stack with its kept mark and `lib_from` is gone.
+function M.put(cmd)
+  local c = puppet.get()
+  if not c then
+    return
+  end
+  local to = math.floor(tonumber(cmd.to) or 0)
+  local kept = storage.f3d.lib_keep and cursor_stack()
+  if to >= 1 and kept and kept.valid_for_read then
+    local main = c.get_main_inventory()
+    local slot = main and to <= #main and main[to]
+    if slot and not slot.valid_for_read then
+      slot.set_stack(kept)
+      kept.clear()
+      storage.f3d.lib_keep = nil
+      storage.f3d.lib_from = nil
+      puppet.send_inventory_now()
+      return
+    end
+  end
+  put_away(c)
 end
 
 -- {item, x, y, d, q?, m?}: Ctrl+Shift+click, Factorio's super-forced build: a ghost of the held
@@ -317,7 +472,8 @@ function M.decon(cmd)
   local cancel = cmd.cancel == 1 or cmd.cancel == true
   local stack
   if (tonumber(cmd.i) or 0) ~= 0 then
-    stack = stack_at(c, cmd.i)
+    -- A book stands for its active page.
+    stack = inventory.held_of(stack_at(c, cmd.i))
     if not (stack and stack.is_deconstruction_item) then
       return puppet.message("That isn't a deconstruction planner")
     end
@@ -484,7 +640,8 @@ function M.upgrade(cmd)
   local empty = (tonumber(cmd.i) or 0) == 0
   local stack
   if not empty then
-    stack = stack_at(c, cmd.i)
+    -- A book stands for its active page.
+    stack = inventory.held_of(stack_at(c, cmd.i))
     if not (stack and stack.is_upgrade_item) then
       return puppet.message("That isn't an upgrade planner")
     end
@@ -525,13 +682,14 @@ end
 -- library one) is destroyed, as Factorio's red trash button does.
 function M.delete(cmd)
   local c = puppet.get()
-  local stack = c and stack_at(c, cmd.i)
+  local stack = c and stack_for(c, cmd)
   if stack and (stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item) then
     stack.clear()
   end
-  -- The library stack is gone, so its kept mark goes with it.
-  if tonumber(cmd.i) == -1 then
+  -- The library stack is gone, so its kept mark goes with it (not when only a page of it was).
+  if tonumber(cmd.i) == -1 and not (type(cmd.pt) == "table" and #cmd.pt > 0) then
     storage.f3d.lib_keep = nil
+    storage.f3d.lib_from = nil
   end
 end
 
@@ -662,6 +820,7 @@ local function import_into(c, i, data)
   else
     -- A library record is not a kept one: the hand's put-away clears it.
     storage.f3d.lib_keep = nil
+    storage.f3d.lib_from = nil
   end
   return slot
 end
@@ -934,7 +1093,7 @@ function M.open(cmd)
   local c = puppet.get()
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
-  local stack = c and stack_at(c, i)
+  local stack = c and stack_for(c, cmd)
   if not (stack and stack.is_blueprint) then
     puppet.message("That isn't a blueprint")
     transport.send_reliable_priority({ t = "bpw", q = q, i = i, no = 1 })
@@ -1235,7 +1394,7 @@ function M.planner_open(cmd)
   local c = puppet.get()
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
-  local stack = c and stack_at(c, i)
+  local stack = c and stack_for(c, cmd)
   if not planner_kind(stack) then
     puppet.message("That isn't a planner")
     return transport.send_reliable_priority({ t = "plw", q = q, i = i, no = 1 })
@@ -1249,7 +1408,7 @@ function M.planner_set(cmd)
   local c = puppet.get()
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
-  local stack = c and stack_at(c, i)
+  local stack = c and stack_for(c, cmd)
   local kind = planner_kind(stack)
   if not kind then
     puppet.message("That isn't a planner")
@@ -1265,14 +1424,16 @@ function M.planner_set(cmd)
   send_planner(q, i, stack)
 end
 
--- {q, i}: the planner window's copy button: the planner at slot `i` (1 or more) goes into the library
--- stack, kept, as a blueprint's copy does, and the slot keeps it. Answers `bp_ok` (no clip).
+-- {q, i, pt?}: the planner window's copy button: the planner at slot `i` (1 or more, or its page at `pt`) goes
+-- into the library stack, kept, as a blueprint's copy does, and the slot keeps it. Answers `bp_ok` (no clip).
+-- A book is copied the same way, and then answers as look does for the library stack.
 function M.planner_copy(cmd)
   local c = puppet.get()
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
-  local stack = c and i >= 1 and stack_at(c, i) or nil
-  if not planner_kind(stack) then
+  local stack = c and i >= 1 and stack_for(c, cmd) or nil
+  local book = stack and stack.is_blueprint_book
+  if not (planner_kind(stack) or book) then
     return save_refused(q, i, "That isn't a planner")
   end
   local item = stack.name
@@ -1281,8 +1442,310 @@ function M.planner_copy(cmd)
   end
   cursor_stack().set_stack(stack)
   storage.f3d.lib_keep = true
+  storage.f3d.lib_from = nil
   puppet.send_inventory_now()
   transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = item })
+  if book then
+    look_at(c, -1)
+  end
+end
+
+---------------------------------------------------------------------------------------------
+-- The blueprint book's window (bk_open, bk_label, bk_page, bk_take, bk_put): the book's name, description and
+-- icons, and its pages as `bkw`. A page is named by the main slot `i` and `pt`, the places down to it.
+
+-- The bytes of a `bkw` part's rows (as clip's rows are counted: the strings, and 30 a row and an icon).
+local BOOK_PART_BYTES = 20000
+-- A page's description is cut to this many bytes, on a whole character.
+local BOOK_TEXT_BYTES = 200
+
+-- The first `BOOK_TEXT_BYTES` bytes of `s`, without a character cut in two.
+local function cut_text(s)
+  if #s <= BOOK_TEXT_BYTES then
+    return s
+  end
+  local k = BOOK_TEXT_BYTES + 1
+  while k > 1 and s:byte(k) >= 0x80 and s:byte(k) < 0xC0 do
+    k = k - 1
+  end
+  return s:sub(1, k - 1)
+end
+
+-- A page's label ("" when none) and description (a blueprint's or a planner's, cut), as `bkw` has them.
+local function page_label(page)
+  local name = field_of(page, "label")
+  return type(name) == "string" and name or ""
+end
+local function page_text(page)
+  local text = field_of(page, "blueprint_description") or field_of(page, "planner_description")
+  return type(text) == "string" and cut_text(text) or ""
+end
+
+-- A page's icons: its own, or for a book with none, those of the page its hand would hold.
+local function page_icons(page)
+  local ic = window_icons(page)
+  if #ic == 0 and page.is_blueprint_book then
+    local held = inventory.held_of(page)
+    if held then
+      ic = window_icons(held)
+    end
+  end
+  return ic
+end
+
+-- Sends `bkw` for the book `stack` at slot `i`: `name`, `text` and `ic` (left out when empty), `a` (the active
+-- place), `size` (its places) and `l`, the places holding a page as [place, item, label, text, icons, set]
+-- (set 0 for a blueprint with nothing in it, else 1). The rows go in parts of BOOK_PART_BYTES: `p` and `n`,
+-- with the name, text, icons, `a` and `size` in part 1.
+local function send_book(q, i, stack)
+  local name, text = field_of(stack, "label"), field_of(stack, "blueprint_description")
+  local pages = stack.get_inventory(defines.inventory.item_main)
+  local rows = {}
+  for n = 1, #pages do
+    local page = pages[n]
+    if page.valid_for_read then
+      local set = 1
+      if page.is_blueprint and not page.is_blueprint_setup() then
+        set = 0
+      end
+      rows[#rows + 1] = { n, page.name, page_label(page), page_text(page), page_icons(page), set }
+    end
+  end
+  local parts, part, bytes = {}, nil, 0
+  for _, row in ipairs(rows) do
+    local size = 30 + #row[2] + #row[3] + #row[4]
+    for _, icon in ipairs(row[5]) do
+      size = size + 30 + #icon[2] + #icon[3]
+    end
+    if not part or bytes + size > BOOK_PART_BYTES then
+      part = {}
+      parts[#parts + 1] = part
+      bytes = 0
+    end
+    part[#part + 1] = row
+    bytes = bytes + size
+  end
+  if #parts == 0 then
+    parts[1] = {}
+  end
+  local ic = window_icons(stack)
+  for p, list in ipairs(parts) do
+    local msg = { t = "bkw", q = q, i = i, l = list }
+    if p == 1 then
+      if type(name) == "string" and name ~= "" then
+        msg.name = name
+      end
+      if type(text) == "string" and text ~= "" then
+        msg.text = text
+      end
+      if #ic > 0 then
+        msg.ic = ic
+      end
+      msg.a = math.floor(tonumber(field_of(stack, "active_index")) or 1)
+      msg.size = #pages
+    end
+    if #parts > 1 then
+      msg.p = p
+      msg.n = #parts
+    end
+    transport.send_reliable_priority(msg)
+  end
+end
+
+-- Refuses a book command that names no book: a message, and `bkw` with `no`.
+local function book_refused(q, i)
+  puppet.message("That isn't a blueprint book")
+  transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+end
+
+-- {q, i, pt?}: the window of the book at `i` (and `pt`): `bkw`. Not a book: `bkw` with `no` and a message.
+function M.book_open(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_for(c, cmd)
+  if not (stack and stack.is_blueprint_book) then
+    return book_refused(q, i)
+  end
+  send_book(q, i, stack)
+end
+
+-- {q, i, pt?, name?, text?, ic}: the book's name, description and icons, all or nothing (as pl_set's label): the
+-- icons first, so a refusal leaves the name and the description as they were. Answers `bkw`.
+function M.book_label(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_for(c, cmd)
+  if not (stack and stack.is_blueprint_book) then
+    return book_refused(q, i)
+  end
+  local ok, err = pcall(function()
+    apply_icons(stack, known_icons(cmd.ic))
+    stack.label = type(cmd.name) == "string" and cmd.name or ""
+    stack.blueprint_description = type(cmd.text) == "string" and cmd.text or ""
+  end)
+  if ok then
+    puppet.send_inventory_now()
+  else
+    log("[unleashed-bridge] book label: " .. tostring(err))
+    puppet.message("Can't change this book")
+  end
+  send_book(q, i, stack)
+end
+
+-- {i, pt?, d, q?}: the active page moves on: d 1 the next place that holds a page, -1 the one before, over the
+-- empty places and round the ends. Nothing when no other page is there. With `q`, answers `bkw`; without, as look
+-- does for `i`.
+function M.book_page(cmd)
+  local c = puppet.get()
+  local has_q = cmd.q ~= nil
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local stack = c and stack_for(c, cmd)
+  if not (stack and stack.is_blueprint_book) then
+    if has_q then
+      transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+    end
+    return
+  end
+  local pages = stack.get_inventory(defines.inventory.item_main)
+  local size = #pages
+  local step = tonumber(cmd.d) == -1 and -1 or 1
+  local active = math.min(math.max(math.floor(tonumber(stack.active_index) or 1), 1), size)
+  for n = 1, size - 1 do
+    local k = (active - 1 + step * n) % size + 1
+    if pages[k].valid_for_read then
+      stack.active_index = k
+      break
+    end
+  end
+  if has_q then
+    send_book(q, i, stack)
+  else
+    look_at(c, i)
+  end
+end
+
+-- {q, i, pt, k}: takes the page at the end of `pt` out of its book: k 0 into the library stack (kept, and
+-- remembered as lib_from for Q), 1 into the main inventory, 2 every page of that book with the same item into
+-- the main inventory (until it is full). Answers `bkw` for the book (`pt` without its last place), and for k 0
+-- `bp_ok` with i -1 and the item, then as look does for -1.
+function M.book_take(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local how = math.floor(tonumber(cmd.k) or -1)
+  local parent = path_parent(cmd.pt)
+  local book = c and parent and stack_for(c, { i = i, pt = parent })
+  local page = c and stack_for(c, cmd)
+  if not (book and book.is_blueprint_book and page and how >= 0 and how <= 2) then
+    return transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+  end
+  if how == 0 then
+    -- A book in the library stack can't be put into it beside itself.
+    if i == -1 then
+      return transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+    end
+    if not put_away(c) then
+      return save_refused(q, i)
+    end
+    local lib = cursor_stack()
+    page.swap_stack(lib)
+    local from_pt = {}
+    for k = 1, #cmd.pt do
+      from_pt[k] = math.floor(tonumber(cmd.pt[k]))
+    end
+    storage.f3d.lib_keep = true
+    storage.f3d.lib_from = { i = i, pt = from_pt }
+    puppet.send_inventory_now()
+    transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = lib.name })
+    look_at(c, -1)
+    return send_book(q, i, book)
+  end
+  local main = c.get_main_inventory()
+  -- One page into the main inventory: a copy, then the page is cleared. False when the inventory is full.
+  local function into_main(src)
+    if main.insert(src) ~= 1 then
+      puppet.message("Inventory full")
+      return false
+    end
+    src.clear()
+    return true
+  end
+  if how == 1 then
+    into_main(page)
+  else
+    local pages = book.get_inventory(defines.inventory.item_main)
+    local item = page.name
+    for n = 1, #pages do
+      local p = pages[n]
+      if p.valid_for_read and p.name == item and not into_main(p) then
+        break
+      end
+    end
+  end
+  puppet.send_inventory_now()
+  send_book(q, i, book)
+end
+
+-- {q, i, pt?, n, s}: the stack `s` (a main slot, or -1 the library one) goes into place `n` of the book (the
+-- place is `i` and `pt`): swapped with the page there (which comes out into `s`) for a place up to the book's
+-- last, or put in as a new page for `n` 0 (the first empty place, or a new one) and one past the last. Refused
+-- (with a message, and nothing changes): `s` empty, `s` not a blueprint, planner or book, `s` the book itself,
+-- `n` past the last place plus one, or the book refuses it. Answers `bkw` for the book, and with `s` -1 first
+-- as look does for -1.
+function M.book_put(cmd)
+  local c = puppet.get()
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local i = math.floor(tonumber(cmd.i) or 0)
+  local s = math.floor(tonumber(cmd.s) or 0)
+  local n = math.floor(tonumber(cmd.n) or -1)
+  local book = c and stack_for(c, cmd)
+  if not (book and book.is_blueprint_book) then
+    return book_refused(q, i)
+  end
+  local src = stack_at(c, s)
+  local pages = book.get_inventory(defines.inventory.item_main)
+  local why, done = nil, false
+  if not src then
+    why = "Nothing to put there"
+  elseif not (src.is_blueprint or src.is_blueprint_book or planner_kind(src)) then
+    why = "Only Blueprints can be inserted here, not " .. src.name
+  elseif s == i then
+    why = "A book can't go into itself"
+  elseif n < 0 or n > #pages + 1 then
+    why = "Can't put that in this book"
+  elseif n >= 1 and n <= #pages then
+    done = pages[n].swap_stack(src)
+  else
+    done = pages.insert(src) == 1
+    if done then
+      src.clear()
+    end
+  end
+  if not done and not why then
+    why = "Can't put that in this book"
+  end
+  if why then
+    puppet.message(why)
+  end
+  if done then
+    puppet.send_inventory_now()
+    -- The library stack: empty now, or with the page that came out of the place (then it stays kept, but is no
+    -- longer a page to go back to).
+    if s == -1 then
+      local lib = cursor_stack()
+      if not lib.valid_for_read then
+        storage.f3d.lib_keep = nil
+      end
+      storage.f3d.lib_from = nil
+    end
+  end
+  if s == -1 then
+    look_at(c, -1)
+  end
+  send_book(q, i, book)
 end
 
 -- {q, i, to?, name?, text?, ic, snap?, abs?, pos?, re?, rt?, mv?}: the window's save. `re` and `rt` are ranges of
@@ -1294,7 +1757,7 @@ function M.save(cmd)
   local c = puppet.get()
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
-  local stack = c and stack_at(c, i)
+  local stack = c and stack_for(c, cmd)
   if not (stack and stack.is_blueprint) then
     return save_refused(q, i, "That isn't a blueprint")
   end
@@ -1361,6 +1824,7 @@ function M.save(cmd)
     target, written = cursor_stack(), -1
     if to_library then
       storage.f3d.lib_keep = true
+      storage.f3d.lib_from = nil
     end
   end
   target.set_stack(copy)

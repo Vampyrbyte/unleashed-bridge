@@ -582,7 +582,7 @@ local KEPT_ACROSS_VERSIONS = {
   owner_pick = true, recheck = true, was_mp = true, death = true, respawn = true, trip = true,
   zenith_owner = true, played_for = true,
   quickbar = true, hist = true, explored = true, hist_scratch = true, clipboard = true, lib_cursor = true,
-  lib_keep = true,
+  lib_keep = true, lib_from = true,
 }
 
 local function start_clean()
@@ -837,6 +837,11 @@ handlers.bp_put = planners.put
 handlers.pl_open = planners.planner_open
 handlers.pl_set = planners.planner_set
 handlers.pl_copy = planners.planner_copy
+handlers.bk_open = planners.book_open
+handlers.bk_label = planners.book_label
+handlers.bk_page = planners.book_page
+handlers.bk_take = planners.book_take
+handlers.bk_put = planners.book_put
 handlers.undo = history.undo
 handlers.redo = history.redo
 handlers.craft = puppet.craft

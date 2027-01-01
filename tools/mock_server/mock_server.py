@@ -3354,6 +3354,11 @@ class MockGame(mock_info.InfoMixin):
             if body.get("label"):
                 win["name"] = body["label"]
             self.send_reliable(win)
+        elif t == "bk_open":
+            # The mock keeps no blueprint books, so every slot answers as a slot with no book does: `bkw` with `no`.
+            i = int(msg.get("i", 0))
+            self.message("That isn't a blueprint book")
+            self.send_reliable({"t": "bkw", "q": q, "i": i, "no": 1})
         elif t == "pl_open":
             # The planner window's opening: `plw` with the kind, label and icons of the planner's string. The mock
             # keeps no filters or mappings, so `ef`, `tf` and `maps` are left out.

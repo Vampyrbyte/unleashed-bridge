@@ -6,14 +6,14 @@ two can't drift apart. `problems(msg)` returns a list of strings; empty means va
 
 RELIABLE = {"cmdr", "welcome", "protos", "tprotos", "iprotos", "fprotos", "ready", "chunk", "ents", "add", "upd", "del", "aiu", "tiles", "st", "inv", "recipes",
             "guns", "slots", "fst", "qb", "rdet", "craftable", "techs", "rdone", "clog", "surface", "eprops", "pq", "surfs", "planet",
-            "bp", "bp_ok", "bpl", "bpw", "plw", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
+            "bp", "bp_ok", "bpl", "bpw", "plw", "bkw", "hist", "clip", "quals", "iuse", "pidx", "dprotos", "dec", "ccol", "kept", "ac", "am", "af", "avu", "steps", "cue", "u.sp", "u.ss", "u.md", "u.wd"}
 IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf", "ts", "afx", "atk", "died", "cq", "rs", "fl", "pw", "pwr", "ht", "chart", "tags", "tr", "ln", "rc", "rb", "plat",
              "ai", "chat", "stats", "trl", "seg", "lt", "legs", "cp", "pg", "sp", "fz", "rk", "pst", "bf",
              "eq", "cinfo", "dead", "pl", "ach", "bq", "smap", "al", "pedia", "lnets", "lnet", "bonus", "perms", "spd", "unghost", "hinfo", "terr", "mtr", "mrp", "lpad", "cov", "bfar", "raise", "pj", "gf", "shot", "en", "acol", "wb", "gfx", "mgui", "bs", "dg", "pol",
              "mnd", "pku", "rpatch", "ext", "pols", "lodm", "lodr", "lod"}
 CLIENT = {
     "alt", "altc", "bfar", "blueprint", "bonuses", "bp_del", "bp_get", "bp_look", "bp_lib", "bp_page", "bp_put", "bp_rec",
-    "bp_open", "bp_save", "bp_set", "pl_copy", "pl_open", "pl_set",
+    "bp_open", "bp_save", "bp_set", "pl_copy", "pl_open", "pl_set", "bk_open", "bk_label", "bk_page", "bk_take", "bk_put",
     "bre", "budget", "build", "bye", "cancel_craft", "chat", "close", "cmd", "copy", "craft", "decon", "drive",
     "drop", "enter", "eq_move", "eq_put", "eq_take", "eq_toggle", "ext", "fast", "flip", "flush", "focus", "gfx",
     "gun", "hello", "hinfo", "inv_filter", "land", "lnet", "lnets", "lod_sub", "lpad", "map", "mine", "mine_stop",
@@ -2592,10 +2592,11 @@ def problems(msg):
                                   for f in _items(fl))):
             out.append(f"slots: fl must be [[slot, item] or [slot, item, quality], ...]: {fl!r}")
         ic = msg.get("ic", [])
-        if not (_list(ic) and all(isinstance(e, list) and len(e) == 2 and _int(e[0]) and e[0] >= 1 and _list(e[1])
+        if not (_list(ic) and all(isinstance(e, list) and len(e) in (2, 3) and _int(e[0]) and e[0] >= 1 and _list(e[1])
                                   and all(isinstance(i, list) and len(i) == 2 and all(isinstance(v, str) for v in i) for i in _items(e[1]))
+                                  and (len(e) == 2 or isinstance(e[2], str))
                                   for e in _items(ic))):
-            out.append(f"slots: ic must be [[slot, [[type, name], ...]], ...]: {ic!r}")
+            out.append(f"slots: ic must be [[slot, [[type, name], ...], item?], ...]: {ic!r}")
     elif t == "qb":
         need("p", "sel")
         need("held", check=lambda v: isinstance(v, str))
@@ -2718,6 +2719,10 @@ def problems(msg):
             out.append(f"clip: part p of n: {msg.get('p')!r} of {msg['n']!r}")
         if "i" in msg and not _int(msg["i"]):
             out.append(f"clip: i is the slot the blueprint is in (an integer, -1 the library stack): {msg['i']!r}")
+        if "b" in msg and msg["b"] not in ("blueprint", "deconstruction", "upgrade", "none", "gone"):
+            out.append(f"clip: b is what the hand holds: {msg['b']!r}")
+        if "bk" in msg and msg["bk"] != 1:
+            out.append(f"clip: bk is 1 when the slot holds a book: {msg['bk']!r}")
         if "en" in msg or "tn" in msg:
             numbers = _items(msg.get("en")) + _items(msg.get("tn"))
             if not (_list(msg.get("en")) and _list(msg.get("tn")) and all(_int(v) for v in numbers)):
@@ -2800,6 +2805,38 @@ def problems(msg):
                     if not (isinstance(rec, list) and len(rec) == 3 and _int(rec[0])
                             and _plw_side(rec[1], (2, 4)) and _plw_side(rec[2], (2, 3))):
                         out.append(f"plw: maps entry must be [index, from, to] with 0 for an empty side: {rec!r}")
+    elif t == "bkw":
+        need("q", "i")
+        if "no" in msg:
+            if msg["no"] != 1:
+                out.append(f"bkw: no is 1 for a slot with no book: {msg['no']!r}")
+        else:
+            for key in ("name", "text"):
+                if key in msg and not isinstance(msg[key], str):
+                    out.append(f"bkw: {key} must be a string: {msg[key]!r}")
+            if "ic" in msg and not _list(msg["ic"]):
+                out.append(f"bkw: ic is a list, left out when empty: {msg['ic']!r}")
+            for rec in _items(msg.get("ic")):
+                if not (isinstance(rec, list) and len(rec) in (3, 4) and _int(rec[0]) and isinstance(rec[1], str)
+                        and isinstance(rec[2], str) and (len(rec) == 3 or isinstance(rec[3], str))):
+                    out.append(f"bkw: ic entry must be [index, type, name, quality?]: {rec!r}")
+            if "n" in msg and not (_int(msg["n"]) and msg["n"] >= 1 and _int(msg.get("p")) and 1 <= msg["p"] <= msg["n"]):
+                out.append(f"bkw: part p of n: {msg.get('p')!r} of {msg['n']!r}")
+            if "p" not in msg or msg["p"] == 1:
+                for key in ("a", "size"):
+                    if not _int(msg.get(key)):
+                        out.append(f"bkw: {key} is an integer (in part 1): {msg.get(key)!r}")
+            need("l", check=_list)
+            for rec in _items(msg.get("l")):
+                if not (isinstance(rec, list) and len(rec) == 6 and _int(rec[0]) and isinstance(rec[1], str)
+                        and isinstance(rec[2], str) and isinstance(rec[3], str) and _list(rec[4])
+                        and rec[5] in (0, 1)):
+                    out.append(f"bkw: l entry must be [place, item, label, text, icons, set]: {rec!r}")
+                    continue
+                for icon in _items(rec[4]):
+                    if not (isinstance(icon, list) and len(icon) in (3, 4) and _int(icon[0]) and isinstance(icon[1], str)
+                            and isinstance(icon[2], str) and (len(icon) == 3 or isinstance(icon[3], str))):
+                        out.append(f"bkw: page icon must be [index, type, name, quality?]: {icon!r}")
     elif t == "bp":
         need("q", "part", "parts", "i")
         need("s", check=lambda v: isinstance(v, str))

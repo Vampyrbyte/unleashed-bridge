@@ -155,8 +155,34 @@ end
 
 local PLANNERS = { blueprint = true, ["blueprint-book"] = true, ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
 
+-- The levels of books a held page may be down through (a book in a book in ...).
+local HELD_DEPTH = 8
+
+-- What a hand holds for a stack: a book's active page, followed down through books in books (at most
+-- HELD_DEPTH deep); any other stack itself. Nil when a book has no active page, or it is empty.
+function M.held_of(stack, depth)
+  if not (stack and stack.valid_for_read) then
+    return nil
+  end
+  if not stack.is_blueprint_book then
+    return stack
+  end
+  depth = (depth or 0) + 1
+  if depth > HELD_DEPTH then
+    return nil
+  end
+  local ok, page = pcall(function()
+    return stack.get_inventory(defines.inventory.item_main)[stack.active_index]
+  end)
+  if not (ok and page and page.valid_for_read) then
+    return nil
+  end
+  return M.held_of(page, depth)
+end
+
 -- The icons the player gave each blueprint, book and planner in the main inventory, which Factorio
--- draws over the item: [[slot, [[type, name], ...]], ...] in their order, and a signature of them.
+-- draws over the item: [[slot, [[type, name], ...], item?], ...] in their order, and a signature of them.
+-- A book with no icons of its own has those of its held page, and the page's item name as the third entry.
 local function planner_icons(inventory)
   local out, sig = {}, {}
   for i = 1, #inventory do
@@ -171,13 +197,33 @@ local function planner_icons(inventory)
         end
       end
       table.sort(list, function(a, b) return a[1] < b[1] end)
-      if #list > 0 then
+      local item = nil
+      if #list == 0 and stack.is_blueprint_book then
+        local held = M.held_of(stack)
+        if held then
+          item = held.name
+          local okh, held_icons = pcall(function() return held.preview_icons end)
+          for _, icon in pairs(okh and held_icons or {}) do
+            local signal = icon.signal or {}
+            if signal.name then
+              list[#list + 1] = { icon.index or #list + 1, signal.type or "item", signal.name }
+            end
+          end
+          table.sort(list, function(a, b) return a[1] < b[1] end)
+        end
+      end
+      if #list > 0 or item then
         local pairs_ = {}
         for j, l in ipairs(list) do
           pairs_[j] = { l[2], l[3] }
           sig[#sig + 1] = i .. ":" .. l[2] .. ":" .. l[3]
         end
-        out[#out + 1] = { i, pairs_ }
+        if item then
+          sig[#sig + 1] = i .. ":item:" .. item
+          out[#out + 1] = { i, pairs_, item }
+        else
+          out[#out + 1] = { i, pairs_ }
+        end
       end
     end
   end

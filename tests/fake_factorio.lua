@@ -1518,6 +1518,93 @@ local function write_mapper(slot, index, kind, mapper)
   end
 end
 
+-- A book's pages: a sparse list of the page slots (the game's book has as many places as its last used one),
+-- and the book's slot by its page list, so a change to a page can move the book's active page on (weak: a
+-- page list goes with its book).
+local book_of = setmetatable({}, { __mode = "k" })
+local BOOK_ITEMS = { blueprint = true, ["blueprint-book"] = true, ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
+-- A book goes into another while its levels of books come to six or fewer (the inserted book's own included).
+local MAX_BOOK_LEVELS = 7
+
+-- How many levels of books a slot has, itself included (0 for anything but a book).
+local function book_depth(slot)
+  if not slot or slot.name ~= "blueprint-book" then
+    return 0
+  end
+  local deepest = 0
+  for _, page in pairs(slot.pages or {}) do
+    deepest = math.max(deepest, book_depth(page))
+  end
+  return 1 + deepest
+end
+
+-- The slot table a stack is: a view's slot, or the table itself.
+local function slot_of(stack)
+  local h = stack_handles[stack]
+  if h then
+    return h[1][h[2]]
+  end
+  return stack
+end
+
+local clone_slot
+-- A book's page list copied with its book (the pages of books in books too).
+local function copy_pages(pages, owner)
+  local out = {}
+  book_of[out] = owner
+  for k, page in pairs(pages) do
+    out[k] = clone_slot(page)
+  end
+  return out
+end
+
+-- A copy of a slot table, as set_stack and a book's insert make one: a planner's filters and mappings copied,
+-- a book's pages copied with it.
+clone_slot = function(from)
+  local out = {}
+  for k, v in pairs(from) do
+    out[k] = v
+  end
+  if PLANNERS[from.name] then
+    for k, v in pairs(planner_fields(from)) do
+      out[k] = v
+    end
+  end
+  if from.pages or from.name == "blueprint-book" then
+    out.pages = copy_pages(from.pages or {}, out)
+  end
+  return out
+end
+
+-- The active page moves on when it is emptied: to the next page that holds one, and after the last to the
+-- first. Nothing when no page is left.
+local function pages_changed(pages)
+  local book = book_of[pages]
+  if not book then
+    return
+  end
+  local a = book.active or 1
+  if pages[a] then
+    return
+  end
+  local n = last_index(pages)
+  for k = a + 1, n do
+    if pages[k] then
+      book.active = k
+      return
+    end
+  end
+  for k = 1, math.min(a - 1, n) do
+    if pages[k] then
+      book.active = k
+      return
+    end
+  end
+end
+
+-- A book's pages as a LuaInventory, made after item_stack: book_pages(book).
+local book_pages
+
 -- A view of one slot, like LuaItemStack: reads follow the slot, count is writable, and
 -- transfer_stack / swap_stack / set_stack / clear change it. Reading an empty stack's item is
 -- an error, as in the game.
@@ -1542,6 +1629,8 @@ local function item_stack(slots, i)
           return slot.desc or ""
         end
         return slot[BLUEPRINT_FIELDS[k]]
+      elseif slot.name == "blueprint-book" and k == "blueprint_description" then
+        return slot.desc or ""
       elseif k == "is_blueprint" then
         return slot.name == "blueprint"
       elseif k == "is_blueprint_book" then
@@ -1551,7 +1640,7 @@ local function item_stack(slots, i)
       elseif slot.name == "blueprint-book" and k == "get_inventory" then
         return function(id)
           assert(id == defines.inventory.item_main, "a book has only item_main")
-          return slot.pages
+          return book_pages(slot)
         end
       elseif slot.name == "blueprint-book" and k == "active_index" then
         return slot.active or 1
@@ -1646,6 +1735,10 @@ local function item_stack(slots, i)
         slots[i][BLUEPRINT_FIELDS[k]] = v
         return
       end
+      if k == "blueprint_description" and slots[i] and slots[i].name == "blueprint-book" then
+        slots[i].desc = v
+        return
+      end
       if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book"
           or PLANNERS[slots[i].name]) then
         assert(type(v) == "string", "bad argument #1 of 2 to '__newindex' (string expected)")
@@ -1677,7 +1770,10 @@ local function item_stack(slots, i)
         return
       end
       if k == "active_index" and slots[i] and slots[i].name == "blueprint-book" then
-        slots[i].active = v
+        -- Only a place that holds a page: an empty one, or one past the end, does nothing.
+        if slots[i].pages and slots[i].pages[v] then
+          slots[i].active = v
+        end
         return
       end
       if k == "spoil_percent" and slots[i] then
@@ -1693,11 +1789,6 @@ local function item_stack(slots, i)
       end
       if k == "preview_icons" and slots[i] then
         slots[i].icons = v
-        return
-      end
-      if k == "active_index" and slots[i] and slots[i].name == "blueprint-book" then
-        assert(type(v) == "number" and v >= 1 and v <= 6, "active_index: a page of the book")
-        slots[i].active = v
         return
       end
       assert(k == "count" and slots[i] and v >= 1, "LuaItemStack: can't write " .. tostring(k))
@@ -1732,12 +1823,20 @@ local function item_stack(slots, i)
     from.count = from.count - n
     if from.count == 0 then
       h[1][h[2]] = nil
+      pages_changed(h[1])
     end
     return n == want
   end
+  -- A book's place takes only a blueprint, book or planner: for anything else nothing changes and false.
   methods.swap_stack = function(other)
     local h = stack_handles[other]
-    slots[i], h[1][h[2]] = h[1][h[2]], slots[i]
+    local incoming = h[1][h[2]]
+    if book_of[slots] and incoming and not BOOK_ITEMS[incoming.name] then
+      return false
+    end
+    slots[i], h[1][h[2]] = incoming, slots[i]
+    pages_changed(slots)
+    pages_changed(h[1])
     return true
   end
   methods.set_stack = function(spec)
@@ -1753,13 +1852,21 @@ local function item_stack(slots, i)
           slots[i][key] = v
         end
       end
+      if from and from.pages then
+        slots[i].pages = copy_pages(from.pages, slots[i])
+        slots[i].active = from.active
+      end
+      pages_changed(slots)
       return true
     end
-    slots[i] = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
+    local fresh = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
+    slots[i] = fresh and fresh.name == "blueprint-book" and clone_slot(fresh) or fresh
+    pages_changed(slots)
     return true
   end
   methods.clear = function()
     slots[i] = nil
+    pages_changed(slots)
   end
   -- Exchange strings: the fake's own format (F.export / F.import); 1 for anything else.
   methods.import_stack = function(data)
@@ -1785,6 +1892,39 @@ local function item_stack(slots, i)
     return {}
   end
   return view
+end
+
+-- A book's pages as a LuaInventory: as many places as its last used one (none when it is empty), and a place
+-- past that raises. insert fills the first empty place or adds one at the end; 0 for a stack that isn't a
+-- blueprint, book or planner, or a book nested too deep.
+book_pages = function(book)
+  local pages = book.pages
+  local inv = {}
+  inv.insert = function(stack)
+    local src = slot_of(stack)
+    if not (src and BOOK_ITEMS[src.name]) then
+      return 0
+    end
+    if math.max(book_depth(book), 1 + book_depth(src)) > MAX_BOOK_LEVELS then
+      return 0
+    end
+    local place = 1
+    while pages[place] do
+      place = place + 1
+    end
+    pages[place] = clone_slot(src)
+    return 1
+  end
+  return setmetatable(inv, {
+    __index = function(_, k)
+      if type(k) == "number" then
+        assert(k >= 1 and k <= last_index(pages), "LuaInventory: index out of range")
+        return item_stack(pages, k)
+      end
+      error("LuaInventory doesn't contain key " .. tostring(k), 2)
+    end,
+    __len = function() return last_index(pages) end,
+  })
 end
 
 -- (F.make_inventory, below, for books' pages.)
@@ -1868,6 +2008,17 @@ local function make_inventory(size)
     return q ~= "normal" and q or nil
   end
   inv.insert = function(stack)
+    -- A blueprint, book or planner given as a stack keeps what it holds: a copy in the first empty slot.
+    local whole = slot_of(stack)
+    if whole and BOOK_ITEMS[whole.name] then
+      for k = 1, size do
+        if not slots[k] then
+          slots[k] = clone_slot(whole)
+          return 1
+        end
+      end
+      return 0
+    end
     local quality = quality_of(stack)
     local left = stack.count or 1
     for pass = 1, 2 do
@@ -5493,9 +5644,10 @@ function F.import(data)
       slot.bp[#slot.bp + 1] = b
     end
   elseif item == "blueprint-book" then
-    slot.pages = F.make_inventory(3)
-    slot.pages[1].set_stack({ name = "blueprint", count = 1 })
-    slot.pages[2].set_stack({ name = "blueprint", count = 1 })
+    slot.pages = {}
+    book_of[slot.pages] = slot
+    slot.pages[1] = { name = "blueprint", count = 1 }
+    slot.pages[2] = { name = "blueprint", count = 1 }
   end
   return slot
 end

@@ -584,8 +584,9 @@ local CLIP_ROWS = 1000 -- rows of `clip` in one part
 local CLIP_BYTES = 30000 -- bytes of a part, counted by its rows (see send_clip)
 
 -- With `numbers` (the blueprint's window) each part also has `en`, the entity numbers of its `l` rows, and `tn`,
--- the 1-based places in get_blueprint_tiles() of its `tl` rows; a row then counts 8 bytes more.
-local function send_clip(bp, i, numbers)
+-- the 1-based places in get_blueprint_tiles() of its `tl` rows; a row then counts 8 bytes more. `held` ({b, bk},
+-- what the hand holds: see planners look) puts `b` and `bk` in every part.
+local function send_clip(bp, i, numbers, held)
   local found, tiles = {}, {}
   local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
   for _, b in pairs(listed(function() return bp.get_blueprint_entities() end)) do
@@ -673,6 +674,10 @@ local function send_clip(bp, i, numbers)
     end
     -- The slot the blueprint is in (bp_look, copy into the library stack); a clipboard's has none.
     msg.i = i
+    if held then
+      msg.b = held.b
+      msg.bk = held.bk
+    end
     transport.send_reliable_priority(msg)
   end
 end
@@ -762,6 +767,7 @@ function M.copy(cmd)
     slot.set_stack(work)
     work.clear()
     storage.f3d.lib_keep = cmd.keep == 1 or nil
+    storage.f3d.lib_from = nil
     return send_clip(slot, -1)
   end
   -- The copy has something: it becomes the clipboard (an empty one leaves the clipboard as it was).
