@@ -1810,18 +1810,18 @@ send({"t": "bp_del", "i": -1})
 send({"t": "bp_set", "q": 364, "i": -1, "keep": 1, "s": "0FAKE|blueprint|Imported kept|transport-belt"})
 check(bpx_lib().valid_for_read and bpx_lib().label == "Imported kept" and g.storage.f3d.lib_keep is True
       and g.storage.f3d.lib_from is None, f"ST0: bp_set keep with nothing held: the string is kept in the hand: {bpx_lib().label}")
-st_hand_before = bpx_lib().export_stack()
 send({"t": "bp_set", "q": 365, "i": -1, "keep": 1, "s": "0FAKE|blueprint|Second|wooden-chest"})
 st_first = [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Imported kept"]
 check(len(st_first) == 1 and bpx_lib().label == "Second" and g.storage.f3d.lib_keep is True,
       f"ST0: a kept stack in the hand goes to the inventory first, and the new string is in the hand: {st_first}")
+st_held = bpx_lib().export_stack()
 st_filled = []
 for i in range(1, size + 1):
     if not inv[i].valid_for_read:
         inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
         st_filled.append(i)
 send({"t": "bp_set", "q": 366, "i": -1, "keep": 1, "s": "0FAKE|blueprint|Refused|transport-belt"})
-check(bpx_lib().label == "Second" and g.storage.f3d.lib_keep is True
+check(bpx_lib().export_stack() == st_held and g.storage.f3d.lib_keep is True
       and not any(inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Refused" for i in range(1, size + 1)),
       "ST0: a full inventory refuses a string over the kept one, and the hand keeps what it held")
 for i in st_filled:
@@ -1836,6 +1836,12 @@ send({"t": "bp_set", "q": 368, "i": -1, "keep": 1, "id": 79, "part": 1, "parts":
 check(not bpx_lib().valid_for_read, "ST0: a string in parts is not imported until its last part is there")
 send({"t": "bp_set", "q": 368, "i": -1, "keep": 1, "id": 79, "part": 2, "parts": 3, "d": st_data[12:30]})
 check(bpx_lib().label == "In parts" and g.storage.f3d.lib_keep is True, f"ST0: the third of three parts imports the string: {bpx_lib().label}")
+send({"t": "bp_del", "i": -1})
+F.import_result = -1
+send({"t": "bp_set", "q": 369, "i": -1, "keep": 1, "s": "0FAKE|blueprint|With errors|transport-belt"})
+F.import_result = None
+check(bpx_lib().label == "With errors" and g.storage.f3d.lib_keep is True,
+      f"ST0: a string imported with errors is kept in the hand too: {bpx_lib().label}")
 st_used = st_first + st_second
 send({"t": "bp_del", "i": -1})
 for i in st_used + [st_book]:
@@ -1940,6 +1946,9 @@ check(len(st_bad) == 1 and st_bad[0].get("no") == 2 and st_bad[0]["item"] == "" 
       f"ST0: a bad string answers bp_ok no 2 only, with no text and no hand after it: {st_bad}")
 check(len(st_ans(368)) == 1 and st_ans(368)[0]["item"] == "blueprint" and st_ans(368)[0]["i"] == -1,
       f"ST0: a string in parts answers once, when the last part is there: {st_ans(368)}")
+check(len(st_ans(369)) == 1 and st_ans(369)[0]["item"] == "blueprint" and "no" not in st_ans(369)[0]
+      and any(m["text"].startswith("Imported, with errors") for m in of_type(bk_msgs, "msg")),
+      f"ST0: a string imported with errors answers bp_ok and says so: {st_ans(369)}")
 for e in (bk_mk_chest, bk_mk_chest2, bk_up_belt):
     e.destroy()
 for i in range(1, size + 1):

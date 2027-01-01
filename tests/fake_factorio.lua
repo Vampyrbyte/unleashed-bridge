@@ -1899,14 +1899,15 @@ local function item_stack(slots, i)
     slots[i] = nil
     pages_changed(slots)
   end
-  -- Exchange strings: the fake's own format (F.export / F.import); 1 for anything else.
+  -- Exchange strings: the fake's own format (F.export / F.import); 1 for anything else. F.import_result: what a
+  -- string that imports returns in place of 0 (-1: with errors).
   methods.import_stack = function(data)
     local slot = F.import(data)
     if not slot then
       return 1
     end
     slots[i] = slot
-    return 0
+    return F.import_result or 0
   end
   -- LuaItemStack.use_capsule(entity, position): what was thrown is kept in F.capsules; a throw
   -- takes one from the stack.
