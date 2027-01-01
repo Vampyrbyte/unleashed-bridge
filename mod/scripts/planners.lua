@@ -756,6 +756,14 @@ function M.paste_settings(cmd)
   end
 end
 
+-- Refuses a save: the message (when there is one) and `bp_ok` with `no`, so the client stays in its window.
+local function save_refused(q, i, why)
+  if why then
+    puppet.message(why)
+  end
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = i, item = "", no = 1 })
+end
+
 ---------------------------------------------------------------------------------------------
 -- Exchange strings: the client's library and editors
 
@@ -771,10 +779,11 @@ local function send_string(q, data, item, i, extra)
   end
 end
 
--- {q, i}: the blueprint, book or planner at slot `i` (-1 the library one) as an exchange string.
+-- {q, i, pt?}: the blueprint, book or planner at slot `i` (-1 the library one), or the page at `pt` in that book, as an
+-- exchange string.
 function M.get(cmd)
   local c = puppet.get()
-  local stack = c and stack_at(c, cmd.i)
+  local stack = c and stack_for(c, cmd)
   local q = math.floor(tonumber(cmd.q) or 0)
   local ok, data = false, nil
   if stack and (stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item) then
@@ -865,13 +874,43 @@ local function import_into(c, i, data)
   return slot
 end
 
+-- {q, data}: the string goes into the hand (the library stack, as `bp_set` with `keep` 1 and `i` -1: the client's
+-- Import). The hand lets go of what it held first (put_away); when that is refused, the hand is answered as look does
+-- for -1, with `no` 1. The string then imports kept, as a copy does (lib_keep). One that doesn't import leaves the hand
+-- empty and is answered with `no` 2 and no text: the client shows the game's words.
+local function import_kept(c, q, data)
+  if not put_away(c) then
+    save_refused(q, -1)
+    return look_at(c, -1)
+  end
+  local stack = cursor_stack()
+  local ok, result = pcall(function() return stack.import_stack(data) end)
+  if ok and (result == 0 or result == -1) and stack.valid_for_read then
+    if result == -1 then
+      puppet.message("Imported, with errors (some of it isn't in this game)")
+    end
+    storage.f3d.lib_keep = true
+    storage.f3d.lib_from = nil
+    transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = stack.name })
+    return look_at(c, -1)
+  end
+  stack.clear()
+  storage.f3d.lib_keep = nil
+  storage.f3d.lib_from = nil
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = "", no = 2 })
+end
+
 -- {q, i, s} or {q, i, id, part, parts, d} (the string in parts): writes the string into slot `i` (0: a new
--- one in the main inventory, -1: the library one in the cursor). Answers `bp_ok` {q, i, item}.
+-- one in the main inventory, -1: the library one in the cursor). Answers `bp_ok` {q, i, item}. With `i` -1 and
+-- `keep` 1 it goes into the hand instead (import_kept).
 function M.set(cmd)
   local c = puppet.get()
   local data = assemble(cmd)
   if not (c and data) then
     return
+  end
+  if math.floor(tonumber(cmd.i) or 0) == -1 and tonumber(cmd.keep) == 1 then
+    return import_kept(c, math.floor(tonumber(cmd.q) or 0), data)
   end
   local slot = import_into(c, cmd.i, data)
   if slot then
@@ -1141,14 +1180,6 @@ function M.open(cmd)
   end
   send_window(q, i, stack)
   ui_actions.send_clip(stack, i, true)
-end
-
--- Refuses a save: the message (when there is one) and `bp_ok` with `no`, so the client stays in its window.
-local function save_refused(q, i, why)
-  if why then
-    puppet.message(why)
-  end
-  transport.send_reliable_priority({ t = "bp_ok", q = q, i = i, item = "", no = 1 })
 end
 
 -- The planner windows (pl_open, pl_set, pl_copy). Both planners are one kind of window with their own

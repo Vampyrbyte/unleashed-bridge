@@ -2850,8 +2850,8 @@ def problems(msg):
     elif t == "bp_ok":
         need("q", "i")
         need("item", check=lambda v: v in PLANNER_ITEMS)
-        if "no" in msg and msg["no"] != 1:
-            out.append(f"bp_ok: no is 1 for a refused save: {msg['no']!r}")
+        if "no" in msg and msg["no"] not in (1, 2):
+            out.append(f"bp_ok: no is 1 for a refused save, 2 for a string that didn't import: {msg['no']!r}")
     elif t == "bpl":
         need("src", check=lambda v: v in ("game", "player"))
         need("who", check=lambda v: isinstance(v, str))

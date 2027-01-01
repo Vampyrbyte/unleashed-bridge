@@ -1787,6 +1787,59 @@ for n in range(3):
 bk_eb = bpx_put("blueprint-book")
 send({"t": "bp_look", "i": bk_eb})
 send({"t": "bk_open", "q": 350, "i": bk_long})
+# ST0: the strings of the bridge. bp_get takes a page of a book (pt) as its own string. bp_set with i -1 and keep 1 is the
+# client's Import: the string goes into the hand, kept, and what the hand held goes to the inventory first; a full
+# inventory refuses it (no 1, the hand as it was); a string that doesn't import empties the hand (no 2, no text); a
+# string in parts answers once, when its last part is there. The state is checked here, the answers after the tick
+# below (st_ans, st_bp), so these steps add no tick.
+st_book = bpx_put("blueprint-book")
+bk_add(inv[st_book], "blueprint")
+bk_add(inv[st_book], "deconstruction-planner")
+bk_at(inv[st_book], 1).set_blueprint_entities(lua.table_from([
+    {"entity_number": 1, "name": "transport-belt", "position": {"x": 0.5, "y": 0.5}, "direction": 0}], recursive=True))
+bk_at(inv[st_book], 1).label = "Page A"
+bk_at(inv[st_book], 2).label = "Page B"
+st_page_a = bk_at(inv[st_book], 1).export_stack()
+st_page_b = bk_at(inv[st_book], 2).export_stack()
+st_book_str = inv[st_book].export_stack()
+send({"t": "bp_get", "q": 360, "i": st_book, "pt": [1]})
+send({"t": "bp_get", "q": 361, "i": st_book, "pt": [2]})
+send({"t": "bp_get", "q": 362, "i": st_book, "pt": [3]})
+send({"t": "bp_get", "q": 363, "i": st_book})
+send({"t": "bp_del", "i": -1})
+send({"t": "bp_set", "q": 364, "i": -1, "keep": 1, "s": "0FAKE|blueprint|Imported kept|transport-belt"})
+check(bpx_lib().valid_for_read and bpx_lib().label == "Imported kept" and g.storage.f3d.lib_keep is True
+      and g.storage.f3d.lib_from is None, f"ST0: bp_set keep with nothing held: the string is kept in the hand: {bpx_lib().label}")
+st_hand_before = bpx_lib().export_stack()
+send({"t": "bp_set", "q": 365, "i": -1, "keep": 1, "s": "0FAKE|blueprint|Second|wooden-chest"})
+st_first = [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Imported kept"]
+check(len(st_first) == 1 and bpx_lib().label == "Second" and g.storage.f3d.lib_keep is True,
+      f"ST0: a kept stack in the hand goes to the inventory first, and the new string is in the hand: {st_first}")
+st_filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        st_filled.append(i)
+send({"t": "bp_set", "q": 366, "i": -1, "keep": 1, "s": "0FAKE|blueprint|Refused|transport-belt"})
+check(bpx_lib().label == "Second" and g.storage.f3d.lib_keep is True
+      and not any(inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Refused" for i in range(1, size + 1)),
+      "ST0: a full inventory refuses a string over the kept one, and the hand keeps what it held")
+for i in st_filled:
+    inv[i].clear()
+send({"t": "bp_set", "q": 367, "i": -1, "keep": 1, "s": "garbage"})
+st_second = [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Second"]
+check(not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None and g.storage.f3d.lib_from is None and len(st_second) == 1,
+      f"ST0: a bad string empties the hand (the kept one went to the inventory first): {st_second}")
+st_data = "0FAKE|blueprint|In parts|transport-belt,wooden-chest"
+send({"t": "bp_set", "q": 368, "i": -1, "keep": 1, "id": 79, "part": 3, "parts": 3, "d": st_data[30:]})
+send({"t": "bp_set", "q": 368, "i": -1, "keep": 1, "id": 79, "part": 1, "parts": 3, "d": st_data[:12]})
+check(not bpx_lib().valid_for_read, "ST0: a string in parts is not imported until its last part is there")
+send({"t": "bp_set", "q": 368, "i": -1, "keep": 1, "id": 79, "part": 2, "parts": 3, "d": st_data[12:30]})
+check(bpx_lib().label == "In parts" and g.storage.f3d.lib_keep is True, f"ST0: the third of three parts imports the string: {bpx_lib().label}")
+st_used = st_first + st_second
+send({"t": "bp_del", "i": -1})
+for i in st_used + [st_book]:
+    inv[i].clear()
 for i in (pw_d, pw_u, pw_plate, pw_r):
     inv[i].clear()
 tick(2)
@@ -1858,6 +1911,35 @@ check(len(part_m) == 2 and [m.get("p") for m in part_m] == [1, 2] and all(m.get(
       and "name" not in part_m[1] and "a" not in part_m[1] and part_m[0].get("size") == 3
       and [r[2] for m in part_m for r in bk_rows(m)] == ["L" * 9000] * 3,
       f"bk_open of a long book comes in two parts, the rows in order, and the name and places in part 1: {[m.get('p') for m in part_m]}")
+# ST0: the answers of the strings above, from the tick above.
+st_ans = lambda q: [m for m in of_type(bk_msgs, "bp_ok") if m["q"] == q]
+st_bp = lambda q: [m for m in of_type(bk_msgs, "bp") if m["q"] == q]
+st_text = lambda q: "".join(m["s"] for m in sorted(st_bp(q), key=lambda m: m["part"]))
+check(len(st_bp(360)) == 1 and st_text(360) == st_page_a and st_bp(360)[0]["item"] == "blueprint" and st_bp(360)[0]["i"] == st_book,
+      f"ST0: bp_get of a page of a book answers the page's string: {[m.get('s') for m in st_bp(360)]}")
+check(st_text(361) == st_page_b and st_bp(361)[0]["item"] == "deconstruction-planner",
+      "ST0: bp_get of a page that is a planner answers its string and item")
+check(len(st_bp(362)) == 1 and st_bp(362)[0].get("err") and st_text(362) == "",
+      "ST0: bp_get of a place with no page answers err")
+check(st_text(363) == st_book_str and st_bp(363)[0]["item"] == "blueprint-book", "ST0: bp_get with no pt still answers the book")
+st_ok = st_ans(364)
+check(len(st_ok) == 1 and st_ok[0]["i"] == -1 and st_ok[0]["item"] == "blueprint" and "no" not in st_ok[0]
+      and bk_msgs[bk_msgs.index(st_ok[0]) + 1].get("t") == "clip" and bk_msgs[bk_msgs.index(st_ok[0]) + 1].get("i") == -1,
+      f"ST0: a string into the hand answers bp_ok, then the hand as look does: {st_ok}")
+check(len(st_ans(365)) == 1 and st_ans(365)[0]["item"] == "blueprint" and "no" not in st_ans(365)[0],
+      "ST0: a string over a kept one answers bp_ok too")
+st_full = st_ans(366)
+check(len(st_full) == 1 and st_full[0].get("no") == 1 and st_full[0]["item"] == "" and st_full[0]["i"] == -1
+      and any(m["text"] == "Inventory full" for m in of_type(bk_msgs, "msg"))
+      and bk_msgs[bk_msgs.index(st_full[0]) + 1].get("t") == "clip" and bk_msgs[bk_msgs.index(st_full[0]) + 1].get("i") == -1,
+      f"ST0: a refused string answers bp_ok no 1, the message, then the hand: {st_full}")
+st_bad = st_ans(367)
+st_bad_next = bk_msgs[bk_msgs.index(st_bad[0]) + 1] if st_bad else {}
+check(len(st_bad) == 1 and st_bad[0].get("no") == 2 and st_bad[0]["item"] == "" and st_bad[0]["i"] == -1
+      and not any("can import" in m["text"] for m in of_type(bk_msgs, "msg")) and st_bad_next.get("t") != "clip",
+      f"ST0: a bad string answers bp_ok no 2 only, with no text and no hand after it: {st_bad}")
+check(len(st_ans(368)) == 1 and st_ans(368)[0]["item"] == "blueprint" and st_ans(368)[0]["i"] == -1,
+      f"ST0: a string in parts answers once, when the last part is there: {st_ans(368)}")
 for e in (bk_mk_chest, bk_mk_chest2, bk_up_belt):
     e.destroy()
 for i in range(1, size + 1):
