@@ -1701,6 +1701,29 @@ send({"t": "bp_put"})
 check(bk_size(inv[bk_pb]) == 1 and bk_at(inv[bk_other], 5).name == "upgrade-planner" and not bpx_lib().valid_for_read,
       "a page goes back into its own book, also when the book is in another slot by then")
 inv[bk_pb].swap_stack(inv[bk_other])
+# The book has left the inventory, and another one is in its slot: the page goes into the inventory, not into that one.
+send({"t": "bk_take", "q": 339, "i": bk_pb, "pt": [5], "k": 0})
+bk_away = lua.eval("function() return game.create_inventory(1) end")()
+bk_away[1].swap_stack(inv[bk_pb])
+inv[bk_pb].swap_stack(inv[bk_other])
+bk_planners = lambda: [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].name == "upgrade-planner"]
+bk_before_put = bk_planners()
+send({"t": "bp_put"})
+check(bk_size(inv[bk_pb]) == 1 and len(bk_planners()) == len(bk_before_put) + 1 and not bpx_lib().valid_for_read,
+      "a page whose book has left the inventory goes into the inventory, not into another book")
+inv[bk_pb].clear()
+inv[bk_pb].swap_stack(bk_away[1])
+# A book that the book refuses (nested too deep) past the end with a gap before it: nothing changes, no blueprints stay.
+bk_deep = bpx_put("blueprint-book")
+for _ in range(9):
+    bk_outer = lua.eval("function() local i = game.create_inventory(1) i[1].set_stack({name = 'blueprint-book'}) return i end")()
+    if bk_outer[1].get_inventory(g.defines.inventory.item_main).insert(inv[bk_deep]) == 0:
+        break
+    inv[bk_deep].set_stack(bk_outer[1])
+bk_was = [bk_at(inv[bk_pb], k).valid_for_read for k in range(1, bk_size(inv[bk_pb]) + 1)]
+send({"t": "bk_put", "q": 342, "i": bk_pb, "n": bk_size(inv[bk_pb]) + 1, "s": bk_deep})
+check(False in bk_was and [bk_at(inv[bk_pb], k).valid_for_read for k in range(1, bk_size(inv[bk_pb]) + 1)] == bk_was
+      and inv[bk_deep].valid_for_read, "bk_put refused past the end: the gap stays empty, and the stack stays")
 # A page's window (bp_open, bp_save with a path) changes the page and not the book.
 bk_at(inv[bk_pb], 4).label = "Spare2"
 send({"t": "bp_open", "q": 340, "i": bk_pb, "pt": [4]})
@@ -1718,6 +1741,9 @@ inv[bk_mk].active_index = 2
 send({"t": "decon", "i": bk_mk, "x1": fixed(63), "y1": fixed(60), "x2": fixed(64), "y2": fixed(61)})
 check(F.decon_marks[bk_mk_chest] is True and F.decon_marks[bk_mk_chest2] is None,
       "decon with a book marks by its active page (a planner), and a blueprint page marks nothing")
+bk_one = bpx_put("blueprint-book")
+bk_add(inv[bk_one], "blueprint")
+send({"t": "bk_page", "i": bk_one, "d": 1})
 bk_mu = bpx_put("blueprint-book")
 bk_add(inv[bk_mu], "upgrade-planner")
 bk_at(inv[bk_mu], 1).set_mapper(1, "from", lua.table_from({"type": "entity", "name": "transport-belt"}))
@@ -1764,6 +1790,7 @@ check([bk_bkw[q][0].get("a") for q in (313, 314, 315, 316, 317)] == [3, 4, 1, 4,
       f"bk_page: the next place with a page, over the gap, round the ends: {[bk_bkw.get(q) and bk_bkw[q][0].get('a') for q in (313, 314, 315, 316, 317)]}")
 check(any(m.get("i") == bk_book and m.get("b") == "deconstruction" and m.get("bk") == 1 for m in bk_clips),
       "bk_page without q answers as bp_look does for the slot: the book's hand, a planner, with bk 1")
+check(not any(m.get("i") == bk_one for m in bk_clips), "bk_page without q in a book with one page answers nothing")
 t320 = bk_bkw.get(320, [{}])[0]
 check(bk_places(t320) == [1, 4] and t320.get("a") == 1 and t320.get("size") == 4,
       f"bk_take k 0 answers bkw for the book, the taken place gone: {bk_places(t320)}")

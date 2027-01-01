@@ -1640,17 +1640,20 @@ function M.book_page(cmd)
   local pages = stack.get_inventory(defines.inventory.item_main)
   local size = #pages
   local step = tonumber(cmd.d) == -1 and -1 or 1
+  -- A book with no other page: the hand keeps what it holds, its turn too, so there is no answer without `q`.
+  local moved = false
   local active = math.min(math.max(math.floor(tonumber(stack.active_index) or 1), 1), size)
   for n = 1, size - 1 do
     local k = (active - 1 + step * n) % size + 1
     if pages[k].valid_for_read then
       stack.active_index = k
+      moved = true
       break
     end
   end
   if has_q then
     send_book(q, i, stack)
-  else
+  elseif moved then
     look_at(c, i)
   end
 end
