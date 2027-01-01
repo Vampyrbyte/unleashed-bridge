@@ -1628,6 +1628,9 @@ check(bk_at(inv[bk_book], 4).name == "blueprint-book" and bk_size(bk_at(inv[bk_b
 send({"t": "bk_take", "q": 322, "i": bk_book, "pt": [1], "k": 1})
 check(not bk_at(inv[bk_book], 1).valid_for_read and any(inv[i].valid_for_read and inv[i].label == "One" for i in bpx_blueprints())
       and inv[bk_book].active_index == 3, "bk_take k 1: the page is in the inventory with its contents, and the active page moves on")
+# The same clicks again, quickly: the page is gone, and the answer is the book as it is (not "no book").
+send({"t": "bk_take", "q": 344, "i": bk_book, "pt": [1], "k": 1})
+send({"t": "bk_take", "q": 345, "i": bk_book, "pt": [1], "k": 0})
 bk_two = bpx_put("blueprint-book")
 bk_add(inv[bk_two], "blueprint")
 bk_add(inv[bk_two], "blueprint")
@@ -1730,6 +1733,9 @@ send({"t": "bp_open", "q": 340, "i": bk_pb, "pt": [4]})
 send({"t": "bp_save", "q": 341, "i": bk_pb, "pt": [4], "ic": [[1, "item", "iron-plate"]], "name": "Saved", "text": "Kept"})
 check(bk_at(inv[bk_pb], 4).label == "Saved" and inv[bk_pb].label is None and bk_at(inv[bk_pb], 4).valid_for_read,
       "bp_save with a path writes the page, and the book keeps its own name")
+inv[bk_pb].active_index = 4
+send({"t": "bp_save", "q": 343, "i": bk_pb, "pt": [4], "ic": [[1, "item", "iron-plate"]], "name": "Saved", "text": "Kept"})
+check(inv[bk_pb].active_index == 4, "bp_save of the active page leaves it the active one")
 # decon and upgrade with a book: its active page is the planner, and a blueprint page refuses.
 bk_mk = bpx_put("blueprint-book")
 bk_add(inv[bk_mk], "deconstruction-planner")
@@ -1791,6 +1797,10 @@ check([bk_bkw[q][0].get("a") for q in (313, 314, 315, 316, 317)] == [3, 4, 1, 4,
 check(any(m.get("i") == bk_book and m.get("b") == "deconstruction" and m.get("bk") == 1 for m in bk_clips),
       "bk_page without q answers as bp_look does for the slot: the book's hand, a planner, with bk 1")
 check(not any(m.get("i") == bk_one for m in bk_clips), "bk_page without q in a book with one page answers nothing")
+bk_again = [bk_bkw.get(q, [{}])[0] for q in (344, 345)]
+check(all("no" not in m and m.get("size") == 4 and 1 not in bk_places(m) for m in bk_again)
+      and any(m["q"] == 345 and m.get("no") == 1 for m in of_type(bk_msgs, "bp_ok")),
+      f"bk_take of a page that is gone answers the book as it is, and bp_ok no for the hand: {bk_again}")
 t320 = bk_bkw.get(320, [{}])[0]
 check(bk_places(t320) == [1, 4] and t320.get("a") == 1 and t320.get("size") == 4,
       f"bk_take k 0 answers bkw for the book, the taken place gone: {bk_places(t320)}")

@@ -1602,6 +1602,17 @@ local function pages_changed(pages)
   end
 end
 
+-- Another stack written over the active page (set_stack, swap_stack) moves the active page on as well, as if the
+-- place were emptied first (measured in 2.1.25). Called before the change.
+local function page_rewritten(slots, i)
+  local book, was = book_of[slots], slots[i]
+  if book and was and (book.active or 1) == i then
+    slots[i] = nil
+    pages_changed(slots)
+    slots[i] = was
+  end
+end
+
 -- A book's pages as a LuaInventory, made after item_stack: book_pages(book).
 local book_pages
 
@@ -1845,6 +1856,8 @@ local function item_stack(slots, i)
     if book_of[slots] and incoming and not BOOK_ITEMS[incoming.name] then
       return false
     end
+    page_rewritten(slots, i)
+    page_rewritten(h[1], h[2])
     slots[i], h[1][h[2]] = incoming, slots[i]
     pages_changed(slots)
     pages_changed(h[1])
@@ -1858,6 +1871,7 @@ local function item_stack(slots, i)
     if filter and incoming and incoming.name ~= filter.name then
       return false
     end
+    page_rewritten(slots, i)
     if h then -- another LuaItemStack: a copy of it, blueprint and all
       local from = h[1][h[2]]
       -- (The label, icons and window fields come with it, as the game's copy does.)

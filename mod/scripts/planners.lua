@@ -1670,8 +1670,15 @@ function M.book_take(cmd)
   local parent = path_parent(cmd.pt)
   local book = c and parent and stack_for(c, { i = i, pt = parent })
   local page = c and stack_for(c, cmd)
-  if not (book and book.is_blueprint_book and page and how >= 0 and how <= 2) then
+  if not (book and book.is_blueprint_book and how >= 0 and how <= 2) then
     return transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+  end
+  if not page then
+    -- The book is there and the page isn't (a second quick click on it): nothing to take, and the book as it is.
+    if how == 0 then
+      save_refused(q, i)
+    end
+    return send_book(q, i, book)
   end
   if how == 0 then
     -- A book in the library stack can't be put into it beside itself.
@@ -1860,7 +1867,14 @@ function M.save(cmd)
       storage.f3d.lib_from = nil
     end
   end
+  -- Writing the active page over moves its book to the next page; the game's own save doesn't.
+  local parent = written == i and path_parent(cmd.pt)
+  local book = parent and stack_for(c, { i = i, pt = parent })
+  local active = book and book.active_index
   target.set_stack(copy)
+  if book and book.active_index ~= active then
+    book.active_index = active
+  end
   copy.clear()
   puppet.send_inventory_now()
   if written == -1 then
