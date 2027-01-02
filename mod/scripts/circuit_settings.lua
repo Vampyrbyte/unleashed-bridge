@@ -196,6 +196,8 @@ end
 
 local COMPARATORS = { ["<"] = true, [">"] = true, ["="] = true, ["≥"] = true, ["≤"] = true, ["≠"] = true,
   [">="] = true, ["<="] = true, ["!="] = true }
+-- The comparators the game takes (and the ASCII forms it also takes): a filter's comparator is one of these.
+M.COMPARATORS = COMPARATORS
 
 function M.condition_in(v)
   if type(v) ~= "table" then
