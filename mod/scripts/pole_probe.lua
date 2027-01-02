@@ -51,8 +51,8 @@ local function request_id(v)
   return math.floor(math.min(math.max(n, 0), 2147483647))
 end
 
--- cmd {item, x, y (1/256 tiles, the cursor), i (request id)}: answers `pwr` with the request's `i`,
--- the snapped position `x`, `y` (1/256 tiles) and `w`, the unit numbers of the poles it would wire
+-- cmd {item, x, y (1/256 tiles, the cursor), i (request id), q? (the pole's quality, else normal)}: answers `pwr` with
+-- the request's `i`, the snapped position `x`, `y` (1/256 tiles) and `w`, the unit numbers of the poles it would wire
 -- to. A pole (ghost or real) already at the spot is never touched: its own wires are read. Only
 -- when there is none is a ghost made, read and destroyed. A blocked spot gives an empty `w`.
 -- Anything but an electric pole gets no reply.
@@ -78,6 +78,9 @@ function M.wires(cmd)
   local surface = puppet.surface(c)
   local units = {}
   local position = { x = sx, y = sy }
+  -- The probe is made in the quality asked for when it is known (QW0), else normal.
+  local asked = cmd.q and tostring(cmd.q)
+  local quality = asked and prototypes.quality[asked] and asked or nil
   -- A pole already there (a ghost or a real one) is read as it is, and nothing is made or destroyed.
   local existing = surface.find_entities_filtered({ ghost_name = proto.name, position = position })[1]
     or surface.find_entities_filtered({ name = proto.name, position = position })[1]
@@ -89,7 +92,7 @@ function M.wires(cmd)
   else
     local ok, ghost = pcall(function()
       return surface.create_entity({ name = "entity-ghost", inner_name = proto.name,
-        position = position, force = c.force })
+        position = position, force = c.force, quality = quality })
     end)
     if ok and ghost then
       local read, found = pcall(wired_units, ghost)

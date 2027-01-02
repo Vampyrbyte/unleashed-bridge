@@ -16,6 +16,10 @@
 -- Everything here runs from events and on_tick, and what it keeps (storage.f3d.altw) only from
 -- the records the client is sent, so it stays the same on every peer.
 --
+-- A client whose hello says `av` gets views instead (M.view, at the middle: a crafter's recipe, a
+-- filter, a splitter's priorities, a pump's fluid), as `extra.av` and `avu`, and the chests' items
+-- with their qualities, the machines' every slot and the storage tanks' fluids (`ac`, `am`, `af`).
+--
 -- Also the chests' contents (J6, at the end): Factorio's Alt-mode draws over a container what is in
 -- it. Nothing tells a mod when that changes, so they are read in rounds, only while the client has
 -- Alt-mode on. The same rounds read the modules in machines and the science packs in labs (K1, K2),
@@ -25,6 +29,7 @@ local transport = require("scripts.transport")
 local budget = require("scripts.budget")
 local rate = require("scripts.rate")
 local perf = require("scripts.perf")
+local item_filters = require("scripts.item_filters")
 
 local M = {}
 
@@ -46,8 +51,16 @@ M.TYPES = TYPES
 -- Their recipe or filters can change with no event if the circuit network sets them.
 local CIRCUIT_SET = {
   ["assembling-machine"] = true, inserter = true, loader = true, ["loader-1x1"] = true, splitter = true,
-  ["lane-splitter"] = true, ["mining-drill"] = true, ["logistic-container"] = true,
+  ["lane-splitter"] = true, ["mining-drill"] = true, ["logistic-container"] = true, pump = true,
 }
+-- The types whose view (`extra.av`, M.view) a client with `av` is sent: the machines and filtered
+-- things above without the chests and drills, and pumps (their filter's fluid). Ghosts count by
+-- their ghost_type.
+local VIEW_TYPES = {
+  ["assembling-machine"] = true, furnace = true, ["rocket-silo"] = true, inserter = true, loader = true,
+  ["loader-1x1"] = true, splitter = true, ["lane-splitter"] = true, pump = true,
+}
+M.VIEW_TYPES = VIEW_TYPES
 
 local function signal_name(f)
   if type(f) ~= "table" then
@@ -105,15 +118,21 @@ local function requested_names(e, n)
   return names
 end
 
--- The recipe a crafting machine shows: its own, or for a furnace with none (it picks its recipe from
+-- A quality's name: a string, or a prototype (nil for none).
+local function quality_name(q)
+  return type(q) == "string" and q or (q and q.name) or nil
+end
+
+-- The recipe a crafting machine shows and its quality (nil for none; the quality is the second value
+-- of get_recipe, or previous_recipe's): its own, or for a furnace with none (it picks its recipe from
 -- what is put in, and drops it whenever the input runs out between crafts) the last one it made.
 -- Factorio's Alt-mode keeps that icon until the furnace takes another recipe (owner's J2; its
 -- changelog: "Fixed that furnace alt-mode didn't show the last recipe, same as map view "Recipe
 -- Icons" option"). 2.x: previous_recipe is {name, quality}, each a prototype or its name.
 local function shown_recipe(e)
-  local ok, recipe = pcall(function() return e.get_recipe() end)
+  local ok, recipe, quality = pcall(function() return e.get_recipe() end)
   if ok and recipe then
-    return recipe
+    return recipe, quality_name(quality)
   end
   if e.type ~= "furnace" then
     return nil
@@ -131,7 +150,7 @@ local function shown_recipe(e)
     return nil
   end
   local ok_r, r = pcall(function() return e.force.recipes[name] end)
-  return ok_r and r or nil
+  return ok_r and r or nil, quality_name(prev.quality)
 end
 M.shown_recipe = shown_recipe
 
@@ -293,6 +312,169 @@ function M.state(e)
   return icon, arrows, M.signature(icon, arrows)
 end
 
+---------------------------------------------------------------------------------------------
+-- Views (for a client with `av`, its hello's flag): what a building or an entity ghost shows as its
+-- own icons, from its settings. Factorio draws them over the building (the client's EntityInfo layer):
+--   {"r", recipe, quality?}: a crafting machine's or furnace's recipe (no quality when normal);
+--   {"f", {filter, ...}, blacklist?}: an inserter's filters while "Use filters" is on, a loader's while
+--     its mode isn't none; blacklist 1 in blacklist mode (then the list is never empty);
+--   {"s", filter or 0, input, output}: a splitter's or lane splitter's filter and priorities ("l",
+--     "r" or 0), nil when neither priority is set;
+--   {"p", fluid}: a pump's filter's fluid.
+-- A filter is its item's name, or [name, quality, comparator] when it isn't plain (item_filters.lua).
+
+local function kind_of(e)
+  if e.type == "entity-ghost" then
+    return e.ghost_type
+  end
+  return e.type
+end
+
+-- The recipe view. A rocket silo has one too: the client leaves it out by the prototype's show_recipe_icon
+-- (its own data), as the runtime API doesn't tell it here.
+local function recipe_view(e)
+  local recipe, quality = shown_recipe(e)
+  if not recipe then
+    return nil
+  end
+  local view = { "r", recipe.name }
+  if quality and quality ~= "normal" then
+    view[3] = quality
+  end
+  return view
+end
+
+-- The filters of an entity's slots, in order, as item_filters gives them (empty slots left out).
+local function filter_views(e)
+  local list = {}
+  local ok, n = pcall(function() return e.filter_slot_count end)
+  for i = 1, ok and n or 0 do
+    local ok_f, f = pcall(function() return e.get_filter(i) end)
+    local v = ok_f and item_filters.view(f) or nil
+    if v then
+      list[#list + 1] = v
+    end
+  end
+  return list
+end
+
+-- The filter view of an inserter (while "Use filters" is on) or a loader (while its mode isn't none).
+local function filter_view(e, kind)
+  local mode
+  if kind == "inserter" then
+    local ok, use = pcall(function() return e.use_filters end)
+    if not (ok and use) then
+      return nil
+    end
+    local ok_m, m = pcall(function() return e.inserter_filter_mode end)
+    mode = ok_m and m or "whitelist"
+  else
+    local ok, m = pcall(function() return e.loader_filter_mode end)
+    if not (ok and m and m ~= "none") then
+      return nil
+    end
+    mode = m
+  end
+  local list = filter_views(e)
+  if mode == "blacklist" then
+    if #list == 0 then
+      return nil
+    end
+    return { "f", list, 1 }
+  end
+  return { "f", list }
+end
+
+-- A splitter's view: its filter, and the priority each side has ("l", "r" or 0).
+local function splitter_view(e)
+  local function priority(field)
+    local ok, p = pcall(function() return e[field] end)
+    if ok and p == "left" then
+      return "l"
+    elseif ok and p == "right" then
+      return "r"
+    end
+    return 0
+  end
+  local input, output = priority("splitter_input_priority"), priority("splitter_output_priority")
+  if input == 0 and output == 0 then
+    return nil
+  end
+  local ok, f = pcall(function() return e.splitter_filter end)
+  return { "s", (ok and item_filters.view(f)) or 0, input, output }
+end
+
+-- A pump's view: the fluid of its filter.
+local function pump_view(e)
+  local ok, f = pcall(function() return e.get_fluid_filter(1) end)
+  local name = ok and f and f.name or nil
+  if type(name) ~= "string" then
+    return nil
+  end
+  return { "p", name }
+end
+
+-- What the building or ghost shows as its own icons (see above), or nil.
+local function view_of(e)
+  local kind = kind_of(e)
+  if kind == "assembling-machine" or kind == "furnace" or kind == "rocket-silo" then
+    return recipe_view(e)
+  elseif kind == "inserter" or kind == "loader" or kind == "loader-1x1" then
+    return filter_view(e, kind)
+  elseif kind == "splitter" or kind == "lane-splitter" then
+    return splitter_view(e)
+  elseif kind == "pump" then
+    return pump_view(e)
+  end
+  return nil
+end
+
+-- M.view: what e shows as its own icons from its settings (the table above), or nil. Only for
+-- VIEW_TYPES, and a failed read leaves the view out.
+function M.view(e)
+  if not VIEW_TYPES[kind_of(e)] then
+    return nil
+  end
+  local ok, v = pcall(view_of, e)
+  return ok and v or nil
+end
+
+-- A view as one string, to see whether it changed ("" for none): its lists in order.
+local function view_sig(v)
+  if v == nil then
+    return ""
+  end
+  if type(v) == "table" then
+    local parts = {}
+    for i, x in ipairs(v) do
+      parts[i] = view_sig(x)
+    end
+    return "[" .. table.concat(parts, ",") .. "]"
+  end
+  return tostring(v)
+end
+
+-- The view and its signature, as the changes check keeps them for a client with `av`.
+function M.view_state(e)
+  local v = M.view(e)
+  return v, view_sig(v)
+end
+
+-- Whether the client asks for views (its hello's `av`).
+function M.av()
+  local s = storage.f3d
+  return s ~= nil and s.client ~= nil and s.client.av == true
+end
+
+-- The signature the changes check keeps for e in the client's mode (views with `av`, else the icon),
+-- or nil for an entity it doesn't track.
+function M.sig(e)
+  if M.av() then
+    return VIEW_TYPES[kind_of(e)] and select(2, M.view_state(e)) or nil
+  end
+  return TYPES[e.type] and select(3, M.state(e)) or nil
+end
+
 local function chunk_key(p)
   return math.floor(p.x / CHUNK) .. "," .. math.floor(p.y / CHUNK)
 end
@@ -312,6 +494,35 @@ function M.recorded(e, icon, extra, arrows)
   elseif s.altw and s.altw[unit] then
     s.altw[unit] = nil -- its wires went: an event or the chunk's next sending tells the rest
   end
+end
+
+-- The record part of a client with `av` (world_chunk.lua, in place of the icon, arrows and connections):
+-- x.av is the view when it has one. The same entities are watched as M.recorded watches them, with
+-- the view's signature (a ghost isn't watched). Entries carry `av` so a client that doesn't ask finds
+-- none of them (M.tick).
+function M.record_view(e, x)
+  local kind = kind_of(e)
+  if not VIEW_TYPES[kind] then
+    return x
+  end
+  local view = M.view(e)
+  if view then
+    x = x or {}
+    x.av = view
+  end
+  local s = storage.f3d
+  local unit = e.unit_number
+  if not (s and s.subs and unit) or e.type == "entity-ghost" then
+    return x
+  end
+  local wired = x and (x.r or x.g)
+  if kind == "furnace" or (CIRCUIT_SET[kind] and wired) then
+    s.altw = s.altw or {}
+    s.altw[unit] = { e = e, v = view_sig(view), k = chunk_key(e.position), av = true }
+  elseif s.altw and s.altw[unit] then
+    s.altw[unit] = nil
+  end
+  return x
 end
 
 -- An `aiu` fa row: [unit, fluid mask, connections?] (M.connections, only with a mask).
@@ -335,17 +546,34 @@ end
 -- signature the caller kept, or nil to send it whatever it was.
 function M.check(e, known)
   local s = storage.f3d
-  if not (s and s.client and e and e.valid and e.unit_number and TYPES[e.type]) then
+  if not (s and s.client and e and e.valid and e.unit_number) then
+    return known
+  end
+  local av = s.client.av == true
+  if not ((av and VIEW_TYPES[kind_of(e)]) or (not av and TYPES[e.type])) then
     return known
   end
   -- world.is_subscribed, here: world requires this module, and `require` at run time stops the game.
   if e.surface.index ~= s.surface_index or not s.subs[chunk_key(e.position)] then
     return known
   end
+  if av then
+    local view, sig = M.view_state(e)
+    local w = s.altw and s.altw[e.unit_number]
+    if w then
+      w.v, w.av = sig, true
+    end
+    if sig ~= known then
+      local p = e.position
+      transport.send_reliable_priority({ t = "avu", l = { { e.unit_number, view or 0 } } },
+        math.floor(p.x / CHUNK), math.floor(p.y / CHUNK))
+    end
+    return sig
+  end
   local icon, arrows, v = M.state(e)
   local w = s.altw and s.altw[e.unit_number]
   if w then
-    w.v = v
+    w.v, w.av = v, nil
   end
   if v ~= known then
     local p = e.position
@@ -635,6 +863,8 @@ local CONTENTS_SHOWN = 4
 local CONTENTS_PER_TICK = 32
 -- A chest's read: its inventory's contents, about a record's worth (budget.lua's units).
 local CONTENTS_PRICE = 2
+-- A tie's slot read (M.top_items) costs a unit per this many slots, rounded up, on top of CONTENTS_PRICE.
+local SLOTS_PER_UNIT = 16
 -- A machine's: its module inventory slot by slot, a lab's packs too.
 local MACHINE_PRICE = 3
 -- The search of the focus square for chests (and for machines), at the start of a round.
@@ -645,9 +875,12 @@ local MOVE_CADENCE_TILES = 4
 -- Module-local counters for tests/probes (never in storage).
 M.counts = { container_scans = 0, machine_scans = 0, rounds = 0 }
 local container_types
+local av_container_types
 local machine_names
+local av_machine_names
+local av_turret_names
 
-local function present_container_types()
+local function present_container_types(av)
   if not container_types then
     local present = {}
     for _, proto in pairs(prototypes.entity) do
@@ -660,7 +893,20 @@ local function present_container_types()
       end
     end
   end
-  return container_types
+  if not av then
+    return container_types
+  end
+  -- With `av` the storage tanks are read too (`af`).
+  if not av_container_types then
+    av_container_types = { table.unpack(container_types) }
+    for _, proto in pairs(prototypes.entity) do
+      if proto.type == "storage-tank" then
+        av_container_types[#av_container_types + 1] = "storage-tank"
+        break
+      end
+    end
+  end
+  return av_container_types
 end
 
 -- The names of the prototypes whose Alt-mode shows modules or science packs, and (`stock`, with
@@ -687,6 +933,104 @@ local function present_machine_names(stock, loco)
     end
   end
   return machine_names[stock and (loco and 3 or 2) or 1]
+end
+
+-- With `av`: the names of the machines whose Alt-mode shows modules or science packs; with `turrets`
+-- (/f3d-perf alt_ammo_fuel) the ammo turrets too (their ammunition, names only).
+local function present_av_machine_names(turrets)
+  if not av_machine_names then
+    av_machine_names, av_turret_names = {}, {}
+    for name, proto in pairs(prototypes.entity) do
+      if SEQUENCE_TYPES[proto.type] and M.sequences(proto) then
+        av_machine_names[#av_machine_names + 1] = name
+        av_turret_names[#av_turret_names + 1] = name
+      elseif proto.type == "ammo-turret" then
+        av_turret_names[#av_turret_names + 1] = name
+      end
+    end
+    table.sort(av_machine_names)
+    table.sort(av_turret_names)
+  end
+  return turrets and av_turret_names or av_machine_names
+end
+
+-- The machines a round reads: those of Alt-mode's modules and packs (`alt_machines`), with `av` the
+-- ones of present_av_machine_names, and its ammo turrets only with `alt_ammo_fuel`.
+local function round_machines(c)
+  if not perf.on("alt_machines") then
+    return {}
+  end
+  if c.av then
+    return present_av_machine_names(perf.on("alt_ammo_fuel"))
+  end
+  return present_machine_names(perf.on("alt_ammo_fuel"), c.lf)
+end
+
+-- The name or [name, quality] of a stack's item (the quality left out when normal); names only when asked.
+local function item_of(name, quality, names_only)
+  if names_only or quality == nil or quality == "normal" then
+    return name
+  end
+  return { name, quality }
+end
+
+-- For a client with `av`: an inventory's slots, every one (0 for an empty one), as the items
+-- item_of makes them.
+local function slot_list(inv, names_only)
+  local out = {}
+  if not inv then
+    return out
+  end
+  for i = 1, #inv do
+    local stack = inv[i]
+    out[i] = stack.valid_for_read and item_of(stack.name, quality_name(stack.quality), names_only) or 0
+  end
+  return out
+end
+
+-- With `av`: a machine's modules (every slot), and its science packs (a lab) or ammunition (a turret),
+-- as lists of slots. Empty lists when it has none of them.
+function M.av_machine_icons(e)
+  local ok_m, mods = pcall(function() return slot_list(e.get_module_inventory(), false) end)
+  local ok_t, third = pcall(function()
+    if e.type == "lab" then
+      return slot_list(e.get_inventory(defines.inventory.lab_input), false)
+    elseif e.type == "ammo-turret" then
+      return slot_list(e.get_inventory(define_of("turret_ammo")), true)
+    end
+    return {}
+  end)
+  return ok_m and mods or {}, ok_t and third or {}
+end
+
+-- Whether a slot list holds an item.
+local function any_item(list)
+  for _, v in ipairs(list) do
+    if v ~= 0 then
+      return true
+    end
+  end
+  return false
+end
+
+-- With `av`, a machine's `am` row: modules 0 when none, the packs or ammunition left out when none;
+-- [unit] when it shows nothing.
+local function av_machine_row(unit, mods, third)
+  local any_m, any_t = any_item(mods), any_item(third)
+  if not any_m and not any_t then
+    return { unit }
+  end
+  local row = { unit, any_m and mods or 0 }
+  if any_t then
+    row[3] = third
+  end
+  return row
+end
+
+-- With `av`: a storage tank's fluid, nil when it is empty.
+function M.tank_fluid(e)
+  local ok, f = pcall(function() return e.get_fluid(1) end)
+  return ok and f and f.name or nil
 end
 
 -- The names of the kinds the chest holds most of (qualities together), most first, ties by name;
@@ -735,8 +1079,108 @@ function M.top_names(inv, n)
   return names
 end
 
--- {on, g}: the client's Alt-mode on (1) or off (0); g, its count of turnings on, comes back in each
+-- The items an inventory holds most of, for a client with `av`: each kind is a name and quality (a
+-- name alone when normal), most first, up to `n`. Kinds with equal counts keep the order of their
+-- first slot. Returns the list and the number of slots read (the work budget pays for them, see
+-- SLOTS_PER_UNIT): slots are read only for the kinds of a tie that starts within the first `n`, and
+-- only up to the last of their first slots.
+function M.top_items(inv, n)
+  if not inv then
+    return nil, 0
+  end
+  local ok_c, list = pcall(function() return inv.get_contents() end)
+  if not (ok_c and type(list) == "table") then
+    return nil, 0
+  end
+  local kinds, order = {}, {}
+  for _, it in pairs(list) do
+    local name = it.name
+    if type(name) ~= "string" then
+      local ok_n, nm = pcall(function() return name.name end)
+      name = ok_n and nm or nil
+    end
+    if type(name) == "string" and (it.count or 0) > 0 then
+      local quality = quality_name(it.quality) or "normal"
+      local key = name .. "@" .. quality
+      local k = kinds[key]
+      if not k then
+        k = { name = name, quality = quality, count = 0, key = key }
+        kinds[key] = k
+        order[#order + 1] = k
+      end
+      k.count = k.count + it.count
+    end
+  end
+  if #order == 0 then
+    return nil, 0
+  end
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    return a.key < b.key
+  end)
+  -- Every kind of a group of equal counts that starts within the first n needs its first slot (the
+  -- group's members beyond n may move up into the first n by it).
+  local need, missing = {}, 0
+  local start = 1
+  while start <= math.min(n, #order) do
+    local stop = start
+    while stop < #order and order[stop + 1].count == order[start].count do
+      stop = stop + 1
+    end
+    if stop > start then
+      for x = start, stop do
+        need[order[x].key] = order[x]
+      end
+      missing = missing + (stop - start + 1)
+    end
+    start = stop + 1
+  end
+  local reads = 0
+  for s = 1, #inv do
+    if missing == 0 then
+      break
+    end
+    reads = s
+    local stack = inv[s]
+    if stack.valid_for_read then
+      local k = need[stack.name .. "@" .. (quality_name(stack.quality) or "normal")]
+      if k and not k.first then
+        k.first = s
+        missing = missing - 1
+      end
+    end
+  end
+  table.sort(order, function(a, b)
+    if a.count ~= b.count then
+      return a.count > b.count
+    end
+    local fa, fb = a.first or math.huge, b.first or math.huge
+    if fa ~= fb then
+      return fa < fb
+    end
+    return a.key < b.key
+  end)
+  local out = {}
+  for i = 1, math.min(n, #order) do
+    out[i] = item_of(order[i].name, order[i].quality, false)
+  end
+  return out, reads
+end
+
+-- The items a chest shows for a client with `av` (M.top_items, its four most), and the slots read for them.
+function M.av_contents(e)
+  local ok, inv = pcall(function() return e.get_inventory(defines.inventory.chest) end)
+  if not ok then
+    return nil, 0
+  end
+  return M.top_items(inv, CONTENTS_SHOWN)
+end
+
+-- {on, g, lf?}: the client's Alt-mode on (1) or off (0); g, its count of turnings on, comes back in each
 -- `ac` so it can tell a late answer to an earlier one. On again starts over: every chest is sent.
+-- A client that asks for views (`av`) gets the items with their qualities, and the storage tanks.
 function M.contents_cmd(cmd)
   local s = storage.f3d
   if tonumber(cmd.on) == 1 then
@@ -745,7 +1189,7 @@ function M.contents_cmd(cmd)
     if perf.on("alt_cadence") and s.altc and s.altc.g == g and s.altc.lf == lf then
       return
     end
-    s.altc = { g = g, sent = {}, msent = {}, due = game.tick, lf = lf }
+    s.altc = { g = g, sent = {}, msent = {}, fsent = {}, due = game.tick, lf = lf, av = M.av() }
   else
     s.altc = nil
   end
@@ -755,7 +1199,7 @@ end
 function M.contents_forget()
   local c = storage.f3d.altc
   if c then
-    c.sent, c.msent, c.round, c.due, c.last_fx, c.last_fy = {}, {}, nil, game.tick, nil, nil
+    c.sent, c.msent, c.fsent, c.round, c.due, c.last_fx, c.last_fy = {}, {}, {}, nil, game.tick, nil, nil
   end
 end
 
@@ -826,11 +1270,11 @@ local function contents_tick()
       return
     end
     local surface = game.get_surface(s.surface_index)
-    local types = present_container_types()
+    local types = present_container_types(c.av)
     if not (surface and surface.valid and #types > 0 and s.focus) then
       return
     end
-    local machines = perf.on("alt_machines") and present_machine_names(perf.on("alt_ammo_fuel"), c.lf) or {}
+    local machines = round_machines(c)
     local f = s.focus
     if not cadence then
       local price = CONTENTS_FIND_PRICE * (#machines > 0 and 2 or 1)
@@ -881,13 +1325,13 @@ local function contents_tick()
       round.si = round.si + 1
       round.find_tick = game.tick
       if step[1] == "container" then
-        local types = present_container_types()
+        local types = present_container_types(c.av)
         if #types > 0 then
           append_unique(round, surface.find_entities_filtered({ area = step[2], type = types }))
           M.counts.container_scans = M.counts.container_scans + 1
         end
       else
-        local machines = perf.on("alt_machines") and present_machine_names(perf.on("alt_ammo_fuel"), c.lf) or {}
+        local machines = round_machines(c)
         if #machines > 0 then
           append_unique(round, surface.find_entities_filtered({ area = step[2], name = machines }))
           M.counts.machine_scans = M.counts.machine_scans + 1
@@ -896,8 +1340,9 @@ local function contents_tick()
     end
   end
   c.msent = c.msent or {}
+  c.fsent = c.fsent or {}
   local searches_done = not round.searches or round.si > #round.searches
-  local out, mout
+  local out, mout, fout
   for _ = 1, CONTENTS_PER_TICK do
     local e = round.list[round.i]
     if e == nil then
@@ -919,6 +1364,13 @@ local function contents_tick()
           mout[#mout + 1] = { unit }
         end
       end
+      for unit in pairs(c.fsent) do
+        if not round.seen[unit] then
+          c.fsent[unit] = nil
+          fout = fout or {}
+          fout[#fout + 1] = { unit }
+        end
+      end
       local interval = CONTENTS_ROUND
       if cadence and (round.moved or 0) >= MOVE_CADENCE_TILES and (round.moved or 0) < (round.r or math.huge) then
         interval = CONTENTS_ROUND_MOVE
@@ -928,8 +1380,9 @@ local function contents_tick()
       M.counts.rounds = M.counts.rounds + 1
       break
     end
-    local chest = not e.valid or CONTAINER_SET[e.type]
-    local price = chest and CONTENTS_PRICE or MACHINE_PRICE
+    local tank = c.av and e.valid and e.type == "storage-tank"
+    local chest = not tank and (not e.valid or CONTAINER_SET[e.type])
+    local price = (chest or tank) and CONTENTS_PRICE or MACHINE_PRICE
     if not budget.can(price, "altc", 0.1) then
       break
     end
@@ -937,9 +1390,27 @@ local function contents_tick()
     round.i = round.i + 1
     local unit = e.valid and e.unit_number
     if unit and s.subs[chunk_key(e.position)] then
-      if chest then
-        local names = M.contents(e)
-        local sig = names and table.concat(names, ",") or nil
+      if tank then
+        local fluid = M.tank_fluid(e)
+        if fluid then
+          round.seen[unit] = true
+        end
+        if fluid ~= c.fsent[unit] then
+          c.fsent[unit] = fluid
+          fout = fout or {}
+          fout[#fout + 1] = fluid and { unit, fluid } or { unit }
+        end
+      elseif chest then
+        local names
+        if c.av then
+          local reads
+          names, reads = M.av_contents(e)
+          -- The slots a tie read, paid after the read (the count isn't known before it).
+          budget.spend(math.ceil((reads or 0) / SLOTS_PER_UNIT), "altc")
+        else
+          names = M.contents(e)
+        end
+        local sig = names and (c.av and items_sig(names) or table.concat(names, ",")) or nil
         if sig then
           round.seen[unit] = true
         end
@@ -947,6 +1418,18 @@ local function contents_tick()
           c.sent[unit] = sig
           out = out or {}
           out[#out + 1] = contents_row(unit, names)
+        end
+      elseif c.av then
+        local mods, third = M.av_machine_icons(e)
+        local sig
+        if any_item(mods) or any_item(third) then
+          sig = items_sig(mods) .. "|" .. items_sig(third)
+          round.seen[unit] = true
+        end
+        if sig ~= c.msent[unit] then
+          c.msent[unit] = sig
+          mout = mout or {}
+          mout[#mout + 1] = av_machine_row(unit, mods, third)
         end
       else
         local modules, packs = M.machine_icons(e)
@@ -969,6 +1452,9 @@ local function contents_tick()
   if mout then
     transport.send_reliable({ t = "am", g = c.g, l = mout })
   end
+  if fout then
+    transport.send_reliable({ t = "af", g = c.g, l = fout })
+  end
 end
 
 -- A few watched machines a tick, a round at most every ROUND_TICKS: those whose icon changed are
@@ -984,7 +1470,8 @@ function M.tick()
   if s.altw_cursor ~= nil and not w[s.altw_cursor] then
     s.altw_cursor = nil -- its entry went (M.recorded): start the round again
   end
-  local out, fa
+  local out, fa, avout
+  local av = M.av()
   for _ = 1, WATCH_PER_TICK do
     if not budget.can(WATCH_PRICE, "alt", 0.1) then
       break
@@ -1005,6 +1492,15 @@ function M.tick()
     if not (e.valid and s.subs[entry.k]) then
       s.altw_dead = s.altw_dead or {}
       s.altw_dead[#s.altw_dead + 1] = unit
+    elseif (entry.av == true) ~= av then
+      -- Kept for the client that asks for its mode (a record of this client makes its own entry).
+    elseif av then
+      local view, v = M.view_state(e)
+      if v ~= entry.v then
+        entry.v = v
+        avout = avout or {}
+        avout[#avout + 1] = { unit, view or 0 }
+      end
     else
       local icon, arrows, v = M.state(e)
       if v ~= entry.v then
@@ -1018,6 +1514,9 @@ function M.tick()
   end
   if out then
     transport.send_reliable({ t = "aiu", l = out, fa = fa })
+  end
+  if avout then
+    transport.send_reliable({ t = "avu", l = avout })
   end
 end
 

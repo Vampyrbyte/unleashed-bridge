@@ -15,6 +15,7 @@ local M = {}
 
 local SLOTS_INTERVAL = 30
 local QUICKBAR_SIZE = 100 -- 10 pages of 10
+local QUICKBAR_ROWS = 4 -- the rows of the quickbar a client can show, each with its own page
 
 -- Character inventories by role, with the defines.inventory name of each.
 local ROLES = {
@@ -60,6 +61,24 @@ end
 local function quality_of(stack)
   local ok, q = pcall(function() return stack.quality.name end)
   return ok and q or "normal"
+end
+
+-- A quality as its name when it is one that isn't normal (a prototype or its name), else nil: what the wire
+-- and the quickbar's qualities keep, where nil is normal.
+local function non_normal(q)
+  if type(q) == "table" then
+    q = q.name
+  end
+  if type(q) == "string" and q ~= "" and q ~= "normal" then
+    return q
+  end
+  return nil
+end
+
+-- The quality a command names: a known quality that isn't normal, else nil (normal, or unknown).
+local function quality_in(q)
+  local name = non_normal(q and tostring(q) or nil)
+  return name and prototypes.quality[name] and name or nil
 end
 
 local function same_item(a, b)
@@ -112,7 +131,8 @@ local function signature(lists)
   return table.concat(parts, ";")
 end
 
--- The main inventory's slot filters (Factorio's middle click): [[slot, item], ...].
+-- The main inventory's slot filters (Factorio's middle click): [[slot, item]], or [slot, item, quality] for a
+-- quality that isn't normal.
 local function filter_list(inventory)
   local out = {}
   local ok, supports = pcall(function() return inventory.supports_filters() end)
@@ -122,25 +142,55 @@ local function filter_list(inventory)
   for i = 1, #inventory do
     local f = inventory.get_filter(i)
     local name = type(f) == "table" and f.name or f
+    local quality = type(f) == "table" and non_normal(f.quality) or nil
     if type(name) == "table" then
       name = name.name
     end
     if type(name) == "string" then
-      out[#out + 1] = { i, name }
+      out[#out + 1] = quality and { i, name, quality } or { i, name }
     end
   end
   return out
 end
 
-local PLANNERS = { blueprint = true, ["blueprint-book"] = true, ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
+-- Whether a stack with an item is a blueprint, a book or a planner, a mod's own too.
+local function is_planner(stack)
+  return stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item
+end
+
+-- The levels of books a held page may be down through (a book in a book in ...).
+local HELD_DEPTH = 8
+
+-- What a hand holds for a stack: a book's active page, followed down through books in books (at most
+-- HELD_DEPTH deep); any other stack itself. Nil when a book has no active page, or it is empty.
+function M.held_of(stack, depth)
+  if not (stack and stack.valid_for_read) then
+    return nil
+  end
+  if not stack.is_blueprint_book then
+    return stack
+  end
+  depth = (depth or 0) + 1
+  if depth > HELD_DEPTH then
+    return nil
+  end
+  local ok, page = pcall(function()
+    return stack.get_inventory(defines.inventory.item_main)[stack.active_index]
+  end)
+  if not (ok and page and page.valid_for_read) then
+    return nil
+  end
+  return M.held_of(page, depth)
+end
 
 -- The icons the player gave each blueprint, book and planner in the main inventory, which Factorio
--- draws over the item: [[slot, [[type, name], ...]], ...] in their order, and a signature of them.
+-- draws over the item: [[slot, [[type, name], ...], item?], ...] in their order, and a signature of them.
+-- A book with no icons of its own has those of its held page, and the page's item name as the third entry.
 local function planner_icons(inventory)
   local out, sig = {}, {}
   for i = 1, #inventory do
     local stack = inventory[i]
-    if stack.valid_for_read and PLANNERS[stack.name] then
+    if stack.valid_for_read and is_planner(stack) then
       local ok, icons = pcall(function() return stack.preview_icons end)
       local list = {}
       for _, icon in pairs(ok and icons or {}) do
@@ -150,13 +200,50 @@ local function planner_icons(inventory)
         end
       end
       table.sort(list, function(a, b) return a[1] < b[1] end)
-      if #list > 0 then
+      local item = nil
+      if #list == 0 and stack.is_blueprint_book then
+        local held = M.held_of(stack)
+        if held then
+          item = held.name
+          local okh, held_icons = pcall(function() return held.preview_icons end)
+          for _, icon in pairs(okh and held_icons or {}) do
+            local signal = icon.signal or {}
+            if signal.name then
+              list[#list + 1] = { icon.index or #list + 1, signal.type or "item", signal.name }
+            end
+          end
+          table.sort(list, function(a, b) return a[1] < b[1] end)
+        end
+      end
+      if #list > 0 or item then
         local pairs_ = {}
         for j, l in ipairs(list) do
           pairs_[j] = { l[2], l[3] }
           sig[#sig + 1] = i .. ":" .. l[2] .. ":" .. l[3]
         end
-        out[#out + 1] = { i, pairs_ }
+        if item then
+          sig[#sig + 1] = i .. ":item:" .. item
+          out[#out + 1] = { i, pairs_, item }
+        else
+          out[#out + 1] = { i, pairs_ }
+        end
+      end
+    end
+  end
+  return out, table.concat(sig, ",")
+end
+
+-- The game's own numbers of the blueprints, planners and books in the main inventory, [[slot, number], ...]: a
+-- number stays its item's when the inventory is sorted, so a window can follow it. Also a signature of them.
+local function planner_numbers(inventory)
+  local out, sig = {}, {}
+  for i = 1, #inventory do
+    local stack = inventory[i]
+    if stack.valid_for_read and is_planner(stack) then
+      local ok, number = pcall(function() return stack.item_number end)
+      if ok and number then
+        out[#out + 1] = { i, number }
+        sig[#sig + 1] = i .. ":" .. number
       end
     end
   end
@@ -175,13 +262,15 @@ local function send_slots(c, s)
   local filters = main and filter_list(main) or {}
   local fsig = {}
   for i, f in ipairs(filters) do
-    fsig[i] = f[1] .. "=" .. f[2]
+    fsig[i] = table.concat(f, "=")
   end
   local icons, isig = {}, ""
+  local numbers, nsig = {}, ""
   if main then
     icons, isig = planner_icons(main)
+    numbers, nsig = planner_numbers(main)
   end
-  local sig = signature(lists) .. "|" .. table.concat(fsig, ",") .. "|" .. isig
+  local sig = signature(lists) .. "|" .. table.concat(fsig, ",") .. "|" .. isig .. "|" .. nsig
   if sig ~= s.slots_sig then
     s.slots_sig = sig
     local msg = { t = "slots", l = lists }
@@ -190,6 +279,9 @@ local function send_slots(c, s)
     end
     if #icons > 0 then
       msg.ic = icons
+    end
+    if #numbers > 0 then
+      msg.num = numbers
     end
     transport.send_reliable_priority(msg)
   end
@@ -201,6 +293,8 @@ end
 local function quickbar()
   local s = storage.f3d
   s.quickbar = s.quickbar or { page = 1, sel = 0, items = {} }
+  -- The qualities (slot -> quality, only those that aren't normal); saves from before qualities have none.
+  s.quickbar.quality = s.quickbar.quality or {}
   return s.quickbar
 end
 
@@ -215,36 +309,83 @@ local function page_and_slot(i)
   return math.ceil(i / 10), (i - 1) % 10 + 1
 end
 
--- The item in the player's slot i, or "" (empty, or something that isn't an item filter).
+-- The item in the player's slot i and its quality (nil for normal): "" and nil when empty, or when it is
+-- something that isn't an item filter.
 local function player_slot(p, i)
   local ok, slot = pcall(p.get_quick_bar_slot, page_and_slot(i))
   if not (ok and slot) then
-    return ""
+    return "", nil
   end
   local ok2, name = pcall(function() return slot.filter and slot.filter.name end)
-  return ok2 and name or ""
+  if not (ok2 and name) then
+    return "", nil
+  end
+  local ok3, quality = pcall(function() return slot.filter.quality end)
+  return name, ok3 and non_normal(quality) or nil
 end
 
+-- The page each of the quickbar's rows shows (`pg`, rows 1 to 4). With a quickbar player the game answers
+-- for every row, shown or not; without one, or where it doesn't answer, a row follows the first row's page.
+local function quickbar_pages(p, page)
+  local pages = {}
+  for row = 1, QUICKBAR_ROWS do
+    local ok, active = false, nil
+    if p then
+      ok, active = pcall(p.get_active_quick_bar_page, row)
+    end
+    pages[row] = (ok and active) or ((page + row - 2) % 10 + 1)
+  end
+  return pages
+end
+
+-- The names, the qualities (nil for normal) and the page of the quickbar, and the page each row shows.
 local function quickbar_state()
   local qb = quickbar()
   local p = quickbar_player()
-  local list = {}
+  local list, quals = {}, {}
   for i = 1, QUICKBAR_SIZE do
-    list[i] = p and player_slot(p, i) or (qb.items[i] or "")
+    if p then
+      list[i], quals[i] = player_slot(p, i)
+    else
+      list[i], quals[i] = qb.items[i] or "", non_normal(qb.quality[i])
+    end
+    if list[i] == "" then
+      quals[i] = nil
+    end
   end
   local page = qb.page
   if p then
     local ok, active = pcall(p.get_active_quick_bar_page, 1)
     page = ok and active or page
   end
-  return list, page
+  return list, quals, page, quickbar_pages(p, page)
+end
+
+-- What the quickbar looks like to the client: when it changes, `qb` is sent again.
+local function quickbar_sig(list, quals, pages, sel)
+  local q = {}
+  for i = 1, QUICKBAR_SIZE do
+    q[i] = quals[i] or ""
+  end
+  return table.concat(list, ",") .. "|" .. table.concat(q, ",") .. "|" .. table.concat(pages, ",") .. "|" .. sel
 end
 
 local function send_quickbar()
   local qb = quickbar()
-  local list, page = quickbar_state()
-  qb.sig = table.concat(list, ",") .. "|" .. page .. "|" .. qb.sel
-  transport.send_reliable_priority({ t = "qb", p = page, sel = qb.sel, held = list[qb.sel] or "", l = list })
+  local list, quals, page, pages = quickbar_state()
+  qb.sig = quickbar_sig(list, quals, pages, qb.sel)
+  -- `lq`: [[slot, quality], ...] for the slots whose item isn't normal quality; absent when there are none.
+  local lq = {}
+  for i = 1, QUICKBAR_SIZE do
+    if quals[i] then
+      lq[#lq + 1] = { i, quals[i] }
+    end
+  end
+  local msg = { t = "qb", p = page, pg = pages, sel = qb.sel, held = list[qb.sel] or "", l = list }
+  if #lq > 0 then
+    msg.lq = lq
+  end
+  transport.send_reliable_priority(msg)
 end
 
 -- The slots now, if they changed (ui_actions.lua's Ctrl+clicks: the client's hand and its sound
@@ -315,11 +456,13 @@ end
 
 -- Factorio's Shift and Ctrl clicks on a slot (LuaPlayer::stack_transfers' four actions): `k`
 -- "stack" (Shift+click: this stack), "half" (Shift+right click: half of it), "all" (Ctrl+click:
--- every stack of the item, or of everything from an empty slot) or "allhalf" (Ctrl+right click:
--- half of each). They go to "the other inventory": from the character to the open screen's entity
--- (wherever the game puts it, like an inserter: fuel to fuel, ingredients to the input), from the
--- screen to the character, or with no screen open between the main inventory and the guns, ammo
--- and armour. With a player playing the character (hybrid mode) the game does it itself.
+-- every stack of the item, or of everything from an empty slot with a screen open) or "allhalf"
+-- (Ctrl+right click: half of each). They go to "the other inventory": from the character to the
+-- open screen's entity (wherever the game puts it, like an inserter: fuel to fuel, ingredients to
+-- the input), from the screen to the character, or with no screen open from the main inventory to
+-- the gun, ammo and armour slots, and what those don't take, and everything else, to the trash.
+-- Back from them, and from the trash, to the main inventory. With a player playing the character
+-- (hybrid mode) the game does it itself, unless its answer is an empty list (nothing moved).
 local XFER_ACTIONS = { stack = "stack_transfer", half = "stack_split", all = "inventory_transfer", allhalf = "inventory_split" }
 local TOOLBELT = { gun = "guns", ammo = "ammo", armor = "armor" }
 
@@ -338,6 +481,49 @@ local function toolbelt_target(c, role, stack)
   local ok, kind = pcall(function() return stack.prototype.type end)
   local to = ok and TOOLBELT[kind]
   return to and character_inventory(c, to) or nil
+end
+
+-- Puts up to `n` of stack `st` into the entity or character `inv`, as much as fits; returns what went
+-- in. The source loses those items. (The character's own inventories use put_slots, which keeps the
+-- items' data.)
+local function put(inv, st, n)
+  local before = st.count
+  local ok, inserted = pcall(function()
+    return inv.insert(n == before and st or { name = st.name, count = n, quality = quality_of(st) })
+  end)
+  if not ok then
+    return 0
+  end
+  -- Inserting a LuaItemStack itself (to keep its spoilage and the like) already takes the
+  -- items out of it in 2.1.23; a table doesn't.
+  if st.valid_for_read and st.count == before then
+    take_from(st, inserted)
+  end
+  return inserted
+end
+
+-- Moves up to `n` of stack `st` into the slots of the character's inventory `inv`: first into slots
+-- with the same item and room, then into empty ones. transfer_stack keeps the item's own data
+-- (spoilage, health...) for each part, which `put` by counts would lose. Returns what moved.
+local function put_slots(inv, st, n)
+  local moved = 0
+  for pass = 1, 2 do
+    for i = 1, #inv do
+      local left = n - moved
+      if left <= 0 or not st.valid_for_read then
+        return moved
+      end
+      local to = inv[i]
+      local fits = (pass == 1 and to.valid_for_read and same_item(to, st)) or (pass == 2 and not to.valid_for_read)
+      if fits then
+        local before = st.count
+        if pcall(function() to.transfer_stack(st, math.min(left, before)) end) then
+          moved = moved + before - (st.valid_for_read and st.count or 0)
+        end
+      end
+    end
+  end
+  return moved
 end
 
 function M.xfer(cmd)
@@ -359,11 +545,12 @@ function M.xfer(cmd)
   end
   local p = puppet.player_of(c)
   if p then
-    local ok, moved = pcall(function()
+    local ok, answer = pcall(function()
       return p.stack_transfers({ source_inventory = from, index = fi, target = (mine and e) or p,
         transfer_type = defines.inventory_actions[XFER_ACTIONS[kind]] })
     end)
-    if ok then
+    -- An empty list: the game moved nothing (a belt has no place in its slots), so the bridge does it below.
+    if ok and not (type(answer) == "table" and next(answer) == nil) then
       changed()
       return
     end
@@ -374,7 +561,8 @@ function M.xfer(cmd)
     if first.valid_for_read then
       slots[1] = fi
     end
-  else
+  elseif first.valid_for_read or e then
+    -- Ctrl+click on an empty slot takes everything, but only into an open screen (nothing otherwise).
     for i = 1, #from do
       local st = from[i]
       if st.valid_for_read and (not first.valid_for_read or same_item(st, first)) then
@@ -386,25 +574,22 @@ function M.xfer(cmd)
   for _, i in ipairs(slots) do
     local st = from[i]
     local n = (kind == "half" or kind == "allhalf") and half_of(st.count) or st.count
-    local dst = (mine and e) or (not mine and c) or nil
-    local inserted = 0
-    local before = st.count
-    local ok = pcall(function()
-      if dst then
-        inserted = dst.insert(n == st.count and st or { name = st.name, count = n, quality = quality_of(st) })
-      else
-        local inv = toolbelt_target(c, role, st)
-        inserted = inv and inv.insert(n == st.count and st or { name = st.name, count = n, quality = quality_of(st) }) or 0
+    local got = 0
+    if mine and e then
+      got = put(e, st, n)
+    elseif not mine then
+      got = put(c, st, n)
+    else
+      local to = toolbelt_target(c, role, st)
+      got = to and put_slots(to, st, n) or 0
+      -- What the gun, ammo or armour slots didn't take goes to the trash (from the main inventory).
+      local rest = math.min(n - got, st.valid_for_read and st.count or 0)
+      local trash = role == "main" and rest > 0 and character_inventory(c, "trash")
+      if trash then
+        got = got + put_slots(trash, st, rest)
       end
-    end)
-    if ok and inserted > 0 then
-      -- Inserting a LuaItemStack itself (to keep its spoilage and the like) already takes the
-      -- items out of it in 2.1.23; a table doesn't.
-      if st.valid_for_read and st.count == before then
-        take_from(st, inserted)
-      end
-      moved = moved + inserted
     end
+    moved = moved + got
   end
   if moved == 0 and #slots > 0 then
     puppet.message(mine and e and "Can't put that in there" or (mine and "Nowhere to put that" or "Inventory full"))
@@ -412,8 +597,8 @@ function M.xfer(cmd)
   changed()
 end
 
--- {i, item}: sets the filter of slot i of the character's main inventory ("" clears it), like
--- Factorio's middle click on a slot.
+-- {i, item, q?}: sets the filter of slot i of the character's main inventory ("" clears it), in quality q
+-- (normal when absent or unknown), like Factorio's middle click on a slot.
 function M.set_filter(cmd)
   local c = puppet.get()
   local main = c and c.get_main_inventory()
@@ -422,11 +607,12 @@ function M.set_filter(cmd)
     return
   end
   local item = tostring(cmd.item or "")
+  local quality = quality_in(cmd.q) or "normal"
   local ok, set = pcall(function()
     if item == "" then
       return main.set_filter(i, nil)
     end
-    return main.set_filter(i, item)
+    return main.set_filter(i, { name = item, quality = quality, comparator = "=" })
   end)
   if not (ok and set ~= false) then
     puppet.message("Can't filter that slot")
@@ -444,7 +630,8 @@ function M.sort(cmd)
   end
 end
 
--- Puts an item in quickbar slot i (1-100), or clears it with "".
+-- {i, item, q?}: puts an item in quickbar slot i (1-100), in quality q (normal when absent or unknown), or
+-- clears it with "".
 function M.qb_set(cmd)
   local qb = quickbar()
   local i = math.floor(tonumber(cmd.i) or 0)
@@ -452,16 +639,20 @@ function M.qb_set(cmd)
   if i < 1 or i > QUICKBAR_SIZE or (item ~= "" and not prototypes.item[item]) then
     return
   end
+  local quality = item ~= "" and quality_in(cmd.q) or nil
   local p = quickbar_player()
   if p then
     local page, slot = page_and_slot(i)
-    -- The filter is required but may be nil (clears the slot).
-    local ok, err = pcall(p.set_quick_bar_slot, page, slot, item ~= "" and item or nil)
+    -- The filter is required but may be nil (clears the slot). The game takes a table as a whole quickbar slot
+    -- (QuickBarSlot), so it needs its type; a bare {name, quality} is refused.
+    local filter = item ~= "" and { type = "filter", filter = { name = item, quality = quality or "normal" } } or nil
+    local ok, err = pcall(p.set_quick_bar_slot, page, slot, filter)
     if not ok then
       puppet.message("Can't set the quickbar: " .. tostring(err))
     end
   else
     qb.items[i] = item ~= "" and item or nil
+    qb.quality[i] = quality
   end
   send_quickbar()
 end
@@ -477,15 +668,19 @@ function M.qb_sel(cmd)
   end
 end
 
--- Shows quickbar page p (1-10).
+-- Shows quickbar page p (1-10) on row r (1 to 4, the first when absent). Only the first row's page is
+-- the bridge's own; the other rows change with a quickbar player only, as the game's rows do.
 function M.qb_page(cmd)
   local qb = quickbar()
   local p = math.floor(tonumber(cmd.p) or 0)
-  if p >= 1 and p <= QUICKBAR_SIZE / 10 then
-    qb.page = p
-    local player = quickbar_player()
+  local row = math.floor(tonumber(cmd.r) or 1)
+  local player = quickbar_player()
+  if p >= 1 and p <= QUICKBAR_SIZE / 10 and row >= 1 and row <= QUICKBAR_ROWS and (row == 1 or player) then
+    if row == 1 then
+      qb.page = p
+    end
     if player then
-      pcall(player.set_active_quick_bar_page, 1, p)
+      pcall(player.set_active_quick_bar_page, row, p)
     end
     send_quickbar()
   end
@@ -499,13 +694,19 @@ function M.tick()
     send_slots(c, storage.f3d)
     -- In hybrid mode the player can change the quickbar in the Factorio window too.
     if quickbar_player() then
-      local list, page = quickbar_state()
+      local list, quals, _, pages = quickbar_state()
       local qb = quickbar()
-      if table.concat(list, ",") .. "|" .. page .. "|" .. qb.sel ~= qb.sig then
+      if quickbar_sig(list, quals, pages, qb.sel) ~= qb.sig then
         send_quickbar()
       end
     end
   end
+end
+
+-- The slots again, also when nothing changed: a click that was refused is answered too.
+function M.resend_slots(c)
+  storage.f3d.slots_sig = nil
+  send_slots(c, storage.f3d)
 end
 
 -- After a handshake: everything again for the new client.
