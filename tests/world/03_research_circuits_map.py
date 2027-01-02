@@ -1875,10 +1875,10 @@ lb_clear(F.game_blueprints)
 lb_clear(F.my_blueprints)
 # The game's library: a blueprint, a book with no icons of its own whose active place is a book (no icons) with a planner.
 F.game_blueprints[1] = lb_make("blueprint", "Lib one", "0FAKE|blueprint|Lib one|transport-belt", description="Lib desc")
-lb_book = lb_make("blueprint-book", "Lib book", "0FAKE|blueprint-book|Lib book|", lb_none, active=3)
+lb_book = lb_make("blueprint-book", "Lib book", "0FAKE|blueprint-book|Lib book|", lb_none, active=3, description="Book desc")
 lb_book.contents[1] = lb_make("blueprint", "Inner", "0FAKE|blueprint|Inner|", lb_none, setup=False)
 lb_deep = lb_make("blueprint-book", "Deep", "0FAKE|blueprint-book|Deep|", lb_none)
-lb_deep.contents[1] = lb_make("deconstruction-planner", "Deep planner", "0FAKE|deconstruction-planner|Deep planner|", lb_iron)
+lb_deep.contents[1] = lb_make("deconstruction-planner", "Deep planner", "0FAKE|deconstruction-planner|Deep planner|", lb_iron, description="Planner desc")
 lb_book.contents[3] = lb_deep
 F.game_blueprints[2] = lb_book
 # The owner: no owner first (the empty shelf, and a book's active place falls back to 1), then the player, with no records.
@@ -1943,6 +1943,10 @@ slots_before_garbage = lb_slots()
 send({"t": "bk_take", "q": 395, "i": -3, "pt": [4], "k": 1})
 check(lb_slots() == slots_before_garbage and F.game_blueprints[4] is not None,
       "LB0 bk_take k 1 of a string that doesn't import: no slot is used, the record stays")
+# A preview (its contents haven't come yet) isn't taken, though it has a string.
+F.game_blueprints[4] = lb_make("blueprint", "Preview", "0FAKE|blueprint|Preview|transport-belt", preview=True)
+send({"t": "bk_take", "q": 404, "i": -3, "pt": [4], "k": 1})
+check(lb_slots() == slots_before_garbage, "LB0 bk_take k 1 of a preview: no slot is used")
 F.game_blueprints[3] = None
 F.game_blueprints[4] = None
 # bp_put with rec 1: with `to` the copy goes into an empty slot (kept no more).
@@ -2126,14 +2130,14 @@ check(lb_bkw(372) and lb_bkw(372)[0]["l"] == [] and lb_bkw(372)[0].get("size") =
       f"LB0 bk_open -2 with an owner and no records: size 0, not no: {lb_bkw(372)}")
 check(lb_bkw(373) and lb_bkw(373)[0].get("a") == 0 and lb_bkw(373)[0].get("size") == 2 and "name" not in lb_bkw(373)[0]
       and lb_rows(373) == [[1, "blueprint", "Lib one", "Lib desc", [[1, "item", "transport-belt"]], 1],
-                           [2, "blueprint-book", "Lib book", "", [[1, "item", "iron-plate"]], 1]],
+                           [2, "blueprint-book", "Lib book", "Book desc", [[1, "item", "iron-plate"]], 1]],
       f"LB0 bk_open -3: its records by place, the book's icons from its active pages (two deep): {lb_rows(373)}")
-check(lb_bkw(374) and lb_bkw(374)[0].get("name") == "Lib book" and lb_bkw(374)[0].get("a") == 3
+check(lb_bkw(374) and lb_bkw(374)[0].get("name") == "Lib book" and lb_bkw(374)[0].get("text") == "Book desc" and lb_bkw(374)[0].get("a") == 3
       and lb_bkw(374)[0].get("size") == 3 and "ic" not in lb_bkw(374)[0]
       and lb_rows(374) == [[1, "blueprint", "Inner", "", [], 0], [3, "blueprint-book", "Deep", "", [[1, "item", "iron-plate"]], 1]],
       f"LB0 bk_open -3 path [2]: the book with its active place, its size (sparse, 3) and its places: {lb_bkw(374)}")
 check(lb_bkw(375) and lb_bkw(375)[0].get("name") == "Deep" and lb_bkw(375)[0].get("a") == 1 and lb_bkw(375)[0].get("size") == 1
-      and lb_rows(375) == [[1, "deconstruction-planner", "Deep planner", "", [[1, "item", "iron-plate"]], 1]],
+      and lb_rows(375) == [[1, "deconstruction-planner", "Deep planner", "Planner desc", [[1, "item", "iron-plate"]], 1]],
       f"LB0 bk_open -3 path [2, 3]: a book in a book: {lb_bkw(375)}")
 refused = [376, 377, 378, 379, 380, 381, 382, 384]
 check(all(lb_bkw(q) and lb_bkw(q)[0].get("no") == 1 and lb_before_msg(q) != "msg" for q in refused),

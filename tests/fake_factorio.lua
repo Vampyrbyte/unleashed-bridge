@@ -5687,18 +5687,21 @@ function F.import(data)
 end
 
 -- A blueprint library record (LuaRecord) holding an exchange string. opts (all optional): `name` (the item, the type
--- by default), `description`, `icons` (preview_icons), `setup` false for a blueprint that isn't set up, and for a book
--- `active` (its active place). A book's places are its `contents` (sparse, filled by the test); `contents_size` is
+-- by default), `description`, `icons` (preview_icons), `setup` false for a blueprint that isn't set up, `preview` true
+-- for one not synchronised yet, and for a book `active` (its active place). A book's places are its `contents` (sparse, filled by the test); `contents_size` is
 -- the last place used, and get_active_index needs a player, as the game's does.
 function F.make_record(type_name, label, data, opts)
   opts = opts or {}
   local active = opts.active or 1
   local record = {
-    type = type_name, name = opts.name or type_name, label = label, description = opts.description or "",
+    type = type_name, name = opts.name or type_name, label = label, is_preview = opts.preview == true,
     export_record = function() return data end,
     preview_icons = opts.icons or { { signal = { type = "item", name = "transport-belt" }, index = 1 } },
     is_blueprint_setup = function() return opts.setup ~= false end,
   }
+  -- The game names the description by the record's type, and reading another type's field is an error.
+  local planner = type_name == "deconstruction-planner" or type_name == "upgrade-planner"
+  record[planner and "planner_description" or "blueprint_description"] = opts.description or ""
   if type_name == "blueprint-book" then
     record.contents = {}
     record.get_active_index = function(player)

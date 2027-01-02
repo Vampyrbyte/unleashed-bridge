@@ -841,9 +841,10 @@ local function record_for(i, pt)
   return rec
 end
 
--- The exchange string of a record, or nil when it can't be had (nothing there, an error, or an empty string).
+-- The exchange string of a record, or nil when it can't be had (nothing there, a preview whose contents haven't come
+-- from its player yet, an error, or an empty string).
 local function record_string(rec)
-  if not rec then
+  if not rec or record_key(rec, "is_preview") then
     return nil
   end
   local ok, data = pcall(function() return rec.export_record() end)
@@ -1778,9 +1779,14 @@ end
 -- The shelves' windows. A record is read with record_key, and its icons, places and active place are read as a
 -- book's are, but from the record: page_icons and held_of read stacks only.
 
+-- A record's whole description: a blueprint's and a book's, or a planner's; nil when none.
+local function record_description(rec)
+  return record_key(rec, "blueprint_description") or record_key(rec, "planner_description")
+end
+
 -- A record's description ("" when none), cut as a page's is.
 local function record_text(rec)
-  local text = record_key(rec, "description")
+  local text = record_description(rec)
   return type(text) == "string" and cut_text(text) or ""
 end
 
@@ -1855,7 +1861,7 @@ end
 local function record_head(book, owner)
   return {
     name = record_key(book, "label"),
-    text = record_key(book, "description"),
+    text = record_description(book),
     ic = window_icons(book),
     a = record_active(book, owner),
     size = record_size(book),
