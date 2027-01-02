@@ -13,7 +13,7 @@ IMMEDIATE = {"me", "mv", "bi", "ih", "ie", "gi", "sky", "msg", "gui", "hp", "tf"
              "mnd", "pku", "rpatch", "ext", "pols", "lodm", "lodr", "lod"}
 CLIENT = {
     "alt", "altc", "bfar", "blueprint", "bonuses", "bp_del", "bp_get", "bp_look", "bp_lib", "bp_page", "bp_put", "bp_rec",
-    "bp_open", "bp_save", "bp_set", "pl_copy", "pl_open", "pl_set", "bk_open", "bk_label", "bk_page", "bk_take", "bk_put",
+    "bp_open", "bp_save", "bp_set", "pl_copy", "pl_open", "pl_set", "bk_new", "bk_open", "bk_label", "bk_page", "bk_take", "bk_put",
     "bre", "budget", "build", "bye", "cancel_craft", "chat", "close", "cmd", "copy", "craft", "decon", "drive",
     "drop", "enter", "eq_move", "eq_put", "eq_take", "eq_toggle", "ext", "fast", "flip", "flush", "focus", "gfx",
     "gun", "hello", "hinfo", "inv_filter", "land", "lnet", "lnets", "lod_sub", "lpad", "map", "mine", "mine_stop",

@@ -837,6 +837,7 @@ handlers.bp_put = planners.put
 handlers.pl_open = planners.planner_open
 handlers.pl_set = planners.planner_set
 handlers.pl_copy = planners.planner_copy
+handlers.bk_new = planners.book_new
 handlers.bk_open = planners.book_open
 handlers.bk_label = planners.book_label
 handlers.bk_page = planners.book_page

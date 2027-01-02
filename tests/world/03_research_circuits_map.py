@@ -2183,12 +2183,82 @@ for i in range(1, size + 1):
         inv[i].clear()
 take()
 
+# SB0: bk_new makes a new, empty book in the library stack (the shortcut bar's book button). The state is checked here,
+# the answers after the tick below (nb_msgs, the one the parts of bp_set wait for), so these steps add no tick.
+nb_size = lua.eval("function(b) return #b.get_inventory(defines.inventory.item_main) end")
+nb_books = lambda: [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].name == "blueprint-book"]
+send({"t": "bp_del", "i": -1})
+nb_books_before = nb_books()
+send({"t": "bk_new", "q": 410, "item": "blueprint-book"})
+check(bpx_lib().name == "blueprint-book" and nb_size(bpx_lib()) == 0 and g.storage.f3d.lib_keep is None
+      and g.storage.f3d.lib_from is None and nb_books() == nb_books_before,
+      "SB0 bk_new: a new, empty book in the library stack, not kept, and the inventory as it was")
+send({"t": "bp_put"})
+check(not bpx_lib().valid_for_read and nb_books() == nb_books_before,
+      "SB0 bp_put with no `to` clears the new book, and the inventory has no more books")
+nb_slot = next(i for i in range(1, size + 1) if not inv[i].valid_for_read)
+send({"t": "bk_new", "q": 411, "item": "blueprint-book"})
+send({"t": "bp_put", "to": nb_slot, "rec": 1})
+check(inv[nb_slot].valid_for_read and inv[nb_slot].name == "blueprint-book" and not bpx_lib().valid_for_read
+      and g.storage.f3d.lib_keep is None, "SB0 bp_put `to` an empty slot with rec 1 puts the new book there")
+inv[nb_slot].clear()
+# A kept stack in the library stack goes into the inventory first; the new book is then in the library stack.
+bpx_lib().set_stack(lua.table_from({"name": "blueprint", "count": 1}))
+g.storage.f3d.lib_keep = True
+g.storage.f3d.lib_from = None
+nb_bp_before = [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].name == "blueprint"]
+send({"t": "bk_new", "q": 412, "item": "blueprint-book"})
+nb_kept = [i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].name == "blueprint" and i not in nb_bp_before]
+check(len(nb_kept) == 1 and bpx_lib().name == "blueprint-book" and g.storage.f3d.lib_keep is None,
+      f"SB0 bk_new over a kept stack: that stack goes into the inventory first: {nb_kept}")
+for i in nb_kept:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+# An iron plate and no item at all are refused, and the library stack stays as it was.
+bpx_lib().set_stack(lua.table_from({"name": "deconstruction-planner", "count": 1}))
+g.storage.f3d.lib_keep = True
+send({"t": "bk_new", "q": 413, "item": "iron-plate"})
+send({"t": "bk_new", "q": 414})
+check(bpx_lib().name == "deconstruction-planner" and g.storage.f3d.lib_keep is True,
+      "SB0 bk_new with an iron plate or no item: refused, and the library stack stays as it was")
+# A kept stack with a full inventory: refused, and the stack stays in the library stack.
+nb_filled = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        nb_filled.append(i)
+send({"t": "bk_new", "q": 416, "item": "blueprint-book"})
+check(bpx_lib().name == "deconstruction-planner" and g.storage.f3d.lib_keep is True,
+      "SB0 bk_new with a full inventory: refused, and the kept stack stays in the library stack")
+for i in nb_filled:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+
 # bp_set: a new one in the inventory, in parts; the cursor's library stack (-1)
 data = "0FAKE|blueprint|From the library|transport-belt,wooden-chest"
 send({"t": "bp_set", "q": 3, "i": 0, "id": 41, "part": 2, "parts": 2, "d": data[20:]})
 send({"t": "bp_set", "q": 3, "i": 0, "id": 41, "part": 1, "parts": 2, "d": data[:20]})
 tick(2)
-ok = of_type(take(), "bp_ok")
+nb_msgs = take()
+ok = of_type(nb_msgs, "bp_ok")
+# SB0: the answers of bk_new above, from this tick (they come before the bp_set answers).
+nb_ok = lambda q: [m for m in of_type(nb_msgs, "bp_ok") if m["q"] == q]
+nb_next = lambda q: nb_msgs[nb_msgs.index(nb_ok(q)[0]) + 1] if nb_ok(q) else {}
+check(len(nb_ok(410)) == 1 and nb_ok(410)[0]["i"] == -1 and nb_ok(410)[0]["item"] == "blueprint-book" and "no" not in nb_ok(410)[0]
+      and nb_next(410).get("t") == "clip" and nb_next(410).get("i") == -1,
+      f"SB0 bk_new answers bp_ok with i -1 and the item, then the hand as look does: {nb_ok(410)}")
+check(len(nb_ok(411)) == 1 and nb_ok(411)[0]["item"] == "blueprint-book" and "no" not in nb_ok(411)[0],
+      f"SB0 bk_new answers bp_ok for a new book, too: {nb_ok(411)}")
+check(len(nb_ok(412)) == 1 and nb_ok(412)[0]["item"] == "blueprint-book" and "no" not in nb_ok(412)[0],
+      f"SB0 bk_new over a kept stack answers bp_ok: {nb_ok(412)}")
+check(len(nb_ok(413)) == 1 and nb_ok(413)[0].get("no") == 1 and nb_ok(413)[0]["i"] == -1 and nb_ok(413)[0]["item"] == ""
+      and len(nb_ok(414)) == 1 and nb_ok(414)[0].get("no") == 1
+      and sum(m["text"] == "That isn't a blueprint book" for m in of_type(nb_msgs, "msg")) == 2,
+      f"SB0 bk_new with an iron plate or no item: bp_ok no 1 and the message: {nb_ok(413)} {nb_ok(414)}")
+check(len(nb_ok(416)) == 1 and nb_ok(416)[0].get("no") == 1 and nb_ok(416)[0]["i"] == -1
+      and any(m["text"] == "Inventory full" for m in of_type(nb_msgs, "msg"))
+      and nb_next(416).get("t") == "clip" and nb_next(416).get("i") == -1,
+      f"SB0 bk_new refused by a full inventory: the message, bp_ok no 1, then the hand: {nb_ok(416)}")
 check(ok and ok[-1]["q"] == 3 and ok[-1]["item"] == "blueprint" and inv[ok[-1]["i"]].valid_for_read
       and inv[ok[-1]["i"]].export_stack().startswith("0FAKE|blueprint|From the library"),
       f"bp_set in parts makes a new blueprint in the inventory and says which slot: {ok}")

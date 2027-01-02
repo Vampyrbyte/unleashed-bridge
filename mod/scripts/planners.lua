@@ -1659,6 +1659,32 @@ function M.planner_copy(cmd)
   end
 end
 
+-- {q, item}: the shortcut bar's book button: a new, empty blueprint book of the item `item` goes into the library
+-- stack. It isn't kept, so letting go of it clears it, as a copy of a library record is. Without a book item the
+-- library stack stays (`bp_ok` no 1 with a message). A kept stack the inventory can't take stays too (see put_away).
+function M.book_new(cmd)
+  local c = puppet.get()
+  if not c then
+    return
+  end
+  local q = math.floor(tonumber(cmd.q) or 0)
+  local item = tostring(cmd.item or "")
+  local proto = prototypes.item[item]
+  if not (proto and proto.type == "blueprint-book") then
+    return save_refused(q, -1, "That isn't a blueprint book")
+  end
+  if not put_away(c) then
+    save_refused(q, -1)
+    return look_at(c, -1)
+  end
+  cursor_stack().set_stack({ name = item })
+  storage.f3d.lib_keep = nil
+  storage.f3d.lib_from = nil
+  puppet.send_inventory_now()
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = item })
+  look_at(c, -1)
+end
+
 ---------------------------------------------------------------------------------------------
 -- The blueprint book's window (bk_open, bk_label, bk_page, bk_take, bk_put): the book's name, description and
 -- icons, and its pages as `bkw`. A page is named by the main slot `i` and `pt`, the places down to it.

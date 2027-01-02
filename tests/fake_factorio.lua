@@ -790,6 +790,7 @@ end
 for _, n in pairs({ "blueprint", "deconstruction-planner", "upgrade-planner", "blueprint-book" }) do
   item_protos[n] = { name = n, place_result = nil }
 end
+item_protos["blueprint-book"].type = "blueprint-book"
 item_protos["wooden-chest"] = { name = "wooden-chest", place_result = entity_protos["wooden-chest"] }
 item_protos["small-electric-pole"] = { name = "small-electric-pole", place_result = entity_protos["small-electric-pole"] }
 item_protos["big-electric-pole"] = { name = "big-electric-pole", place_result = entity_protos["big-electric-pole"] }
