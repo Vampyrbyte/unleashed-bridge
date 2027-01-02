@@ -1848,6 +1848,164 @@ for i in st_used + [st_book]:
     inv[i].clear()
 for i in (pw_d, pw_u, pw_plate, pw_r):
     inv[i].clear()
+# LB0: the library's shelves, read only. -2 is "My blueprints" (the owner's records), -3 "Game blueprints". A shelf is a book
+# that can't be changed: bk_open answers its records (a path into a record book too), bp_get exports a record, bk_take copies
+# one (the record stays: into the hand, or with k 1 into the inventory) and bp_put with rec 1 puts the copy in a slot. Every
+# other command with -2 or -3 changes nothing. The sends are made here and their answers are read after the tick below
+# (lb_bkw and the rest), so these steps add no tick. The owner is set for the steps that need one, and put back after them.
+lb_owner = (g.storage.f3d.owner_checked, g.storage.f3d.owner_index)
+lb_clear = lua.eval("function(t) for k in pairs(t) do t[k] = nil end end")
+lb_list = lua.eval("function(t) local out = {} for k, r in pairs(t) do out[#out + 1] = k .. ':' .. tostring(r.label) end return table.concat(out, ',') end")
+lb_iron = lua.eval('{{signal = {type = "item", name = "iron-plate"}, index = 1}}')
+lb_none = lua.table_from({})
+lb_occupied = [i for i in range(1, size + 1) if inv[i].valid_for_read]
+lb_slots = lambda: [(i, inv[i].name) for i in range(1, size + 1) if inv[i].valid_for_read]
+lb_free = lambda: next(i for i in range(1, size + 1) if not inv[i].valid_for_read)
+lb_make = lambda kind, label, data, icons=None, **opts: F.make_record(kind, label, data, lb_opts(icons, opts))
+
+
+def lb_opts(icons, opts):
+    o = lua.table_from(opts)
+    if icons is not None:
+        o["icons"] = icons
+    return o
+
+
+lb_clear(F.game_blueprints)
+lb_clear(F.my_blueprints)
+# The game's library: a blueprint, a book with no icons of its own whose active place is a book (no icons) with a planner.
+F.game_blueprints[1] = lb_make("blueprint", "Lib one", "0FAKE|blueprint|Lib one|transport-belt", description="Lib desc")
+lb_book = lb_make("blueprint-book", "Lib book", "0FAKE|blueprint-book|Lib book|", lb_none, active=3)
+lb_book.contents[1] = lb_make("blueprint", "Inner", "0FAKE|blueprint|Inner|", lb_none, setup=False)
+lb_deep = lb_make("blueprint-book", "Deep", "0FAKE|blueprint-book|Deep|", lb_none)
+lb_deep.contents[1] = lb_make("deconstruction-planner", "Deep planner", "0FAKE|deconstruction-planner|Deep planner|", lb_iron)
+lb_book.contents[3] = lb_deep
+F.game_blueprints[2] = lb_book
+# The owner: no owner first (the empty shelf, and a book's active place falls back to 1), then the player, with no records.
+g.storage.f3d.owner_checked = True
+g.storage.f3d.owner_index = None
+send({"t": "bk_open", "q": 370, "i": -2})
+send({"t": "bk_open", "q": 371, "i": -3, "pt": [2]})
+g.storage.f3d.owner_index = 1
+# No player is in the fake at this point, so the owner is a stand-in with the library (only `blueprints` is read).
+F.players_by[1] = lua.eval("function(records) return { index = 1, name = 'owner', blueprints = records } end")(F.my_blueprints)
+send({"t": "bk_open", "q": 372, "i": -2})
+send({"t": "bk_open", "q": 373, "i": -3})
+send({"t": "bk_open", "q": 374, "i": -3, "pt": [2]})
+send({"t": "bk_open", "q": 375, "i": -3, "pt": [2, 3]})
+send({"t": "bk_open", "q": 376, "i": -3, "pt": [2, 2]})
+send({"t": "bk_open", "q": 377, "i": -3, "pt": [1]})
+send({"t": "bk_open", "q": 378, "i": -3, "pt": [1, 1]})
+send({"t": "bk_open", "q": 379, "i": -3, "pt": [2, 3, 1]})
+send({"t": "bk_open", "q": 380, "i": -3, "pt": [9]})
+send({"t": "bk_open", "q": 381, "i": -3, "pt": "2"})
+send({"t": "bk_open", "q": 382, "i": -3, "pt": [2, 3, 1, 1, 1, 1, 1, 1, 1]})
+# My blueprints: two records, the second a planner with an icon of its own.
+F.my_blueprints[1] = lb_make("blueprint", "Mine one", "0FAKE|blueprint|Mine one|transport-belt")
+F.my_blueprints[2] = lb_make("deconstruction-planner", "Mine planner", "0FAKE|deconstruction-planner|Mine planner|", lb_iron)
+send({"t": "bk_open", "q": 383, "i": -2})
+send({"t": "bk_open", "q": 384, "i": -2, "pt": [1]})
+send({"t": "bp_get", "q": 385, "i": -3, "pt": [1]})
+send({"t": "bp_get", "q": 386, "i": -3, "pt": [2, 3, 1]})
+send({"t": "bp_get", "q": 387, "i": -3})
+send({"t": "bp_get", "q": 388, "i": -3, "pt": [5]})
+send({"t": "bp_get", "q": 389, "i": -2, "pt": [1]})
+# bk_take k 0 with an empty hand: a copy in the hand, kept by nothing, the record where it was.
+send({"t": "bp_del", "i": -1})
+send({"t": "bk_take", "q": 390, "i": -3, "pt": [1], "k": 0})
+check(bpx_lib().valid_for_read and bpx_lib().label == "Lib one" and g.storage.f3d.lib_keep is None
+      and g.storage.f3d.lib_from is None and F.game_blueprints[1].label == "Lib one",
+      "LB0 bk_take of a shelf's record into an empty hand: a copy, not kept, and the record stays where it is")
+# With a kept blueprint in the hand it goes to the inventory first, and the copy of the planner comes in its place.
+bpx_lib().set_stack(lua.table_from({"name": "blueprint", "count": 1}))
+bpx_lib().label = "Kept by hand"
+g.storage.f3d.lib_keep = True
+send({"t": "bk_take", "q": 391, "i": -3, "pt": [2, 3, 1], "k": 0})
+check(any(inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Kept by hand" for i in range(1, size + 1))
+      and bpx_lib().name == "deconstruction-planner" and bpx_lib().label == "Deep planner" and g.storage.f3d.lib_keep is None,
+      "LB0 bk_take k 0 over a kept blueprint: that one goes to the inventory, and the copy of the planner is in the hand")
+# k 1: a copy into the first empty slot; the hand is not touched.
+send({"t": "bk_take", "q": 392, "i": -2, "pt": [1], "k": 1})
+check(len([i for i in range(1, size + 1) if inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Mine one"]) == 1
+      and F.my_blueprints[1].label == "Mine one" and bpx_lib().name == "deconstruction-planner",
+      "LB0 bk_take k 1: a copy of the record in the first empty slot, the record and the hand as they were")
+# k 2 is refused for a shelf, as an unknown k is.
+send({"t": "bk_take", "q": 393, "i": -3, "pt": [1], "k": 2})
+check(bpx_lib().name == "deconstruction-planner" and F.game_blueprints[1].label == "Lib one",
+      "LB0 bk_take k 2 on a shelf changes nothing")
+# A record that can't be exported, and one whose string doesn't import: the hand is left empty, and the slots too.
+F.game_blueprints[3] = lb_make("blueprint", "Broken", None)
+F.game_blueprints[4] = lb_make("blueprint", "Garbage", "garbage")
+send({"t": "bk_take", "q": 394, "i": -3, "pt": [3], "k": 0})
+check(not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None and F.game_blueprints[3] is not None,
+      "LB0 bk_take k 0 of a record that can't be exported: the hand is left empty, the record stays")
+slots_before_garbage = lb_slots()
+send({"t": "bk_take", "q": 395, "i": -3, "pt": [4], "k": 1})
+check(lb_slots() == slots_before_garbage and F.game_blueprints[4] is not None,
+      "LB0 bk_take k 1 of a string that doesn't import: no slot is used, the record stays")
+F.game_blueprints[3] = None
+F.game_blueprints[4] = None
+# bp_put with rec 1: with `to` the copy goes into an empty slot (kept no more).
+send({"t": "bk_take", "q": 396, "i": -3, "pt": [1], "k": 0})
+lb_slot = lb_free()
+send({"t": "bp_put", "to": lb_slot, "rec": 1})
+check(inv[lb_slot].valid_for_read and inv[lb_slot].label == "Lib one" and not bpx_lib().valid_for_read
+      and g.storage.f3d.lib_keep is None and g.storage.f3d.lib_from is None and F.game_blueprints[1].label == "Lib one",
+      "LB0 bp_put rec 1 to an empty slot: the copy is in the slot, and the hand and the record are as they were")
+# ... and over a blueprint in the slot the two are swapped: what came out is kept, and `bp_put` alone puts it away.
+send({"t": "bk_take", "q": 397, "i": -2, "pt": [1], "k": 0})
+lb_swap = bpx_put("blueprint")
+inv[lb_swap].label = "Swapped"
+send({"t": "bp_put", "to": lb_swap, "rec": 1})
+check(inv[lb_swap].label == "Mine one" and bpx_lib().label == "Swapped" and g.storage.f3d.lib_keep is True
+      and g.storage.f3d.lib_from is None,
+      "LB0 bp_put rec 1 over a blueprint: the copy is in the slot, the blueprint that came out is kept")
+send({"t": "bp_put"})
+check(not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None
+      and any(inv[i].valid_for_read and inv[i].is_blueprint and inv[i].label == "Swapped" for i in range(1, size + 1)),
+      "LB0 the kept blueprint from the swap goes into the inventory with bp_put")
+# rec 1 without `to` changes nothing: the copy is cleared as any other copy is.
+send({"t": "bk_take", "q": 398, "i": -3, "pt": [1], "k": 0})
+send({"t": "bp_put", "rec": 1})
+check(not bpx_lib().valid_for_read and g.storage.f3d.lib_keep is None and F.game_blueprints[1].label == "Lib one",
+      "LB0 bp_put rec 1 without to: the copy is cleared, the record stays")
+# A full inventory refuses the hand's put-away: the kept blueprint stays in the hand.
+lb_full = []
+for i in range(1, size + 1):
+    if not inv[i].valid_for_read:
+        inv[i].set_stack(lua.table_from({"name": "iron-plate", "count": 1}))
+        lb_full.append(i)
+bpx_lib().set_stack(lua.table_from({"name": "blueprint", "count": 1}))
+bpx_lib().label = "Kept full"
+g.storage.f3d.lib_keep = True
+send({"t": "bk_take", "q": 399, "i": -3, "pt": [1], "k": 0})
+check(bpx_lib().label == "Kept full" and g.storage.f3d.lib_keep is True and F.game_blueprints[1].label == "Lib one",
+      "LB0 bk_take k 0 with a full inventory: refused, the kept blueprint stays in the hand, the record stays")
+for i in lb_full:
+    inv[i].clear()
+send({"t": "bp_del", "i": -1})
+# Nothing changes in a shelf for the commands that would write: bk_put, bk_label, bp_del, bp_save and bp_set.
+lb_spare = bpx_put("blueprint")
+inv[lb_spare].label = "Spare"
+lb_before = (lb_list(F.game_blueprints), lb_list(F.my_blueprints), lb_slots(), g.storage.f3d.lib_keep)
+send({"t": "bk_put", "q": 400, "i": -3, "n": 1, "s": lb_spare})
+send({"t": "bk_label", "q": 401, "i": -2, "name": "Changed", "text": "Changed", "ic": [[1, "item", "iron-plate"]]})
+send({"t": "bk_label", "q": 402, "i": -3, "name": "Changed", "text": "Changed", "ic": [[1, "item", "iron-plate"]]})
+send({"t": "bp_del", "i": -3})
+send({"t": "bp_del", "i": -2})
+send({"t": "bp_save", "q": 403, "i": -3, "ic": [[1, "item", "iron-plate"]], "name": "Changed", "text": "Changed"})
+send({"t": "bp_set", "q": 404, "i": -2, "s": "0FAKE|blueprint|Set|transport-belt"})
+lb_after = (lb_list(F.game_blueprints), lb_list(F.my_blueprints), lb_slots(), g.storage.f3d.lib_keep)
+check(lb_before == lb_after and inv[lb_spare].label == "Spare",
+      f"LB0 bk_put, bk_label, bp_del and bp_save with -2 or -3, and bp_set with -2, change nothing: {lb_after}")
+send({"t": "bp_del", "i": -1})
+for i in range(1, size + 1):
+    if i not in lb_occupied and inv[i].valid_for_read:
+        inv[i].clear()
+lb_clear(F.game_blueprints)
+lb_clear(F.my_blueprints)
+g.storage.f3d.owner_checked, g.storage.f3d.owner_index = lb_owner
+F.players_by[1] = None
 tick(2)
 bk_msgs = take()
 # The answers: every one is read here, from the tick above.
@@ -1949,6 +2107,71 @@ check(len(st_ans(368)) == 1 and st_ans(368)[0]["item"] == "blueprint" and st_ans
 check(len(st_ans(369)) == 1 and st_ans(369)[0]["item"] == "blueprint" and "no" not in st_ans(369)[0]
       and any(m["text"].startswith("Imported, with errors") for m in of_type(bk_msgs, "msg")),
       f"ST0: a string imported with errors answers bp_ok and says so: {st_ans(369)}")
+# LB0: the answers of the shelves above, from the tick above. A refusal without a message has none before its bkw.
+lb_bkw = lambda q: [m for m in of_type(bk_msgs, "bkw") if m["q"] == q]
+lb_bp = lambda q: [m for m in of_type(bk_msgs, "bp") if m["q"] == q]
+lb_ok = lambda q: [m for m in of_type(bk_msgs, "bp_ok") if m["q"] == q]
+lb_text = lambda q: "".join(m["s"] for m in sorted(lb_bp(q), key=lambda m: m["part"]))
+lb_before_msg = lambda q: bk_msgs[bk_msgs.index(lb_bkw(q)[0]) - 1].get("t") if lb_bkw(q) else None
+lb_after_msg = lambda q: bk_msgs[bk_msgs.index(lb_ok(q)[0]) + 1] if lb_ok(q) else {}
+lb_rows = lambda q: [[r[0], r[1], r[2], r[3], r[4], r[5]] for r in lb_bkw(q)[0]["l"]] if lb_bkw(q) else None
+check(len(lb_bkw(370)) == 1 and lb_bkw(370)[0].get("a") == 0 and lb_bkw(370)[0].get("size") == 0 and lb_bkw(370)[0]["l"] == []
+      and "no" not in lb_bkw(370)[0] and "name" not in lb_bkw(370)[0],
+      f"LB0 bk_open -2 with no owner: an empty shelf (size 0, no rows, a 0), not no: {lb_bkw(370)}")
+check(lb_bkw(371) and lb_bkw(371)[0].get("name") == "Lib book" and lb_bkw(371)[0].get("a") == 1 and lb_bkw(371)[0].get("size") == 3
+      and "ic" not in lb_bkw(371)[0] and lb_rows(371) == [[1, "blueprint", "Inner", "", [], 0],
+                                                          [3, "blueprint-book", "Deep", "", [[1, "item", "iron-plate"]], 1]],
+      f"LB0 bk_open -3 path [2] with no owner: the book's places, with a at 1 and its icons from its pages: {lb_bkw(371)}")
+check(lb_bkw(372) and lb_bkw(372)[0]["l"] == [] and lb_bkw(372)[0].get("size") == 0 and "no" not in lb_bkw(372)[0],
+      f"LB0 bk_open -2 with an owner and no records: size 0, not no: {lb_bkw(372)}")
+check(lb_bkw(373) and lb_bkw(373)[0].get("a") == 0 and lb_bkw(373)[0].get("size") == 2 and "name" not in lb_bkw(373)[0]
+      and lb_rows(373) == [[1, "blueprint", "Lib one", "Lib desc", [[1, "item", "transport-belt"]], 1],
+                           [2, "blueprint-book", "Lib book", "", [[1, "item", "iron-plate"]], 1]],
+      f"LB0 bk_open -3: its records by place, the book's icons from its active pages (two deep): {lb_rows(373)}")
+check(lb_bkw(374) and lb_bkw(374)[0].get("name") == "Lib book" and lb_bkw(374)[0].get("a") == 3
+      and lb_bkw(374)[0].get("size") == 3 and "ic" not in lb_bkw(374)[0]
+      and lb_rows(374) == [[1, "blueprint", "Inner", "", [], 0], [3, "blueprint-book", "Deep", "", [[1, "item", "iron-plate"]], 1]],
+      f"LB0 bk_open -3 path [2]: the book with its active place, its size (sparse, 3) and its places: {lb_bkw(374)}")
+check(lb_bkw(375) and lb_bkw(375)[0].get("name") == "Deep" and lb_bkw(375)[0].get("a") == 1 and lb_bkw(375)[0].get("size") == 1
+      and lb_rows(375) == [[1, "deconstruction-planner", "Deep planner", "", [[1, "item", "iron-plate"]], 1]],
+      f"LB0 bk_open -3 path [2, 3]: a book in a book: {lb_bkw(375)}")
+refused = [376, 377, 378, 379, 380, 381, 382, 384]
+check(all(lb_bkw(q) and lb_bkw(q)[0].get("no") == 1 and lb_before_msg(q) != "msg" for q in refused),
+      f"LB0 bk_open: a gap, a blueprint or a planner on the way, an unknown or too deep place, a string path and -2 with a blueprint answer no 1 without a message: {[lb_bkw(q) for q in refused]}")
+check(lb_bkw(383) and lb_rows(383) == [[1, "blueprint", "Mine one", "", [[1, "item", "transport-belt"]], 1],
+                                      [2, "deconstruction-planner", "Mine planner", "", [[1, "item", "iron-plate"]], 1]]
+      and lb_bkw(383)[0].get("a") == 0 and lb_bkw(383)[0].get("size") == 2,
+      f"LB0 bk_open -2: the owner's records in order, with their own icons: {lb_rows(383)}")
+check(lb_text(385) == "0FAKE|blueprint|Lib one|transport-belt" and lb_bp(385)[0]["item"] == "blueprint" and lb_bp(385)[0]["i"] == -3,
+      f"LB0 bp_get of a shelf's record: its string and its item: {lb_bp(385)}")
+check(lb_text(386) == "0FAKE|deconstruction-planner|Deep planner|" and lb_bp(386)[0]["item"] == "deconstruction-planner",
+      "LB0 bp_get of a record in a book on a shelf: its string and item")
+check(lb_bp(387) and lb_bp(387)[0].get("err") and lb_text(387) == "" and lb_bp(388) and lb_bp(388)[0].get("err"),
+      "LB0 bp_get of a shelf itself, and of an empty place: err")
+check(lb_text(389) == "0FAKE|blueprint|Mine one|transport-belt" and lb_bp(389)[0]["i"] == -2,
+      "LB0 bp_get of -2: the owner's record")
+check(len(lb_ok(390)) == 1 and lb_ok(390)[0]["i"] == -1
+      and lb_ok(390)[0]["item"] == "blueprint" and "no" not in lb_ok(390)[0]
+      and lb_after_msg(390).get("t") == "clip" and lb_after_msg(390).get("i") == -1,
+      f"LB0 bk_take k 0: bp_ok with i -1 and the item, then the hand as look does: {lb_ok(390)}")
+check(len(lb_ok(391)) == 1 and lb_ok(391)[0]["item"] == "deconstruction-planner" and "no" not in lb_ok(391)[0],
+      f"LB0 bk_take k 0 over a kept blueprint answers for the copy: {lb_ok(391)}")
+check(not [m for m in bk_msgs if m.get("q") == 392], "LB0 bk_take k 1 answers nothing (no bkw, no bp_ok)")
+check(lb_bkw(393) and lb_bkw(393)[0].get("no") == 1, "LB0 bk_take k 2 on a shelf answers bkw with no 1")
+check(len(lb_ok(394)) == 1 and lb_ok(394)[0].get("no") == 1 and lb_ok(394)[0]["i"] == -1 and lb_ok(394)[0]["item"] == ""
+      and any(m.get("text") == "That blueprint can't be read" for m in of_type(bk_msgs, "msg")),
+      f"LB0 bk_take k 0 of a record that can't be exported: bp_ok no 1 for the hand, and the message: {lb_ok(394)}")
+check(not [m for m in bk_msgs if m.get("q") == 395], "LB0 bk_take k 1 of a string that doesn't import answers nothing")
+check(len(lb_ok(399)) == 1 and lb_ok(399)[0].get("no") == 1 and lb_ok(399)[0]["i"] == -3
+      and lb_after_msg(399).get("t") == "clip" and lb_after_msg(399).get("i") == -1
+      and any(m.get("text") == "Inventory full" for m in of_type(bk_msgs, "msg")),
+      f"LB0 bk_take k 0 refused by a full inventory: bp_ok no 1 for the shelf, the message, then the hand: {lb_ok(399)}")
+check(lb_bkw(400) and lb_bkw(400)[0].get("no") == 1 and lb_bkw(401) and lb_bkw(401)[0].get("no") == 1
+      and lb_bkw(402) and lb_bkw(402)[0].get("no") == 1,
+      "LB0 bk_put, bk_label with -2 and -3 answer bkw with no 1")
+check(len(lb_ok(403)) == 1 and lb_ok(403)[0].get("no") == 1 and lb_ok(403)[0]["i"] == -3,
+      f"LB0 bp_save with -3 answers bp_ok no 1 as a refused save: {lb_ok(403)}")
+check(not [m for m in bk_msgs if m.get("q") == 404], "LB0 bp_set with -2 answers nothing")
 for e in (bk_mk_chest, bk_mk_chest2, bk_up_belt):
     e.destroy()
 for i in range(1, size + 1):

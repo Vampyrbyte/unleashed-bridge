@@ -104,6 +104,7 @@ F = {
   blueprint = {}, -- what the blueprint item holds: {{name, x, y}, ...} relative to its centre
   upgrades = {}, -- what the upgrade planner maps: entity name -> entity name
   game_blueprints = {}, -- game.blueprints: LuaRecords (F.make_record)
+  my_blueprints = {}, -- the online player's library, "My blueprints" (LuaRecords, F.make_record)
   player_blueprints = {}, -- an offline player's library (make_offline_player)
   fluid_setters = setmetatable({}, { __mode = "k" }), -- entity -> function(box, fluid, capacity)
   fluid_counters = setmetatable({}, { __mode = "k" }), -- entity -> function(count): F.set_fluids_count
@@ -5685,12 +5686,42 @@ function F.import(data)
   return slot
 end
 
--- A blueprint library record (LuaRecord) holding an exchange string.
-function F.make_record(type_name, label, data)
-  return strict("LuaRecord", {
-    type = type_name, label = label, export_record = function() return data end,
-    preview_icons = { { signal = { type = "item", name = "transport-belt" }, index = 1 } },
-  })
+-- A blueprint library record (LuaRecord) holding an exchange string. opts (all optional): `name` (the item, the type
+-- by default), `description`, `icons` (preview_icons), `setup` false for a blueprint that isn't set up, and for a book
+-- `active` (its active place). A book's places are its `contents` (sparse, filled by the test); `contents_size` is
+-- the last place used, and get_active_index needs a player, as the game's does.
+function F.make_record(type_name, label, data, opts)
+  opts = opts or {}
+  local active = opts.active or 1
+  local record = {
+    type = type_name, name = opts.name or type_name, label = label, description = opts.description or "",
+    export_record = function() return data end,
+    preview_icons = opts.icons or { { signal = { type = "item", name = "transport-belt" }, index = 1 } },
+    is_blueprint_setup = function() return opts.setup ~= false end,
+  }
+  if type_name == "blueprint-book" then
+    record.contents = {}
+    record.get_active_index = function(player)
+      assert(player, "LuaRecord.get_active_index: a player")
+      return active
+    end
+  end
+  local rec = strict("LuaRecord", record)
+  if type_name == "blueprint-book" then
+    local mt = getmetatable(rec)
+    local missing = mt.__index
+    mt.__index = function(t, k)
+      if k == "contents_size" then
+        local last = 0
+        for place in pairs(record.contents) do
+          last = math.max(last, place)
+        end
+        return last
+      end
+      return missing(t, k)
+    end
+  end
+  return rec
 end
 
 -- LuaFlowStatistics: counts by name the harness sets in F.flow[kind] = {name = {in, out}}.
@@ -6315,6 +6346,8 @@ function F.make_player(character)
         return F.player_admin ~= false  -- the single-player or hosting player is an admin
       elseif k == "name" then
         return "player"
+      elseif k == "blueprints" then
+        return F.my_blueprints
       elseif k == "chat_color" then
         return { r = 1, g = 0.5, b = 0, a = 1 }
       elseif k == "selected" then

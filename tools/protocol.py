@@ -2826,6 +2826,8 @@ def problems(msg):
                 for key in ("a", "size"):
                     if not _int(msg.get(key)):
                         out.append(f"bkw: {key} is an integer (in part 1): {msg.get(key)!r}")
+                if msg.get("a") == 0 and msg.get("i") not in (-2, -3):
+                    out.append(f"bkw: a is 0 only for a shelf (slot -2 or -3): {msg.get('i')!r}")
             need("l", check=_list)
             for rec in _items(msg.get("l")):
                 if not (isinstance(rec, list) and len(rec) == 6 and _int(rec[0]) and isinstance(rec[1], str)

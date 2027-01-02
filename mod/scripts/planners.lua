@@ -425,18 +425,19 @@ function M.look(cmd)
   look_at(puppet.get(), math.floor(tonumber(cmd.i) or 0))
 end
 
--- {to?}: the hand lets go of the library stack (see put_away). With `to`, a main slot that is empty, a kept
+-- {to?, rec?}: the hand lets go of the library stack (see put_away). With `to`, a main slot that is empty, a kept
 -- library stack goes there instead, and the library stack with its kept mark and `lib_from` is gone. In a slot with
 -- another blueprint, planner or book the two are swapped, as a click with the hand does it: what was there is in the
 -- library stack now, kept, and goes back into the book's place as the page would have (so does the game's).
--- Answered then as look does for -1.
+-- Answered then as look does for -1. `rec` 1 says the library stack is a copy of a record (a shelf's): with `to` it
+-- goes into the slot as a kept one does, and what comes out of a swap is kept. Without `to` it changes nothing.
 function M.put(cmd)
   local c = puppet.get()
   if not c then
     return
   end
   local to = math.floor(tonumber(cmd.to) or 0)
-  local kept = storage.f3d.lib_keep and cursor_stack()
+  local kept = (storage.f3d.lib_keep or (to >= 1 and tonumber(cmd.rec) == 1)) and cursor_stack()
   if to >= 1 and kept and kept.valid_for_read then
     local main = c.get_main_inventory()
     local slot = main and to <= #main and main[to]
@@ -451,7 +452,11 @@ function M.put(cmd)
     local there = slot and slot.valid_for_read and slot
     if there and (there.is_blueprint or there.is_blueprint_book
       or there.is_deconstruction_item or there.is_upgrade_item) then
-      if not there.swap_stack(kept) then
+      if there.swap_stack(kept) then
+        -- What came out is the character's own, so it is kept. A copy of a record has no page to go back to (lib_from
+        -- is nil for it, as put_away leaves it); a page that came out goes back to its place, as before.
+        storage.f3d.lib_keep = true
+      else
         put_away(c)
       end
       puppet.send_inventory_now()
@@ -779,12 +784,144 @@ local function send_string(q, data, item, i, extra)
   end
 end
 
+-- The library's shelves: a book that can't be changed, at slot -2 ("My blueprints", the owner's records) and -3
+-- ("Game blueprints"). A path (`pt`) from a shelf leads down to its records as from a book's slot. The records are
+-- read only: a copy is made of one, and the record stays where it is.
+local MY_SHELF, GAME_SHELF = -2, -3
+
+local function is_shelf(i)
+  return i == MY_SHELF or i == GAME_SHELF
+end
+
+-- A field of a record, or nil when it can't be read (a record has only some of the fields a stack has).
+local function record_key(rec, key)
+  local ok, value = pcall(function() return rec[key] end)
+  return ok and value or nil
+end
+
+-- The records of a shelf as a list: the owner's for -2 (nil with no owner), the game's for -3.
+local function library_of(i)
+  local list
+  if i == MY_SHELF then
+    local owner = puppet.owner()
+    local ok, records = pcall(function() return owner and owner.blueprints end)
+    list = ok and records or nil
+  else
+    local ok, records = pcall(function() return game.blueprints end)
+    list = ok and records or nil
+  end
+  return list
+end
+
+-- The record at the path `pt` from the shelf `i`: nil for an empty path, an unknown place, more than PATH_MAX places,
+-- a place that isn't a whole number, or a place on the way that isn't a book. `contents` is sparse, so it is indexed,
+-- never counted.
+local function record_for(i, pt)
+  if type(pt) ~= "table" or #pt == 0 or #pt > PATH_MAX then
+    return nil
+  end
+  local list = library_of(i)
+  local rec = nil
+  for k = 1, #pt do
+    if k > 1 then
+      if record_key(rec, "type") ~= "blueprint-book" then
+        return nil
+      end
+      list = record_key(rec, "contents")
+    end
+    local n = tonumber(pt[k])
+    if not (list and n and n == math.floor(n) and n >= 1) then
+      return nil
+    end
+    rec = list[n]
+    if not rec then
+      return nil
+    end
+  end
+  return rec
+end
+
+-- The exchange string of a record, or nil when it can't be had (nothing there, an error, or an empty string).
+local function record_string(rec)
+  if not rec then
+    return nil
+  end
+  local ok, data = pcall(function() return rec.export_record() end)
+  return ok and type(data) == "string" and data ~= "" and data or nil
+end
+
+-- Imports `data` into the empty `stack`, as a copy of a record. A string that can't be had or doesn't import leaves
+-- the stack empty, with the message. True when the copy is there.
+local function copy_into(data, stack)
+  local ok, result = false, nil
+  if data then
+    ok, result = pcall(function() return stack.import_stack(data) end)
+  end
+  if ok and (result == 0 or result == -1) and stack.valid_for_read then
+    if result == -1 then
+      puppet.message("Imported, with errors (some of it isn't in this game)")
+    end
+    return true
+  end
+  if stack.valid_for_read then
+    stack.clear()
+  end
+  puppet.message("That blueprint can't be read")
+  return false
+end
+
+-- {q, i (a shelf), pt, k}: a copy of the record at `pt`, which stays on the shelf. k 0 puts it into the hand, after the
+-- hand has let go of what it held (refused: `bp_ok` no 1 for the shelf, then the hand as it was). k 1 puts it into the
+-- first empty main slot. The copy isn't kept, so letting go of it clears it. Any other `k`, and 2, answer `bkw` with
+-- no 1, as an unknown `k` does.
+local function shelf_take(c, q, i, how, pt)
+  if how ~= 0 and how ~= 1 then
+    return transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+  end
+  if not c then
+    return
+  end
+  if how == 1 then
+    local main = c.get_main_inventory()
+    local slot = main and main.find_empty_stack()
+    if not slot then
+      return puppet.message("Inventory full")
+    end
+    if copy_into(record_string(record_for(i, pt)), slot) then
+      puppet.send_inventory_now()
+    end
+    return
+  end
+  if not put_away(c) then
+    save_refused(q, i)
+    return look_at(c, -1)
+  end
+  local stack = cursor_stack()
+  if not copy_into(record_string(record_for(i, pt)), stack) then
+    save_refused(q, -1)
+    return look_at(c, -1)
+  end
+  storage.f3d.lib_keep = nil
+  storage.f3d.lib_from = nil
+  transport.send_reliable_priority({ t = "bp_ok", q = q, i = -1, item = stack.name })
+  look_at(c, -1)
+end
+
 -- {q, i, pt?}: the blueprint, book or planner at slot `i` (-1 the library one), or the page at `pt` in that book, as an
--- exchange string.
+-- exchange string. A shelf's record at `pt` is the same; a shelf itself is an error.
 function M.get(cmd)
   local c = puppet.get()
-  local stack = c and stack_for(c, cmd)
   local q = math.floor(tonumber(cmd.q) or 0)
+  local shelf = math.floor(tonumber(cmd.i) or 0)
+  if is_shelf(shelf) then
+    local rec = record_for(shelf, cmd.pt)
+    local data = record_string(rec)
+    if not data then
+      return send_string(q, "", "", shelf, { err = "Nothing to export there" })
+    end
+    return send_string(q, data, record_key(rec, "name") or "", shelf)
+  end
+  local stack = c and stack_for(c, cmd)
   local ok, data = false, nil
   if stack and (stack.is_blueprint or stack.is_blueprint_book or stack.is_deconstruction_item or stack.is_upgrade_item) then
     ok, data = pcall(function() return stack.export_stack() end)
@@ -1564,24 +1701,10 @@ local function page_icons(page)
   return ic
 end
 
--- Sends `bkw` for the book `stack` at slot `i`: `name`, `text` and `ic` (left out when empty), `a` (the active
--- place), `size` (its places) and `l`, the places holding a page as [place, item, label, text, icons, set]
--- (set 0 for a blueprint with nothing in it, else 1). The rows go in parts of BOOK_PART_BYTES: `p` and `n`,
--- with the name, text, icons, `a` and `size` in part 1.
-local function send_book(q, i, stack)
-  local name, text = field_of(stack, "label"), field_of(stack, "blueprint_description")
-  local pages = stack.get_inventory(defines.inventory.item_main)
-  local rows = {}
-  for n = 1, #pages do
-    local page = pages[n]
-    if page.valid_for_read then
-      local set = 1
-      if page.is_blueprint and not page.is_blueprint_setup() then
-        set = 0
-      end
-      rows[#rows + 1] = { n, page.name, page_label(page), page_text(page), page_icons(page), set }
-    end
-  end
+-- Sends `bkw` for a book or a shelf at slot `i`, from its rows (`l`, see send_book) and its head: `name`, `text` and
+-- `ic` (each left out when empty), `a` (the active place) and `size`. The rows go in parts of BOOK_PART_BYTES: `p` and
+-- `n`, with the head in part 1.
+local function send_parts(q, i, rows, head)
   local parts, part, bytes = {}, nil, 0
   for _, row in ipairs(rows) do
     local size = 30 + #row[2] + #row[3] + #row[4]
@@ -1599,21 +1722,20 @@ local function send_book(q, i, stack)
   if #parts == 0 then
     parts[1] = {}
   end
-  local ic = window_icons(stack)
   for p, list in ipairs(parts) do
     local msg = { t = "bkw", q = q, i = i, l = list }
     if p == 1 then
-      if type(name) == "string" and name ~= "" then
-        msg.name = name
+      if type(head.name) == "string" and head.name ~= "" then
+        msg.name = head.name
       end
-      if type(text) == "string" and text ~= "" then
-        msg.text = text
+      if type(head.text) == "string" and head.text ~= "" then
+        msg.text = head.text
       end
-      if #ic > 0 then
-        msg.ic = ic
+      if head.ic and #head.ic > 0 then
+        msg.ic = head.ic
       end
-      msg.a = math.floor(tonumber(field_of(stack, "active_index")) or 1)
-      msg.size = #pages
+      msg.a = head.a
+      msg.size = head.size
     end
     if #parts > 1 then
       msg.p = p
@@ -1623,17 +1745,148 @@ local function send_book(q, i, stack)
   end
 end
 
+-- Sends `bkw` for the book `stack` at slot `i`: its rows (a page of it with its place, see send_parts), the head from
+-- the book's own name, description and icons, its active place and its places.
+local function send_book(q, i, stack)
+  local pages = stack.get_inventory(defines.inventory.item_main)
+  local rows = {}
+  for n = 1, #pages do
+    local page = pages[n]
+    if page.valid_for_read then
+      local set = 1
+      if page.is_blueprint and not page.is_blueprint_setup() then
+        set = 0
+      end
+      rows[#rows + 1] = { n, page.name, page_label(page), page_text(page), page_icons(page), set }
+    end
+  end
+  send_parts(q, i, rows, {
+    name = field_of(stack, "label"),
+    text = field_of(stack, "blueprint_description"),
+    ic = window_icons(stack),
+    a = math.floor(tonumber(field_of(stack, "active_index")) or 1),
+    size = #pages,
+  })
+end
+
 -- Refuses a book command that names no book: a message, and `bkw` with `no`.
 local function book_refused(q, i)
   puppet.message("That isn't a blueprint book")
   transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
 end
 
--- {q, i, pt?}: the window of the book at `i` (and `pt`): `bkw`. Not a book: `bkw` with `no` and a message.
+-- The shelves' windows. A record is read with record_key, and its icons, places and active place are read as a
+-- book's are, but from the record: page_icons and held_of read stacks only.
+
+-- A record's description ("" when none), cut as a page's is.
+local function record_text(rec)
+  local text = record_key(rec, "description")
+  return type(text) == "string" and cut_text(text) or ""
+end
+
+-- A record book's places: its last place used (`contents_size`), 0 when it can't be read.
+local function record_size(book)
+  return math.floor(tonumber(record_key(book, "contents_size")) or 0)
+end
+
+-- The active place of a record book, as `owner` has it (1 when it can't be read, as a stack's is).
+local function record_active(book, owner)
+  local ok, a = pcall(function() return book.get_active_index(owner) end)
+  return ok and math.floor(tonumber(a) or 1) or 1
+end
+
+-- The record at a record book's active place, or nil.
+local function record_page(book, owner)
+  local contents = record_key(book, "contents")
+  return contents and contents[record_active(book, owner)] or nil
+end
+
+-- A record's icons: its own, or for a book with none, those of its active page, and of that page's in turn when it is
+-- a book too, at most PATH_MAX deep.
+local function record_icons(rec, owner, depth)
+  local ic = window_icons(rec)
+  if #ic == 0 and depth < PATH_MAX and record_key(rec, "type") == "blueprint-book" then
+    local page = record_page(rec, owner)
+    if page then
+      return record_icons(page, owner, depth + 1)
+    end
+  end
+  return ic
+end
+
+-- The row of a record at place `n`, as send_book's rows: its item, label, description, icons and set (0 for a blueprint
+-- that isn't set up).
+local function record_row(n, rec, owner)
+  local set = 1
+  if record_key(rec, "type") == "blueprint" then
+    local ok, setup = pcall(function() return rec.is_blueprint_setup() end)
+    if ok and not setup then
+      set = 0
+    end
+  end
+  local label = record_key(rec, "label")
+  return { n, record_key(rec, "name") or "", type(label) == "string" and label or "", record_text(rec),
+    record_icons(rec, owner, 0), set }
+end
+
+-- The rows of a record book: its records by place. `contents` is sparse, so each place up to the size is looked at.
+local function record_rows(book, owner)
+  local rows, contents = {}, record_key(book, "contents") or {}
+  for n = 1, record_size(book) do
+    if contents[n] then
+      rows[#rows + 1] = record_row(n, contents[n], owner)
+    end
+  end
+  return rows
+end
+
+-- The rows of a shelf: its records in order, each at its own place.
+local function shelf_rows(i, owner)
+  local rows, list = {}, library_of(i)
+  for n = 1, list and #list or 0 do
+    if list[n] then
+      rows[#rows + 1] = record_row(n, list[n], owner)
+    end
+  end
+  return rows
+end
+
+-- The head of a record book's `bkw`: its label, description and own icons (none from its pages, as a book's).
+local function record_head(book, owner)
+  return {
+    name = record_key(book, "label"),
+    text = record_key(book, "description"),
+    ic = window_icons(book),
+    a = record_active(book, owner),
+    size = record_size(book),
+  }
+end
+
+-- {q, i (a shelf), pt?}: the shelf (no path, or an empty one) as its records, with `a` 0 and `size` their number, and
+-- no name, text or icons. A record book at the path as a book's window is. Anything else: `bkw` with `no` 1 and no
+-- message.
+local function shelf_open(q, i, pt)
+  local owner = puppet.owner()
+  if pt == nil or (type(pt) == "table" and #pt == 0) then
+    local rows = shelf_rows(i, owner)
+    return send_parts(q, i, rows, { a = 0, size = #rows })
+  end
+  local rec = record_for(i, pt)
+  if not rec or record_key(rec, "type") ~= "blueprint-book" then
+    return transport.send_reliable_priority({ t = "bkw", q = q, i = i, no = 1 })
+  end
+  send_parts(q, i, record_rows(rec, owner), record_head(rec, owner))
+end
+
+-- {q, i, pt?}: the window of the book at `i` (and `pt`): `bkw`. Not a book: `bkw` with `no` and a message. A shelf at
+-- -2 or -3 is a book that can't be changed (shelf_open).
 function M.book_open(cmd)
-  local c = puppet.get()
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
+  if is_shelf(i) then
+    return shelf_open(q, i, cmd.pt)
+  end
+  local c = puppet.get()
   local stack = c and stack_for(c, cmd)
   if not (stack and stack.is_blueprint_book) then
     return book_refused(q, i)
@@ -1710,6 +1963,9 @@ function M.book_take(cmd)
   local q = math.floor(tonumber(cmd.q) or 0)
   local i = math.floor(tonumber(cmd.i) or 0)
   local how = math.floor(tonumber(cmd.k) or -1)
+  if is_shelf(i) then
+    return shelf_take(c, q, i, how, cmd.pt)
+  end
   local parent = path_parent(cmd.pt)
   local book = c and parent and stack_for(c, { i = i, pt = parent })
   local page = c and stack_for(c, cmd)
@@ -1973,7 +2229,7 @@ local function libraries()
   local out = {}
   local ok, game_records = pcall(function() return game.blueprints end)
   out[#out + 1] = { src = "game", who = "", records = ok and game_records or {} }
-  local owner = storage.f3d.owner_index and game.get_player(storage.f3d.owner_index)
+  local owner = puppet.owner()
   if owner then
     local ok_p, records = pcall(function() return owner.blueprints end)
     out[#out + 1] = { src = "player", who = owner.name, records = ok_p and records or {} }
