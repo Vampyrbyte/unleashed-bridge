@@ -652,7 +652,7 @@ tracker.listeners[#tracker.listeners + 1] = chunk_touched
 -- each an index into pal ([[r, g, b], ...], 0-based). n = 0 for a chunk not charted yet.
 -- At res 1 the chart is the game's own (send_text_chart): {t = "chart", cx, cy, n = 32, z, v, st} with z the
 -- encoded picture and v 1 when seen now, or {t = "chart", cx, cy, same, v} when the client holds it. No pal,
--- px or live parts then, and nothing of it is cached or sliced: it is one job step.
+-- px or live parts then, and it is one job step.
 --
 -- A chunk is charted as a job in slices under the work budget (budget.lua), so a busy chunk (a
 -- thousand entities and more) never makes one slow tick: first how many entities it has and its
@@ -673,9 +673,15 @@ local function strips_for(count)
   return strips
 end
 
+-- A res 1 chart's price: packing its picture takes about 0.13 ms (measured in 2.1.25). The same when `text_charts`
+-- has it, as the price must not depend on what is module-local.
+local TEXT_CHART_PRICE = 6
+
 -- What the job's next slice costs, in units.
 local function job_price(job, res)
-  if res == 1 then return 4 end
+  if res == 1 then
+    return TEXT_CHART_PRICE
+  end
   if job.step < 0 then
     return 2
   elseif job.step == 0 then
@@ -737,8 +743,32 @@ local function text_stamp(z)
 end
 
 -- A res 1 chart: the game's own picture of the chunk (LuaForce.get_chunk_chart), encoded as text (`z`), or
--- `same` when the client holds it (its stamp in `h`). `v` is 1 when the force sees the chunk now. Nothing
--- of the chart is cached: the game makes the picture in a few microseconds.
+-- `same` when the client holds it (its stamp in `h`). `v` is 1 when the force sees the chunk now. The game gives the
+-- picture in a few microseconds; packing it is what takes time, so the packed text is kept with the picture it
+-- was made from (`text_charts`), and made again only when the picture is another. Module-local: it changes what
+-- a chart costs, never what is sent.
+local TEXT_CHARTS_MAX = 4096
+local text_charts = {}  -- "si,cx,cy" -> {chart, z, st}
+local text_charts_n = 0
+
+local function packed(key, chart)
+  local hit = text_charts[key]
+  if hit and hit[1] == chart then
+    return hit[2], hit[3]
+  end
+  if not hit then
+    if text_charts_n >= TEXT_CHARTS_MAX then
+      text_charts, text_charts_n = {}, 0
+    end
+    text_charts_n = text_charts_n + 1
+  end
+  local z = helpers.encode_string(chart)
+  local st = text_stamp(z)
+  text_charts[key] = { chart, z, st }
+  return z, st
+end
+
+-- Sends the res 1 chart of the job's chunk (see above).
 local function send_text_chart(surface, force, m)
   local cx, cy = m.job.cx, m.job.cy
   local si = surface.index
@@ -747,8 +777,7 @@ local function send_text_chart(surface, force, m)
     transport.send_now({ t = "chart", cx = cx, cy = cy, n = 0, si = si })
     return
   end
-  local z = helpers.encode_string(chart)
-  local st = text_stamp(z)
+  local z, st = packed(si .. "," .. cx .. "," .. cy, chart)
   local v = force.is_chunk_visible(surface, { cx, cy }) and 1 or 0
   if m.have and m.have[cx .. "," .. cy] == st then
     transport.send_now({ t = "chart", cx = cx, cy = cy, si = si, same = st, v = v })
