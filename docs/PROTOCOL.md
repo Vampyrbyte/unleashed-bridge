@@ -213,7 +213,7 @@ new port takes over the session, as before.
 | `take` | `u`, `item`, `n`, optional `inv` (role) | Move up to `n` of an item from the open machine (from that inventory, or any) to the character |
 | `put` | `u`, `item`, `n` | Move up to `n` of an item from the character's main inventory into the open machine, wherever the game inserts it |
 | `set_cb` | `u`, `cb` | Set the open combinator's settings, in the shape `gui.cb` has |
-| `map` | `cx1`, `cy1`, `cx2`, `cy2`, `res`, `si`?, `h`? | Charts of chunks `cx1..cx2` x `cy1..cy2` (inclusive) at `res` tiles per pixel (2, 4, 8, 16 or 32; else 4), and the tags; `h`: `[[cx, cy, stamp], ...]`, the pictures the client holds (a chart's `st`), answered with `same` while unchanged; see "Map" |
+| `map` | `cx1`, `cy1`, `cx2`, `cy2`, `res`, `si`?, `h`? | Charts of chunks `cx1..cx2` x `cy1..cy2` (inclusive) at `res` tiles per pixel (1 for the game's own chart, see "Map"; 2, 4, 8, 16 or 32; else 4), and the tags; `h`: `[[cx, cy, stamp], ...]`, the pictures the client holds (a chart's `st`), answered with `same` while unchanged; see "Map" |
 | `lod_sub` | `act` (`map`, `revs`, `want`, `stop`), `si`?, `q`?, `rg`?, `res`?, `c`? | Distant Horizon LOD requests (only for charted, already-generated chunks; see "Distant Horizon"): `map` asks for charted-chunk overview `lodm` pages plus non-zero `lodr` region revisions on `si`; `revs` checks up to 512 `[rx, ry, rev]` entries and answers with differing `lodr`; `want` replaces the `lod` queue (up to 256 `[cx, cy]` chunks at `res` 2/4/8/16/32); `stop` clears pending `lod` work |
 | `tag_add` | `x`, `y`, `text`, `icon`?, `si`? | A map tag at a fixed position; `icon` is `[signal type, name]` |
 | `modreq` | `u`, `p`, `x`, `y` (the target, as `open`; or `u` alone for the open screen's entity), `item`, `q`? (quality), `s`? (a module slot, 1-based, from the machine screen), `clr`? (1: take the requests back, slot `s`'s or all) | A module clicked on a building or ghost, Factorio 2.x's way: within the character's reach (its own surface, not from the remote view, no slot given) it goes in from the inventory; otherwise it is requested, in a ghost's insert plan or a building's item request proxy, for the robots or a platform's hub to bring. One module per free slot; refused with a message when the slots are full, the module isn't allowed there (an effect the machine or its recipe forbids, another category) or it isn't a module. Works from the remote view on another surface (`view`) and from a platform's hub |
@@ -396,7 +396,7 @@ Messages marked **R** are reliable.
 | `died` | | `u` (0 without a unit number), `p`, `x`, `y`: something died near the focus, `cx,cy`? attacker/cause position (1/256 tiles), `dt`? damage type name, `dmg`? lethal damage in thousandths of `max_health` (>= 0), `src`? weapon or attacker name. A static entity also gets its `del` |
 | `cq` | | `pr` (the first entry's progress in thousandths), `l`: `[[index, recipe, count, prerequisite 0/1], ...]`: the crafting queue, every 10 ticks while it has something in it, once when it empties and then every 300 ticks while it stays empty (it is unreliable), and right after a craft or a cancel (with `slots` and `craftable`) |
 | `rs` | | `cur` (the technology being researched or `""`), `pr` (its progress in thousandths), `q` (the research queue, Factorio's research_queue: the current research first; the mock leaves it out, and the client takes either): once a second and after research commands |
-| `chart` | | `cx`, `cy`, `n`, `pal`, `px`, `ov`?, `si`, `st`?: one chunk of the map and its map view layers, after `map`; or `cx`, `cy`, `si`, `same`, `pol`?, `ov`?: the picture the client holds is still the chunk's; see "Map" |
+| `chart` | | `cx`, `cy`, `n`, `pal`, `px`, `ov`?, `si`, `st`?: one chunk of the map and its map view layers, after `map`; or `cx`, `cy`, `si`, `n` 32, `z`, `v`, `st`: the game's own picture of the chunk (res 1); or `cx`, `cy`, `si`, `same`, `v`?, `pol`?, `ov`?: the picture the client holds is still the chunk's; see "Map" |
 | `lodm` | | `si`, `q`, `part`, `parts`, `w`: `[[cy, x, count, x, count, ...], ...]` row-run encoded charted chunks on `si` (sorted by `cy` then `cx`, paginated under ~30 KB; `[]` on 1 part when empty), after `lod_sub` `map` |
 | `lodr` | | `si`, `q`, `l`: `[rx, ry, rev, ...]` flat 16x16-chunk region revisions (`rx = floor(cx/16)`, `ry = floor(cy/16)`, `[]` when none match/differ), after `lod_sub` `map` or `revs` |
 | `lod` | | `si`, `cx`, `cy`, `res` (`2\|4\|8\|16\|32`), and either `none: 1` (uncharted or ungenerated) or `rv` (chunk revision), `pol`? (whole chunk pollution >= 0 when present), `tl` (`[tile_id, count, ...]` RLE covering `n*n` cells, `n = 32 / res`), `el` (`[proto_id, flags, count, ...]` RLE covering `n*n` cells; `proto_id` 0 empty, `flags` bits 0..3 density 0..15, bits 4..5 night glow 0..3, bits 6..7 category hint 0 auto / 1 building / 2 tree / 3 ore-rail-belt); see "Distant Horizon" |
@@ -1053,6 +1053,16 @@ request still being sent, and at most the 1024 chunks nearest the centre are sen
 `chart`: `n` pixels a side (32 / `res`), `pal` the colours used (`[[r, g, b], ...]`), `px` the
 `n * n` pixels row by row from the north-west as 0-based indices into `pal`. `n` is 0 for a chunk
 the force hasn't charted. Charts are immediate (not resent): ask again for any that went missing.
+
+`map` with `res` 1 asks for the game's own chart instead (`LuaForce.get_chunk_chart`, the picture the
+game's map draws: RGB565, 32 x 32 pixels, row by row from the north-west, low byte first), one per chunk,
+nearest the centre first, each in one step of the work budget (price 4). It comes as `{"t": "chart", cx, cy,
+si, n: 32, z, v, st}`: `z` is the picture encoded as text (`helpers.encode_string`, zlib and base64),
+`v` is 1 when the force sees the chunk now (`LuaForce.is_chunk_visible`), and `st` is a hash of `z` (from
+its first character on: `h` = its length, then for each character `h` = (h × 31 + byte) mod 2147483647),
+so the client can name it in `h`. A held picture with the same stamp comes as `{"t": "chart", cx, cy, si,
+same: st, v}` with no `z`. An uncharted chunk is `n` 0 as above. There is no `pal`, `px`, `pol` or `ov` at
+res 1, and these charts are not cached.
 
 `st` (optional, a whole number up to 2^53) is the picture's stamp: what it was made from (the chunk's
 change count, its entity count and `res`, `/f3d-perf chart_same`), left out when the chunk changed while

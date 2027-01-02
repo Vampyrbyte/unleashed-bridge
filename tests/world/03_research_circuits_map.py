@@ -2994,6 +2994,56 @@ check(c00 and c00[0]["n"] == 1 and len(c00[0]["px"]) == 1, "32 tiles per pixel i
 wall.destroy()
 ore.destroy()
 
+# MB0: `map` at res 1 sends the game's own chart of the chunk (get_chunk_chart) as text, with v (seen now) and a
+# stamp of that text; a held picture with the same stamp comes as `same`, and a changed one as a new `z`.
+def chart_text(seed):
+    return "".join(chr(32 + (i * seed) % 90) for i in range(2048))  # (2048 bytes, printable)
+
+def chart_stamp(z):
+    h = len(z)
+    for b in z.encode():
+        h = (h * 31 + b) % 2147483647
+    return h
+
+F.chunk_charts["0,0"] = chart_text(7)
+F.chunk_charts["1,0"] = chart_text(3)
+F.visible["0,0"] = True
+take()
+send({"t": "map", "cx1": 0, "cy1": 0, "cx2": 2, "cy2": 0, "res": 1})
+tick(3)
+pics = {(m["cx"], m["cy"]): m for m in of_type(take(), "chart")}
+p00, p10, p20 = pics.get((0, 0), {}), pics.get((1, 0), {}), pics.get((2, 0), {})
+hex00 = "".join("%02x" % ord(c) for c in chart_text(7))
+check(p00.get("z") == hex00 and p00.get("n") == 32 and p00.get("v") == 1,
+      f"a chart at res 1 is the game's picture as text, 32 pixels a side, seen now: {sorted(p00)}")
+check(p00.get("st") == chart_stamp(hex00) and p00.get("si") == 1,
+      f"its stamp is the hash of the text: {p00.get('st')}")
+check(p10.get("z") and p10.get("v") == 0, f"a charted chunk not seen now has v 0: {sorted(p10)}")
+check(p20.get("n") == 0 and "z" not in p20, f"an uncharted chunk at res 1 says n 0: {p20}")
+check(not any(k in p00 for k in ("pal", "px", "pol", "ov")), f"no palette, pixels or layers at res 1: {sorted(p00)}")
+send({"t": "map", "cx1": 0, "cy1": 0, "cx2": 2, "cy2": 0, "res": 1, "h": [[0, 0, p00.get("st")]]})
+tick(3)
+same00 = next((m for m in of_type(take(), "chart") if (m["cx"], m["cy"]) == (0, 0)), {})
+check(same00.get("same") == p00.get("st") and same00.get("v") == 1 and "z" not in same00,
+      f"the same stamp in h gives same and no z: {same00}")
+F.visible["0,0"] = False
+send({"t": "map", "cx1": 0, "cy1": 0, "cx2": 0, "cy2": 0, "res": 1, "h": [[0, 0, p00.get("st")]]})
+tick(3)
+same00 = next((m for m in of_type(take(), "chart") if (m["cx"], m["cy"]) == (0, 0)), {})
+check(same00.get("same") == p00.get("st") and same00.get("v") == 0, f"same carries the chunk's seen-now flag: {same00}")
+F.chunk_charts["0,0"] = chart_text(5)
+F.visible["0,0"] = True
+send({"t": "map", "cx1": 0, "cy1": 0, "cx2": 0, "cy2": 0, "res": 1, "h": [[0, 0, p00.get("st")]]})
+tick(3)
+new00 = next((m for m in of_type(take(), "chart") if (m["cx"], m["cy"]) == (0, 0)), {})
+hex_new = "".join("%02x" % ord(c) for c in chart_text(5))
+check(new00.get("z") == hex_new and new00.get("st") != p00.get("st") and "same" not in new00,
+      f"a changed chart with the old stamp comes as a new z: {sorted(new00)}")
+send({"t": "map", "cx1": 0, "cy1": 0, "cx2": 0, "cy2": 0, "res": 2})
+tick(2)
+r2 = next((m for m in of_type(take(), "chart") if (m["cx"], m["cy"]) == (0, 0)), {})
+check("pal" in r2 and "px" in r2 and "z" not in r2, f"res 2 still gives a palette and pixels: {sorted(r2)}")
+
 # The work budget (budget.lua): a busy chunk's chart and snapshot are read in slices over several
 # ticks, and no tick spends more than the budget; `budget` sets it (clamped), `wb` reports it.
 start_tick = g.game.tick

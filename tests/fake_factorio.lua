@@ -120,6 +120,8 @@ F = {
   next_train = 0,
   network = nil, -- the logistic network every entity and position is in (F.make_network), or nil
   charted = {}, -- "cx,cy" -> true for chunks the player force has charted
+  chunk_charts = {}, -- "cx,cy" -> the 2048 bytes get_chunk_chart gives (RGB565); absent: not charted
+  visible = {}, -- "cx,cy" -> true for chunks the player force sees now (is_chunk_visible)
   chart_requests = {}, -- areas passed to force.chart
   tags = {}, -- the player force's chart tags
   tag_number = 0,
@@ -1282,10 +1284,17 @@ forces.player = setmetatable({
     local cx, cy = c.x or c[1], c.y or c[2]
     return F.charted[cx .. "," .. cy] == true
   end,
-  -- A headless server with no player reveals nothing, even beside a working radar (2.1.23).
+  -- F.visible says which chunks the force sees now (a headless server with no player sees none).
   is_chunk_visible = function(surface, c)
     assert(surface and surface.index and (c.x or c[1]), "is_chunk_visible(surface, chunk)")
-    return false
+    local cx, cy = c.x or c[1], c.y or c[2]
+    return F.visible[cx .. "," .. cy] == true
+  end,
+  -- The game's own picture of a chunk (2048 bytes), nil when it isn't charted.
+  get_chunk_chart = function(surface, c)
+    assert(surface and surface.index and (c.x or c[1]), "get_chunk_chart(surface, chunk)")
+    local cx, cy = c.x or c[1], c.y or c[2]
+    return F.chunk_charts[cx .. "," .. cy]
   end,
   chart = function(surface, area)
     assert(surface and surface.index and area[1] and area[2], "chart(surface, area)")
@@ -5890,6 +5899,15 @@ helpers = strict("LuaHelpers", {
     F.written[name] = (append and F.written[name] or "") .. data
   end,
   json_to_table = function(s) return F_from_json(s) end,
+  -- Any reversible text will do for the fake (the real one is zlib and base64): hex.
+  encode_string = function(s)
+    assert(type(s) == "string", "encode_string: a string")
+    return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+  end,
+  decode_string = function(s)
+    assert(type(s) == "string" and #s % 2 == 0, "decode_string: hex text")
+    return (s:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end))
+  end,
   send_udp = function(port, data, who)
     assert(type(port) == "number", "send_udp: port must be a number")
     assert(type(data) == "string", "send_udp: data must be a string")

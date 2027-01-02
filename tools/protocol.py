@@ -2197,8 +2197,10 @@ def problems(msg):
         # `same`: the client's picture (its stamp) is still the chunk's: only the live parts come, no n.
         if "same" in msg:
             need("cx", "cy", "same")
-            if not (_int(msg["same"]) and msg["same"] >= 0) or "px" in msg or "pal" in msg:
+            if not (_int(msg["same"]) and msg["same"] >= 0) or "px" in msg or "pal" in msg or "z" in msg:
                 out.append(f"chart: same is a stamp (a whole number >= 0) and comes without a picture: {msg.get('same')!r}")
+            if "v" in msg and msg["v"] not in (0, 1):
+                out.append(f"chart: v is 0 or 1 (seen now): {msg['v']!r}")
         else:
             need("cx", "cy", "n")
         if "st" in msg and not (_int(msg["st"]) and msg["st"] >= 0 and _int(msg.get("n")) and msg["n"] > 0):
@@ -2206,7 +2208,12 @@ def problems(msg):
         if "si" in msg:
             need("si")
         n = msg.get("n", 0)
-        if _int(n) and n > 0:
+        if "z" in msg:
+            # The game's own chart (map res 1): encoded text of 32 pixels a side, with v and st, and no palette.
+            if not (n == 32 and isinstance(msg["z"], str) and msg.get("v") in (0, 1) and _int(msg.get("st"))
+                    and msg["st"] >= 0 and "pal" not in msg and "px" not in msg):
+                out.append(f"chart: a game chart has n 32, z text, v 0 or 1, st, and no pal or px: {msg!r}")
+        elif _int(n) and n > 0:
             if n not in (1, 2, 4, 8, 16):
                 out.append(f"chart: n must be 32 / (2, 4, 8, 16 or 32): {n!r}")
             pal, px = msg.get("pal"), msg.get("px")
