@@ -6,6 +6,7 @@
 
 local transport = require("scripts.transport")
 local puppet = require("scripts.puppet")
+local inventory = require("scripts.inventory")
 
 local M = {}
 
@@ -249,6 +250,7 @@ function M.cancel_craft(cmd)
       c.cancel_crafting({ index = i, count = math.min(n, item.count) })
       storage.f3d.craft_seen = nil
       send_queue(c, storage.f3d)
+      storage.f3d.craft_changed = true
       return
     end
   end
@@ -263,14 +265,22 @@ function M.tick()
     return
   end
   count_crafts(c, s)
+  -- A craft or cancel sends the queue, the counts and the slots (the ingredients taken or given
+  -- back) now, so the client shows them at once. The queue is not sent again below in the same tick.
+  local changed = s.craft_changed
+  s.craft_changed = nil
   if game.tick % DETAILS_INTERVAL == 0 or s.rdet_sig == nil then
     send_details(c, s, hand_recipes(c))
   end
-  if game.tick % CRAFTABLE_INTERVAL == 0 then
+  if changed then
+    send_queue(c, s)
+    send_craftable(c, s)
+    inventory.send_slots_now()
+  elseif game.tick % CRAFTABLE_INTERVAL == 0 then
     send_craftable(c, s)
   end
   craftable_slice(c, s)
-  if game.tick % QUEUE_INTERVAL == 0 then
+  if game.tick % QUEUE_INTERVAL == 0 and not changed then
     send_queue(c, s)
   end
 end

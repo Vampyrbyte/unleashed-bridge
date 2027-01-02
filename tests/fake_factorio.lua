@@ -100,9 +100,11 @@ F = {
   stop_trains = setmetatable({}, { __mode = "k" }), -- train stop -> {LuaTrain-like, ...} (get_train_stop_trains)
   decon_marks = setmetatable({}, { __mode = "k" }), -- entity -> true when marked for deconstruction
   upgrade_marks = setmetatable({}, { __mode = "k" }), -- entity -> target prototype
+  upgrade_quality = setmetatable({}, { __mode = "k" }), -- entity -> target quality name (QW0; absent: normal)
   blueprint = {}, -- what the blueprint item holds: {{name, x, y}, ...} relative to its centre
   upgrades = {}, -- what the upgrade planner maps: entity name -> entity name
   game_blueprints = {}, -- game.blueprints: LuaRecords (F.make_record)
+  my_blueprints = {}, -- the online player's library, "My blueprints" (LuaRecords, F.make_record)
   player_blueprints = {}, -- an offline player's library (make_offline_player)
   fluid_setters = setmetatable({}, { __mode = "k" }), -- entity -> function(box, fluid, capacity)
   fluid_counters = setmetatable({}, { __mode = "k" }), -- entity -> function(count): F.set_fluids_count
@@ -118,6 +120,8 @@ F = {
   next_train = 0,
   network = nil, -- the logistic network every entity and position is in (F.make_network), or nil
   charted = {}, -- "cx,cy" -> true for chunks the player force has charted
+  chunk_charts = {}, -- "cx,cy" -> the 2048 bytes get_chunk_chart gives (RGB565); absent: not charted
+  visible = {}, -- "cx,cy" -> true for chunks the player force sees now (is_chunk_visible)
   chart_requests = {}, -- areas passed to force.chart
   tags = {}, -- the player force's chart tags
   tag_number = 0,
@@ -128,6 +132,10 @@ F = {
   game_surfaces = {}, -- game.surfaces: index -> LuaSurface
   trains = {}, -- id -> LuaTrain, for game.train_manager
   segments = setmetatable({}, { __mode = "k" }), -- entity -> {fluid, capacity, id?, box?}: its pipeline (fluid segment)
+  -- entity -> the filter of its pipeline (get_fluid_segment_filter), a {name} table; set by the harness.
+  segment_filters = setmetatable({}, { __mode = "k" }),
+  -- entity -> {[box index] = {{entity, index}, ...}}: a pump's or boiler's get_fluid_box_neighbours; set by the harness.
+  box_neighbours = setmetatable({}, { __mode = "k" }),
   -- entity -> {[storage] = {filter = fluid name, conns = {PipeConnection, ...}}}: a crafting machine's fluid storages'
   -- filters and connections (get_fluid_filter, get_fluid_box_pipe_connections), set by the harness (L10).
   fluid_conns = setmetatable({}, { __mode = "k" }),
@@ -207,8 +215,16 @@ defines = strict("defines", {
   }),
   build_check_type = strict("defines.build_check_type", { script = 0, manual = 1, manual_ghost = 2 }),
   build_mode = strict("defines.build_mode", { normal = 0, forced = 1, superforced = 2 }),
+  deconstruction_item = strict("defines.deconstruction_item", {
+    entity_filter_mode = strict("defines.deconstruction_item.entity_filter_mode", { whitelist = 0, blacklist = 1 }),
+    tile_filter_mode = strict("defines.deconstruction_item.tile_filter_mode", { whitelist = 0, blacklist = 1 }),
+    tile_selection_mode = strict("defines.deconstruction_item.tile_selection_mode", { normal = 0, always = 1, never = 2, only = 3 }),
+  }),
   gui_type = strict("defines.gui_type", { none = 0, entity = 1, custom = 13 }),
-  logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1 }),
+  inventory_actions = strict("defines.inventory_actions", { stack_transfer = 1, stack_split = 2, inventory_transfer = 3,
+    inventory_split = 4 }),
+  logistic_member_index = strict("defines.logistic_member_index", { logistic_container = 0, logistic_container_trash_provider = 1,
+    car_requester = 2, spidertron_requester = 3 }),
   flow_precision_index = strict("defines.flow_precision_index", {
     five_seconds = 0, one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4, fifty_hours = 5,
     two_hundred_fifty_hours = 6, one_thousand_hours = 7,
@@ -235,6 +251,8 @@ defines = strict("defines", {
     crafter_modules = 4, lab_modules = 3, mining_drill_modules = 2, beacon_modules = 1,
     -- Vehicles' trunks and fuel (ui_actions.lua's fast transfer, N2).
     car_trunk = 2, spider_trunk = 2, fuel = 1, burnt_result = 6,
+    -- Vehicles' logistic trash slots (LO0): index 4 in both (INVENTORY_ROLES).
+    car_trash = 4, spider_trash = 4,
   }),
   rocket_silo_status = strict("defines.rocket_silo_status", {
     building_rocket = 0, create_rocket = 1, lights_blinking_open = 2, doors_opening = 3, doors_opened = 4,
@@ -422,7 +440,7 @@ local function entity_proto(name, type, w, h, extra)
   local p = {
     name = name, type = type, selection_box = box(w, h), collision_box = box(w - 0.2, h - 0.2),
     map_color = { r = 0.5, g = 0.5, b = 0.5, a = 1 }, friendly_map_color = { r = 0.2, g = 0.6, b = 0.9, a = 1 },
-    tile_width = math.ceil(w), tile_height = math.ceil(h),
+    tile_width = math.ceil(w), tile_height = math.ceil(h), supports_direction = true,
     mineable_properties = { minable = true, mining_time = 0.5, products = { { type = "item", name = name, amount = 1 } } },
     infinite_resource = false, mining_speed = nil, crafting_categories = nil,
     unit_numbered = true, rotatable = false, build_grid_size = 1,
@@ -454,6 +472,14 @@ local function reactor_connections()
   return out
 end
 
+-- How much a pole's reach grows with its quality (QW0): the medium pole's numbers (normal 9 and 3.5, uncommon 11
+-- and 4.5, rare 13 and 5.5, legendary 19 and 8.5) as the change from normal, added to each pole's own. [wire, supply].
+local POLE_GROWTH = { uncommon = { 2, 1 }, rare = { 4, 2 }, legendary = { 10, 5 } }
+local function pole_growth(q, i)
+  local name = type(q) == "table" and q.name or q or "normal"
+  return POLE_GROWTH[name] and POLE_GROWTH[name][i] or 0
+end
+
 local entity_protos = {
   character = entity_proto("character", "character", 0.4, 0.4, { mining_speed = 0.5, crafting_categories = { crafting = true } }),
   ["transport-belt"] = entity_proto("transport-belt", "transport-belt", 1, 1, { rotatable = true, fast_replaceable_group = "transport-belt" }),
@@ -476,8 +502,9 @@ local entity_protos = {
     crafting_categories = { chemistry = true },
     fluidbox_prototypes = { { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} }, { pipe_connections = {} } } }),
   ["stone-furnace"] = entity_proto("stone-furnace", "furnace", 2, 2, { crafting_categories = { smelting = true } }),
-  ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1),
-  lab = entity_proto("lab", "lab", 3, 3, { lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
+  ["wooden-chest"] = entity_proto("wooden-chest", "container", 1, 1, { supports_direction = false }),
+  lab = entity_proto("lab", "lab", 3, 3, { supports_direction = false,
+    lab_inputs = { "automation-science-pack", "logistic-science-pack" } }),
   -- (A drill: belt_sim.lua's actors; its drop spot and mining progress set by the harness.)
   ["burner-mining-drill"] = entity_proto("burner-mining-drill", "mining-drill", 2, 2, { rotatable = true, mining_speed = 0.25,
     resource_categories = { ["basic-solid"] = true }, require_resources_to_place = true }),
@@ -488,6 +515,9 @@ local entity_protos = {
     inserter_pickup_position = { 0, -1 }, inserter_drop_position = { 0, 1.2 },
     get_inserter_rotation_speed = function() return 0.04 end, get_inserter_extension_speed = function() return 0.1 end }),
   -- 2.x lists each pipe connection's position for all four directions (north first).
+  -- A fluid pump (its box is set by the harness; it has no segment of its own).
+  pump = entity_proto("pump", "pump", 1, 2, { rotatable = true,
+    fluidbox_prototypes = { { pipe_connections = {} } } }),
   ["offshore-pump"] = entity_proto("offshore-pump", "offshore-pump", 1, 2, { rotatable = true,
     fluidbox_prototypes = { { pipe_connections = { { connection_type = "normal", flow_direction = "output", direction = 0,
       positions = { { x = 0, y = -0.5 }, { x = 0.5, y = 0 }, { x = 0, y = 0.5 }, { x = -0.5, y = 0 } } } } } } }),
@@ -518,10 +548,12 @@ local entity_protos = {
   ["rail-support"] = entity_proto("rail-support", "rail-support", 2, 2, { rotatable = true }),
   -- 2.x reads the supply area and wire reach through methods (they depend on quality).
   ["small-electric-pole"] = entity_proto("small-electric-pole", "electric-pole", 1, 1, {
-    get_max_wire_distance = function() return 7.5 end, get_supply_area_distance = function() return 2.5 end,
+    get_max_wire_distance = function(q) return 7.5 + pole_growth(q, 1) end,
+    get_supply_area_distance = function(q) return 2.5 + pole_growth(q, 2) end,
   }),
   ["big-electric-pole"] = entity_proto("big-electric-pole", "electric-pole", 2, 2, {
-    get_max_wire_distance = function() return 30 end, get_supply_area_distance = function() return 2 end,
+    get_max_wire_distance = function(q) return 30 + pole_growth(q, 1) end,
+    get_supply_area_distance = function(q) return 2 + pole_growth(q, 2) end,
   }),
   ["gun-turret"] = entity_proto("gun-turret", "ammo-turret", 2, 2, { attack_parameters = { range = 18 } }),
   roboport = entity_proto("roboport", "roboport", 4, 4, { logistic_radius = 25, construction_radius = 55 }),
@@ -600,13 +632,15 @@ local entity_protos = {
   ["flamethrower-turret"] = entity_proto("flamethrower-turret", "fluid-turret", 2, 3),
   tank = entity_proto("tank", "car", 3, 4),
   -- 2.1's storage tank: four connections at two corners (base data: north and west at {-1, -1}, east and south at {1, 1}).
-  ["storage-tank"] = entity_proto("storage-tank", "storage-tank", 3, 3, { rotatable = true,
+  ["storage-tank"] = entity_proto("storage-tank", "storage-tank", 3, 3, { rotatable = true, two_direction_only = true,
     fluidbox_prototypes = { { pipe_connections = {
       { connection_type = "normal", flow_direction = "input-output", direction = 0, positions = { { x = -1, y = -1 }, { x = 1, y = -1 }, { x = 1, y = 1 }, { x = -1, y = 1 } } },
       { connection_type = "normal", flow_direction = "input-output", direction = 4, positions = { { x = 1, y = 1 }, { x = -1, y = 1 }, { x = -1, y = -1 }, { x = 1, y = -1 } } },
       { connection_type = "normal", flow_direction = "input-output", direction = 8, positions = { { x = 1, y = 1 }, { x = -1, y = 1 }, { x = -1, y = -1 }, { x = 1, y = -1 } } },
       { connection_type = "normal", flow_direction = "input-output", direction = 12, positions = { { x = -1, y = -1 }, { x = 1, y = -1 }, { x = 1, y = 1 }, { x = -1, y = 1 } } } } } } }),
   ["heat-pipe"] = entity_proto("heat-pipe", "heat-pipe", 1, 1),
+  -- A generator with two_direction_only: a flip reflects its direction (only a storage tank swaps its two).
+  ["steam-engine"] = entity_proto("steam-engine", "generator", 3, 5, { rotatable = true, two_direction_only = true }),
   ["requester-chest"] = entity_proto("requester-chest", "logistic-container", 1, 1, { logistic_mode = "requester" }),
   ["storage-chest"] = entity_proto("storage-chest", "logistic-container", 1, 1, { logistic_mode = "storage" }),
   ["logistic-robot"] = entity_proto("logistic-robot", "logistic-robot", 0.5, 0.5, {
@@ -667,6 +701,9 @@ for _, n in pairs({ "assembling-machine-1", "lab", "beacon" }) do
   entity_protos[n].module_inventory_size = 2
   entity_protos[n].allowed_effects = { speed = true, productivity = n == "assembling-machine-1", consumption = true, pollution = true, quality = true }
 end
+-- Four slots (Alt-mode's third-slot check, alt_mode views' 24_alt_view slice).
+entity_protos["assembling-machine-2"].module_inventory_size = 4
+entity_protos["assembling-machine-2"].allowed_effects = { speed = true, productivity = true, consumption = true, pollution = true, quality = true }
 -- Where Alt-mode draws an entity's icons (alt_mode.lua, K1, K2): every prototype's
 -- icon_draw_specification (the game gives each one; the default {0, 0}, 1 stays out of eprops) and
 -- icons_positioning, read back with every field filled in as 2.1 does: Space Age's lab and the
@@ -730,7 +767,7 @@ end
 local tile_protos = {
   ["grass-1"] = { name = "grass-1", map_color = { r = 0.2, g = 0.5, b = 0.1, a = 1 } },
   water = { name = "water", map_color = { r = 0.1, g = 0.2, b = 0.6, a = 1 } },
-  concrete = { name = "concrete", map_color = { r = 0.4, g = 0.4, b = 0.4, a = 1 } },
+  concrete = { name = "concrete", map_color = { r = 0.4, g = 0.4, b = 0.4, a = 1 }, items_to_place_this = { { name = "concrete", count = 1 } } },
   ["stone-path"] = { name = "stone-path", map_color = { r = 0.4, g = 0.38, b = 0.35, a = 1 } },
   ["space-platform-foundation"] = { name = "space-platform-foundation", map_color = { r = 0.3, g = 0.3, b = 0.32, a = 1 } },
   ["empty-space"] = { name = "empty-space", map_color = { r = 0, g = 0, b = 0, a = 1 } },
@@ -755,6 +792,7 @@ end
 for _, n in pairs({ "blueprint", "deconstruction-planner", "upgrade-planner", "blueprint-book" }) do
   item_protos[n] = { name = n, place_result = nil }
 end
+item_protos["blueprint-book"].type = "blueprint-book"
 item_protos["wooden-chest"] = { name = "wooden-chest", place_result = entity_protos["wooden-chest"] }
 item_protos["small-electric-pole"] = { name = "small-electric-pole", place_result = entity_protos["small-electric-pole"] }
 item_protos["big-electric-pole"] = { name = "big-electric-pole", place_result = entity_protos["big-electric-pole"] }
@@ -773,6 +811,12 @@ entity_protos["curved-rail-a"].items_to_place_this = { { name = "rail", count = 
 entity_protos["rail-support"].items_to_place_this = { { name = "rail-support", count = 1 } }
 item_protos["rail-support"] = { name = "rail-support", place_result = entity_protos["rail-support"] }
 entity_protos["transport-belt"].related_underground_belt = entity_protos["underground-belt"]
+-- The sort key the game gives every entity prototype (its order, a string), and the target an upgrade
+-- planner turns a prototype into (next_upgrade): what an empty upgrade planner works from.
+for name, p in pairs(entity_protos) do
+  p.order = p.order or name
+end
+entity_protos["transport-belt"].next_upgrade = entity_protos["fast-transport-belt"]
 entity_protos["underground-belt"].items_to_place_this = { { name = "underground-belt", count = 1 } }
 -- Tiles (place_as_tile_result: a tile that can't go where the condition's layers are) and capsules.
 -- Both are plain tables in the game (PlaceAsTileResult, CapsuleAction), so missing keys read nil.
@@ -791,6 +835,8 @@ item_protos.rocket = { name = "rocket", type = "ammo", place_result = nil }
 entity_protos["burner-inserter"].items_to_place_this = { { name = "burner-inserter", count = 1 } }
 -- The electric drill's item builds it (placing one over uranium ore: the "Uranium mining" research's rule).
 item_protos["electric-mining-drill"] = { name = "electric-mining-drill", place_result = entity_protos["electric-mining-drill"] }
+-- A car's item (QW0 review: a car of another quality is not replaced by a build or a ghost's mark).
+item_protos.car = { name = "car", place_result = entity_protos.car }
 for _, n in pairs({ "iron-plate", "copper-plate", "wood", "pistol", "firearm-magazine", "burner-mining-drill", "iron-ore", "iron-gear-wheel",
   "space-platform-starter-pack" }) do
   item_protos[n] = { name = n, place_result = nil }
@@ -820,7 +866,9 @@ local equipment_protos = {
   ["battery-equipment"] = { type = "battery-equipment", w = 1, h = 2, max_energy = 20000000 },
   ["exoskeleton-equipment"] = { type = "movement-bonus-equipment", w = 2, h = 4, max_energy = 400000, movement = 0.3 },
   ["night-vision-equipment"] = { type = "night-vision-equipment", w = 2, h = 2, max_energy = 120000 },
-  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000 },
+  ["personal-roboport-equipment"] = { type = "roboport-equipment", w = 2, h = 2, max_energy = 35000000, charging = 6 },
+  -- 60 kW peak (1000 J a tick) per panel, as the grid's max_solar_energy sums them.
+  ["solar-panel-equipment"] = { type = "solar-panel-equipment", w = 1, h = 1, max_energy = 0, solar = 1000 },
 }
 for name, e in pairs(equipment_protos) do
   e.name = name
@@ -987,7 +1035,8 @@ prototypes = strict("LuaPrototypes", {
   space_location = space_locations, space_connection = space_connections, surface_property = surface_properties,
   asteroid_chunk = asteroid_chunks, quality = qualities, recipe = recipe_protos, decorative = decorative_protos, technology = {},
   -- Only the skull (corpses.lua's map marker).
-  virtual_signal = { ["signal-skull"] = strict("LuaVirtualSignalPrototype", { name = "signal-skull" }) },
+  virtual_signal = { ["signal-skull"] = strict("LuaVirtualSignalPrototype", { name = "signal-skull" }),
+    ["signal-A"] = strict("LuaVirtualSignalPrototype", { name = "signal-A" }) },
   damage_type = damage_type_protos,
   -- Only the "type" filter (enemy_sight.lua's units).
   get_entity_filtered = function(filters)
@@ -1162,6 +1211,7 @@ forces.player = setmetatable({
   worker_robots_battery_modifier = 0,
   mining_with_fluid = false, -- the "Uranium mining" research's effect (false on a new map)
   character_logistic_requests = false,
+  vehicle_logistics = true, -- cars and spidertrons have requester points (LO0's tests set it false)
   recipes = {
     ["iron-gear-wheel"] = make_recipe("iron-gear-wheel", true, "crafting", {
       ingredients = { { type = "item", name = "iron-plate", amount = 2 } },
@@ -1205,6 +1255,25 @@ forces.player = setmetatable({
     table.sort(out)
     return out
   end,
+  -- LuaLogisticGroup: its members are the sections in it.
+  get_logistic_group = function(name)
+    assert(type(name) == "string", "get_logistic_group(name)")
+    assert(F.logistic_groups[name], "no logistic group " .. name)
+    local members = {}
+    for i, sec in ipairs(F.logistic_group_members[name] or {}) do
+      members[i] = sec
+    end
+    return { name = name, members = members }
+  end,
+  -- Deleting a group: its sections keep their requests and are in no group.
+  delete_logistic_group = function(name)
+    assert(type(name) == "string" and F.logistic_groups[name], "delete_logistic_group: no group " .. name)
+    for _, sec in ipairs(F.logistic_group_members[name] or {}) do
+      sec.group = ""
+    end
+    F.logistic_groups[name] = nil
+    F.logistic_group_members[name] = nil
+  end,
   is_quality_unlocked = function(q)
     assert(type(q) == "string" and qualities[q], "is_quality_unlocked: a quality name")
     return q ~= "epic" and q ~= "legendary"
@@ -1215,10 +1284,17 @@ forces.player = setmetatable({
     local cx, cy = c.x or c[1], c.y or c[2]
     return F.charted[cx .. "," .. cy] == true
   end,
-  -- A headless server with no player reveals nothing, even beside a working radar (2.1.23).
+  -- F.visible says which chunks the force sees now (a headless server with no player sees none).
   is_chunk_visible = function(surface, c)
     assert(surface and surface.index and (c.x or c[1]), "is_chunk_visible(surface, chunk)")
-    return false
+    local cx, cy = c.x or c[1], c.y or c[2]
+    return F.visible[cx .. "," .. cy] == true
+  end,
+  -- The game's own picture of a chunk (2048 bytes), nil when it isn't charted.
+  get_chunk_chart = function(surface, c)
+    assert(surface and surface.index and (c.x or c[1]), "get_chunk_chart(surface, chunk)")
+    local cx, cy = c.x or c[1], c.y or c[2]
+    return F.chunk_charts[cx .. "," .. cy]
   end,
   chart = function(surface, area)
     assert(surface and surface.index and area[1] and area[2], "chart(surface, area)")
@@ -1352,6 +1428,210 @@ F.planner_methods = {}
 
 local stack_handles = setmetatable({}, { __mode = "k" }) -- LuaItemStack view -> {slots, index}
 
+-- A blueprint's window fields (LuaItemStack) and where the fake keeps them in its slot.
+local BLUEPRINT_FIELDS = {
+  blueprint_description = "desc", blueprint_snap_to_grid = "snap", blueprint_absolute_snapping = "abs",
+  blueprint_position_relative_to_grid = "relpos",
+}
+
+-- A planner's fields, kept in its slot: ef (index -> {name, quality, comparator}), tf (index -> tile name),
+-- emode, tmode and tsel (the game's defines numbers, whitelist and normal being 0), trees (trees and rocks
+-- only), mappers (a list of {from, to}; an empty mapping is {}) and pdesc (its description).
+local PLANNERS = { ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
+
+local function shallow(t)
+  if not t then
+    return nil
+  end
+  local out = {}
+  for k, v in pairs(t) do
+    out[k] = v
+  end
+  return out
+end
+
+-- The planner fields of a stack, copied as a copy of a planner stack has them.
+local function planner_fields(from)
+  local out = { trees = from.trees, emode = from.emode, tmode = from.tmode, tsel = from.tsel, pdesc = from.pdesc }
+  if from.ef then
+    out.ef = {}
+    for k, f in pairs(from.ef) do
+      out.ef[k] = shallow(f)
+    end
+  end
+  out.tf = shallow(from.tf)
+  if from.mappers then
+    out.mappers = {}
+    for j, m in ipairs(from.mappers) do
+      out.mappers[j] = { from = shallow(m.from), to = shallow(m.to) }
+    end
+  end
+  return out
+end
+
+-- The largest index of a sparse list, 0 when empty: the count the game gives filters (gaps included).
+local function last_index(t)
+  local n = 0
+  for k in pairs(t or {}) do
+    if k > n then
+      n = k
+    end
+  end
+  return n
+end
+
+-- set_entity_filter: nil empties the index; a name the game doesn't know is refused (false). As the game
+-- does, a filter set while the tile selection is normal makes it never (always stays).
+local function write_entity_filter(slot, index, filter)
+  slot.ef = slot.ef or {}
+  if filter == nil then
+    slot.ef[index] = nil
+    return true
+  end
+  if not (type(filter) == "table" and prototypes.entity[filter.name]) then
+    return false
+  end
+  slot.ef[index] = { name = filter.name, quality = filter.quality, comparator = filter.comparator }
+  if (slot.tsel or 0) == 0 then
+    slot.tsel = 2
+  end
+  return true
+end
+
+local function write_tile_filter(slot, index, filter)
+  slot.tf = slot.tf or {}
+  if filter == nil then
+    slot.tf[index] = nil
+    return true
+  end
+  if not tile_protos[filter] then
+    return false
+  end
+  slot.tf[index] = filter
+  return true
+end
+
+-- set_mapper: nil empties a side. The comparator is kept as given (any one). Trailing empty mappings go, so
+-- the count drops as in the game.
+local function write_mapper(slot, index, kind, mapper)
+  assert(kind == "from" or kind == "to", "set_mapper(index, 'from' | 'to', mapper)")
+  slot.mappers = slot.mappers or {}
+  for j = #slot.mappers + 1, index do
+    slot.mappers[j] = {}
+  end
+  slot.mappers[index][kind] = shallow(mapper)
+  while #slot.mappers > 0 do
+    local last = slot.mappers[#slot.mappers]
+    if last.from or last.to then
+      break
+    end
+    slot.mappers[#slot.mappers] = nil
+  end
+end
+
+-- A book's pages: a sparse list of the page slots (the game's book has as many places as its last used one),
+-- and the book's slot by its page list, so a change to a page can move the book's active page on (weak: a
+-- page list goes with its book).
+local book_of = setmetatable({}, { __mode = "k" })
+local BOOK_ITEMS = { blueprint = true, ["blueprint-book"] = true, ["deconstruction-planner"] = true, ["upgrade-planner"] = true }
+-- A book goes into another while its levels of books come to six or fewer (the inserted book's own included).
+local MAX_BOOK_LEVELS = 7
+
+-- How many levels of books a slot has, itself included (0 for anything but a book).
+local function book_depth(slot)
+  if not slot or slot.name ~= "blueprint-book" then
+    return 0
+  end
+  local deepest = 0
+  for _, page in pairs(slot.pages or {}) do
+    deepest = math.max(deepest, book_depth(page))
+  end
+  return 1 + deepest
+end
+
+-- The slot table a stack is: a view's slot, or the table itself.
+local function slot_of(stack)
+  local h = stack_handles[stack]
+  if h then
+    return h[1][h[2]]
+  end
+  return stack
+end
+
+local clone_slot
+-- A book's page list copied with its book (the pages of books in books too).
+local function copy_pages(pages, owner)
+  local out = {}
+  book_of[out] = owner
+  for k, page in pairs(pages) do
+    out[k] = clone_slot(page)
+  end
+  return out
+end
+
+-- A copy of a slot table, as set_stack and a book's insert make one: a planner's filters and mappings copied,
+-- a book's pages copied with it.
+clone_slot = function(from)
+  local out = {}
+  for k, v in pairs(from) do
+    out[k] = v
+  end
+  if PLANNERS[from.name] then
+    for k, v in pairs(planner_fields(from)) do
+      out[k] = v
+    end
+  end
+  if from.pages or from.name == "blueprint-book" then
+    out.pages = copy_pages(from.pages or {}, out)
+  end
+  return out
+end
+
+-- The active page moves on when it is emptied: to the next page that holds one, and after the last to the
+-- first. Nothing when no page is left.
+local function pages_changed(pages)
+  local book = book_of[pages]
+  if not book then
+    return
+  end
+  local a = book.active or 1
+  if pages[a] then
+    return
+  end
+  local n = last_index(pages)
+  for k = a + 1, n do
+    if pages[k] then
+      book.active = k
+      return
+    end
+  end
+  for k = 1, math.min(a - 1, n) do
+    if pages[k] then
+      book.active = k
+      return
+    end
+  end
+end
+
+-- Another stack written over the active page (set_stack, swap_stack) moves the active page on as well, as if the
+-- place were emptied first (measured in 2.1.25). Called before the change.
+local function page_rewritten(slots, i)
+  local book, was = book_of[slots], slots[i]
+  if book and was and (book.active or 1) == i then
+    slots[i] = nil
+    pages_changed(slots)
+    slots[i] = was
+  end
+end
+
+-- A book's pages as a LuaInventory, made after item_stack: book_pages(book).
+local book_pages
+
+-- The slot filters of each inventory by its slots, and the last item number given out (item_number: a book's own,
+-- which it keeps when it is swapped to another slot).
+local slot_filters = setmetatable({}, { __mode = "k" })
+local last_number = 0
+
 -- A view of one slot, like LuaItemStack: reads follow the slot, count is writable, and
 -- transfer_stack / swap_stack / set_stack / clear change it. Reading an empty stack's item is
 -- an error, as in the game.
@@ -1371,6 +1651,19 @@ local function item_stack(slots, i)
       end
       if k == "name" or k == "count" then
         return slot[k]
+      elseif slot.name == "blueprint-book" and k == "item_number" then
+        if not slot.number then
+          last_number = last_number + 1
+          slot.number = last_number
+        end
+        return slot.number
+      elseif slot.name == "blueprint" and BLUEPRINT_FIELDS[k] then
+        if k == "blueprint_description" then
+          return slot.desc or ""
+        end
+        return slot[BLUEPRINT_FIELDS[k]]
+      elseif slot.name == "blueprint-book" and k == "blueprint_description" then
+        return slot.desc or ""
       elseif k == "is_blueprint" then
         return slot.name == "blueprint"
       elseif k == "is_blueprint_book" then
@@ -1380,20 +1673,54 @@ local function item_stack(slots, i)
       elseif slot.name == "blueprint-book" and k == "get_inventory" then
         return function(id)
           assert(id == defines.inventory.item_main, "a book has only item_main")
-          return slot.pages
+          return book_pages(slot)
         end
       elseif slot.name == "blueprint-book" and k == "active_index" then
         return slot.active or 1
       elseif slot.name == "blueprint" and k == "set_blueprint_entities" then
-        return function(list) slot.bp = list end
-      elseif slot.name == "blueprint" and k == "get_blueprint_tiles" then
-        return function() return {} end
+        -- The list is numbered anew (entity_number 1 .. n), as the game does.
+        return function(list)
+          slot.bp = {}
+          for i, b in ipairs(list) do
+            local copy = {}
+            for key, v in pairs(b) do
+              copy[key] = v
+            end
+            copy.entity_number = i
+            slot.bp[i] = copy
+          end
+        end
       elseif k == "is_deconstruction_item" then
         return slot.name == "deconstruction-planner"
       elseif k == "is_upgrade_item" then
         return slot.name == "upgrade-planner"
-      elseif k == "label" and (slot.name == "blueprint" or slot.name == "blueprint-book") then
+      elseif k == "label" and (slot.name == "blueprint" or slot.name == "blueprint-book" or PLANNERS[slot.name]) then
         return slot.label
+      elseif k == "planner_description" and PLANNERS[slot.name] then
+        return slot.pdesc
+      elseif slot.name == "deconstruction-planner" and k == "entity_filter_count" then
+        return last_index(slot.ef)
+      elseif slot.name == "deconstruction-planner" and k == "tile_filter_count" then
+        return last_index(slot.tf)
+      elseif slot.name == "deconstruction-planner" and k == "get_entity_filter" then
+        return function(index)
+          local f = (slot.ef or {})[index]
+          return f and shallow(f) or nil
+        end
+      elseif slot.name == "deconstruction-planner" and k == "set_entity_filter" then
+        return function(index, filter) return write_entity_filter(slot, index, filter) end
+      elseif slot.name == "deconstruction-planner" and k == "get_tile_filter" then
+        return function(index) return (slot.tf or {})[index] end
+      elseif slot.name == "deconstruction-planner" and k == "set_tile_filter" then
+        return function(index, filter) return write_tile_filter(slot, index, filter) end
+      elseif slot.name == "deconstruction-planner" and k == "trees_and_rocks_only" then
+        return slot.trees == true
+      elseif slot.name == "deconstruction-planner" and k == "entity_filter_mode" then
+        return slot.emode or defines.deconstruction_item.entity_filter_mode.whitelist
+      elseif slot.name == "deconstruction-planner" and k == "tile_filter_mode" then
+        return slot.tmode or defines.deconstruction_item.tile_filter_mode.whitelist
+      elseif slot.name == "deconstruction-planner" and k == "tile_selection_mode" then
+        return slot.tsel or defines.deconstruction_item.tile_selection_mode.normal
       elseif slot.name == "upgrade-planner" and k == "mapper_count" then
         return #(slot.mappers or {})
       elseif slot.name == "upgrade-planner" and k == "get_mapper" then
@@ -1408,14 +1735,7 @@ local function item_stack(slots, i)
           return m.to
         end
       elseif slot.name == "upgrade-planner" and k == "set_mapper" then
-        return function(index, kind, mapper)
-          assert(kind == "from" or kind == "to", "set_mapper(index, 'from' | 'to', mapper)")
-          slot.mappers = slot.mappers or {}
-          for j = #slot.mappers + 1, index do
-            slot.mappers[j] = {}
-          end
-          slot.mappers[index][kind] = mapper
-        end
+        return function(index, kind, mapper) return write_mapper(slot, index, kind, mapper) end
       elseif k == "preview_icons" and (slot.name == "blueprint" or slot.name == "blueprint-book"
           or slot.name == "deconstruction-planner" or slot.name == "upgrade-planner") then
         return slot.icons or {}
@@ -1444,16 +1764,49 @@ local function item_stack(slots, i)
       error("LuaItemStack doesn't contain key " .. tostring(k), 2)
     end,
     __newindex = function(_, k, v)
-      if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book") then
-        slots[i].label = v
+      if BLUEPRINT_FIELDS[k] and slots[i] and slots[i].name == "blueprint" then
+        slots[i][BLUEPRINT_FIELDS[k]] = v
         return
+      end
+      if k == "blueprint_description" and slots[i] and slots[i].name == "blueprint-book" then
+        slots[i].desc = v
+        return
+      end
+      if k == "label" and slots[i] and (slots[i].name == "blueprint" or slots[i].name == "blueprint-book"
+          or PLANNERS[slots[i].name]) then
+        assert(type(v) == "string", "bad argument #1 of 2 to '__newindex' (string expected)")
+        slots[i].label = v ~= "" and v or nil
+        return
+      end
+      if k == "planner_description" and slots[i] and PLANNERS[slots[i].name] then
+        assert(type(v) == "string", "planner_description must be a string")
+        slots[i].pdesc = v ~= "" and v or nil
+        return
+      end
+      if slots[i] and slots[i].name == "deconstruction-planner" then
+        if k == "trees_and_rocks_only" then
+          slots[i].trees = v == true
+          return
+        elseif k == "entity_filter_mode" or k == "tile_filter_mode" or k == "tile_selection_mode" then
+          local modes = defines.deconstruction_item[k]
+          local ok = false
+          for _, mode in pairs(modes) do
+            ok = ok or mode == v
+          end
+          assert(ok, k .. ": a defines.deconstruction_item value")
+          slots[i][k == "entity_filter_mode" and "emode" or k == "tile_filter_mode" and "tmode" or "tsel"] = v
+          return
+        end
       end
       if k == "preview_icons" and slots[i] then
         slots[i].icons = v
         return
       end
       if k == "active_index" and slots[i] and slots[i].name == "blueprint-book" then
-        slots[i].active = v
+        -- Only a place that holds a page: an empty one, or one past the end, does nothing.
+        if slots[i].pages and slots[i].pages[v] then
+          slots[i].active = v
+        end
         return
       end
       if k == "spoil_percent" and slots[i] then
@@ -1469,11 +1822,6 @@ local function item_stack(slots, i)
       end
       if k == "preview_icons" and slots[i] then
         slots[i].icons = v
-        return
-      end
-      if k == "active_index" and slots[i] and slots[i].name == "blueprint-book" then
-        assert(type(v) == "number" and v >= 1 and v <= 6, "active_index: a page of the book")
-        slots[i].active = v
         return
       end
       assert(k == "count" and slots[i] and v >= 1, "LuaItemStack: can't write " .. tostring(k))
@@ -1503,40 +1851,74 @@ local function item_stack(slots, i)
     if to then
       to.count = to.count + n
     else
-      slots[i] = { name = from.name, count = n, quality = from.quality }
+      slots[i] = { name = from.name, count = n, quality = from.quality, spoil = from.spoil }
     end
     from.count = from.count - n
     if from.count == 0 then
       h[1][h[2]] = nil
+      pages_changed(h[1])
     end
     return n == want
   end
+  -- A book's place takes only a blueprint, book or planner: for anything else nothing changes and false.
   methods.swap_stack = function(other)
     local h = stack_handles[other]
-    slots[i], h[1][h[2]] = h[1][h[2]], slots[i]
+    local incoming = h[1][h[2]]
+    if book_of[slots] and incoming and not BOOK_ITEMS[incoming.name] then
+      return false
+    end
+    page_rewritten(slots, i)
+    page_rewritten(h[1], h[2])
+    slots[i], h[1][h[2]] = incoming, slots[i]
+    pages_changed(slots)
+    pages_changed(h[1])
     return true
   end
   methods.set_stack = function(spec)
     local h = spec and stack_handles[spec]
+    -- A slot filtered to another item refuses it: nothing changes, and false.
+    local filter = (slot_filters[slots] or {})[i]
+    local incoming = h and h[1][h[2]] or not h and spec
+    if filter and incoming and incoming.name ~= filter.name then
+      return false
+    end
+    page_rewritten(slots, i)
     if h then -- another LuaItemStack: a copy of it, blueprint and all
       local from = h[1][h[2]]
-      slots[i] = from and { name = from.name, count = from.count, quality = from.quality, bp = from.bp } or nil
+      -- (The label, icons and window fields come with it, as the game's copy does.)
+      slots[i] = from and { name = from.name, count = from.count, quality = from.quality, bp = from.bp,
+        tiles = from.tiles, label = from.label, icons = from.icons, desc = from.desc, snap = from.snap,
+        abs = from.abs, relpos = from.relpos } or nil
+      if from and PLANNERS[from.name] then
+        for key, v in pairs(planner_fields(from)) do
+          slots[i][key] = v
+        end
+      end
+      if from and from.pages then
+        slots[i].pages = copy_pages(from.pages, slots[i])
+        slots[i].active = from.active
+      end
+      pages_changed(slots)
       return true
     end
-    slots[i] = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
+    local fresh = spec and { name = spec.name, count = spec.count or 1, quality = spec.quality } or nil
+    slots[i] = fresh and fresh.name == "blueprint-book" and clone_slot(fresh) or fresh
+    pages_changed(slots)
     return true
   end
   methods.clear = function()
     slots[i] = nil
+    pages_changed(slots)
   end
-  -- Exchange strings: the fake's own format (F.export / F.import); 1 for anything else.
+  -- Exchange strings: the fake's own format (F.export / F.import); 1 for anything else. F.import_result: what a
+  -- string that imports returns in place of 0 (-1: with errors).
   methods.import_stack = function(data)
     local slot = F.import(data)
     if not slot then
       return 1
     end
     slots[i] = slot
-    return 0
+    return F.import_result or 0
   end
   -- LuaItemStack.use_capsule(entity, position): what was thrown is kept in F.capsules; a throw
   -- takes one from the stack.
@@ -1555,12 +1937,70 @@ local function item_stack(slots, i)
   return view
 end
 
+-- A book's pages as a LuaInventory: as many places as its last used one (none when it is empty), and a place
+-- past that raises. insert fills the first empty place or adds one at the end; 0 for a stack that isn't a
+-- blueprint, book or planner, or a book nested too deep.
+book_pages = function(book)
+  local pages = book.pages
+  local inv = {}
+  inv.insert = function(stack)
+    local src = slot_of(stack)
+    if not (src and BOOK_ITEMS[src.name]) then
+      return 0
+    end
+    if math.max(book_depth(book), 1 + book_depth(src)) > MAX_BOOK_LEVELS then
+      return 0
+    end
+    local place = 1
+    while pages[place] do
+      place = place + 1
+    end
+    pages[place] = clone_slot(src)
+    return 1
+  end
+  return setmetatable(inv, {
+    __index = function(_, k)
+      if type(k) == "number" then
+        assert(k >= 1 and k <= last_index(pages), "LuaInventory: index out of range")
+        return item_stack(pages, k)
+      end
+      error("LuaInventory doesn't contain key " .. tostring(k), 2)
+    end,
+    __len = function() return last_index(pages) end,
+  })
+end
+
 -- (F.make_inventory, below, for books' pages.)
 -- An inventory of `size` slots, like LuaInventory: inv[i] and #inv give its stacks; insert fills
 -- stacks of the same item first, then empty slots.
 -- What LuaEntity.get_inventory(i) returns per entity type, by 2.1.24's numbers (read live), as roles of the
 -- fake's inventories (a list: the first it has). Inventory 1 is a chest's, a burner's fuel, a wagon's cargo,
 -- a turret's ammo, the hub's main...; 2 a crafter's or lab's input, a chest's trash, a trunk; 3 an output.
+-- An inserter's filter slots as get_filter and set_filter, for data.filter_slot_count slots: each slot's ItemFilter
+-- as the game has it, a name, a quality ("" any) and a comparator.
+local function inserter_filter_slots(data)
+  local filters = {}
+  local get = function(i)
+    assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
+    local f = filters[i]
+    return f and { name = f.name, quality = f.quality, comparator = f.comparator } or nil
+  end
+  local set = function(i, f)
+    assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
+    assert(f == nil or type(f) == "string" or type(f) == "table", "set_filter: an item name, an ItemFilter or nil")
+    if type(f) == "string" then
+      f = { name = f, quality = "normal", comparator = "=" }
+    end
+    if f then
+      assert(f.quality == nil or f.quality == "" or qualities[f.quality], "set_filter: unknown quality " .. tostring(f.quality))
+      filters[i] = { name = f.name, quality = f.quality or "", comparator = f.comparator or "=" }
+    else
+      filters[i] = nil
+    end
+  end
+  return get, set
+end
+
 local INVENTORY_ROLES = {
   default = { { "chest", "fuel" }, "input", "output" },
   container = { "chest" },
@@ -1573,8 +2013,8 @@ local INVENTORY_ROLES = {
   ["logistic-robot"] = { "robot_cargo" },
   ["construction-robot"] = { "robot_cargo" },
   ["cargo-wagon"] = { "cargo" },
-  car = { "fuel", "trunk", "vehicle_ammo" },
-  ["spider-vehicle"] = { nil, "trunk", "vehicle_ammo" },
+  car = { "fuel", "trunk", "vehicle_ammo", "vehicle_trash" },
+  ["spider-vehicle"] = { nil, "trunk", "vehicle_ammo", "vehicle_trash" },
   locomotive = { "fuel" },
   ["ammo-turret"] = { "turret_ammo" },
   ["artillery-turret"] = { "vehicle_ammo" },
@@ -1589,7 +2029,8 @@ local function make_inventory(size)
   -- An item name, or {name, quality} (2.x ItemWithQualityID: only that quality).
   inv.get_item_count = function(name)
     local n = 0
-    local q = nil
+    -- A bare name counts normal quality only, as the game does; {name, quality} counts that quality.
+    local q = false
     if type(name) == "table" then
       q = name.quality ~= "normal" and name.quality or false
       name = name.name
@@ -1610,6 +2051,17 @@ local function make_inventory(size)
     return q ~= "normal" and q or nil
   end
   inv.insert = function(stack)
+    -- A blueprint, book or planner given as a stack keeps what it holds: a copy in the first empty slot.
+    local whole = slot_of(stack)
+    if whole and BOOK_ITEMS[whole.name] then
+      for k = 1, size do
+        if not slots[k] then
+          slots[k] = clone_slot(whole)
+          return 1
+        end
+      end
+      return 0
+    end
     local quality = quality_of(stack)
     local left = stack.count or 1
     for pass = 1, 2 do
@@ -1659,6 +2111,21 @@ local function make_inventory(size)
   inv.is_empty = function()
     return next(slots) == nil
   end
+  -- Whether the whole stack fits (LuaInventory.can_insert): room in the stacks of its item and
+  -- quality, then in the empty slots.
+  inv.can_insert = function(stack)
+    local quality = quality_of(stack)
+    local left = stack.count or 1
+    for i = 1, size do
+      local slot = slots[i]
+      if slot and slot.name == stack.name and slot.quality == quality then
+        left = left - (stack_size(stack.name) - slot.count)
+      elseif not slot then
+        left = left - stack_size(stack.name)
+      end
+    end
+    return left <= 0
+  end
   -- (Every slot taken: the alerts' platform storage check, alerts.lua.)
   inv.is_full = function()
     for k = 1, size do
@@ -1691,6 +2158,7 @@ local function make_inventory(size)
   -- Slot filters (the character's middle click): an ItemFilter by slot. A name alone means normal
   -- quality, "=" (2.1's ItemFilter); a table without a quality matches any quality.
   local filters = {}
+  slot_filters[slots] = filters
   inv.supports_filters = function() return true end
   inv.get_filter = function(i)
     assert(i >= 1 and i <= size, "get_filter: index out of range")
@@ -1764,6 +2232,32 @@ local function make_slots(size)
       end
       local ip = item_protos[slot.name]
       stack.prototype = strict("LuaItemPrototype", { name = slot.name, magazine_size = ip and ip.magazine_size or nil })
+      -- transfer_stack into this slot from another view (2.x): as much as fits, the item's data kept.
+      stack.transfer_stack = function(src, amount)
+        local h = stack_handles[src]
+        local from = h and h[1][h[2]]
+        if not from then
+          return false
+        end
+        local to = slots[k]
+        if to.name and (to.name ~= from.name or (to.quality or "normal") ~= (from.quality or "normal")) then
+          return false
+        end
+        local want = math.min(amount or from.count, from.count)
+        local n = math.min(want, stack_size(from.name) - (to.count or 0))
+        if n <= 0 then
+          return false
+        end
+        if not to.name then
+          to.name, to.count, to.ammo, to.spoil, to.quality = from.name, 0, from.ammo, from.spoil, from.quality
+        end
+        to.count = to.count + n
+        from.count = from.count - n
+        if from.count == 0 then
+          h[1][h[2]] = nil
+        end
+        return n == want
+      end
       return strict("LuaItemStack", stack)
     end,
     __len = function() return size end,
@@ -2117,13 +2611,65 @@ end
 -- A section in a group shares its filters with every other section of that group
 -- (F.logistic_groups[name]).
 F.logistic_groups = {}
+-- Each group's sections, in the order they joined (LuaLogisticGroup.members).
+F.logistic_group_members = {}
+local function check_filter(f)
+  assert(f.value and f.value.name and f.value.type, "a logistic filter needs value {type, name}")
+  -- Above a minimum of 0 the game needs a concrete quality and the "=" comparator; at 0 they may be nil.
+  assert(not (f.min and f.min > 0) or (f.value.quality and f.value.comparator == "="),
+    "a logistic filter above min 0 needs a quality and the '=' comparator")
+  assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
+  assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
+end
 local function make_section(group)
-  local filters = group and (F.logistic_groups[group] or {}) or {}
+  -- A section made in a group makes the group when it is new.
+  if group then
+    F.logistic_groups[group] = F.logistic_groups[group] or {}
+  end
+  local filters = group and F.logistic_groups[group] or {}
   local fields = { active = true, multiplier = 1, group = group or "" }
-  return setmetatable({}, {
+  local section
+  -- The group's sections list, with this one in it or out of it.
+  local function join_list(name, add)
+    local list = F.logistic_group_members[name] or {}
+    F.logistic_group_members[name] = list
+    for i = #list, 1, -1 do
+      if list[i] == section then
+        table.remove(list, i)
+      end
+    end
+    if add then
+      list[#list + 1] = section
+    end
+  end
+  -- The filters this section uses now: its group's when it is in one.
+  local function current()
+    return group and (F.logistic_groups[group] or {}) or filters
+  end
+  section = setmetatable({}, {
     __index = function(_, k)
       if k == "filters" then
-        return group and (F.logistic_groups[group] or {}) or filters
+        return current()
+      elseif k == "get_slot" then
+        return function(i) return current()[i] end
+      elseif k == "set_slot" then
+        return function(i, f)
+          check_filter(f)
+          -- Another slot with the same item, quality and comparator refuses it: its number comes back.
+          -- (The bridge's own rule, by quality levels, is checked before this; a different comparator
+          -- of the same quality, such as < rare beside = rare, is not a duplicate.)
+          local quality, comparator = f.value.quality, f.value.comparator
+          for other, g in pairs(current()) do
+            if other ~= i and g.value and g.value.name == f.value.name and g.value.quality == quality
+                and g.value.comparator == comparator then
+              return other
+            end
+          end
+          current()[i] = f
+          return nil
+        end
+      elseif k == "clear_slot" then
+        return function(i) current()[i] = nil end
       elseif fields[k] ~= nil then
         return fields[k]
       end
@@ -2139,19 +2685,24 @@ local function make_section(group)
         assert(type(v) == "string", "LuaLogisticSection.group is a string")
         if v == "" then
           filters = group and (F.logistic_groups[group] or {}) or filters
+          if group then
+            join_list(group, false)
+          end
           group = nil
         else
           F.logistic_groups[v] = F.logistic_groups[v] or filters
+          if group then
+            join_list(group, false)
+          end
           group = v
+          join_list(v, true)
         end
         fields.group = v
         return
       end
       assert(k == "filters", "LuaLogisticSection: can't write " .. tostring(k))
       for _, f in ipairs(v) do
-        assert(f.value and f.value.name and f.value.type and f.value.quality, "a logistic filter needs value {type, name, quality}")
-        assert(item_protos[f.value.name], "unknown item " .. tostring(f.value.name))
-        assert(type(f.min) == "number" and (f.max == nil or f.max >= f.min), "a logistic filter needs min <= max")
+        check_filter(f)
       end
       filters = v
       if group then
@@ -2159,6 +2710,10 @@ local function make_section(group)
       end
     end,
   })
+  if group then
+    join_list(group, true)
+  end
+  return section
 end
 
 -- Something with logistic sections: a requester chest's LuaLogisticSections or the character's
@@ -2179,6 +2734,8 @@ local function make_sections(point)
       elseif k == "remove_section" then
         return function(i)
           assert(sections[i], "remove_section: no section " .. tostring(i))
+          -- Out of its group first, so the group's members are right.
+          sections[i].group = ""
           table.remove(sections, i)
           return true
         end
@@ -2384,7 +2941,14 @@ local function make_entity(surface, params)
   end
   data.to_be_deconstructed = function() return F.decon_marks[data.self] == true end
   data.to_be_upgraded = function() return F.upgrade_marks[data.self] ~= nil end
-  data.get_upgrade_target = function() return F.upgrade_marks[data.self] end
+  -- Two values, as the game gives them (QW0): the target prototype and its quality.
+  data.get_upgrade_target = function()
+    local target = F.upgrade_marks[data.self]
+    if target then
+      return target, qualities[F.upgrade_quality[data.self] or "normal"]
+    end
+    return nil
+  end
   data.order_deconstruction = function(force)
     assert(force, "order_deconstruction(force)")
     F.decon_marks[data.self] = true
@@ -2398,13 +2962,17 @@ local function make_entity(surface, params)
   end
   data.order_upgrade = function(p)
     assert(p.force and p.target and p.target.name, "order_upgrade{target, force}")
+    -- The target's quality is kept (QW0); a mark in another quality of the same prototype is a new mark (true).
+    local tq = p.target.quality
     F.upgrade_marks[data.self] = entity_protos[p.target.name]
+    F.upgrade_quality[data.self] = type(tq) == "table" and tq.name or tq ~= "normal" and tq or nil
     raise("on_marked_for_upgrade", { entity = data.self, target = entity_protos[p.target.name] })
     return true
   end
   data.cancel_upgrade = function(force)
     assert(force, "cancel_upgrade(force)")
     F.upgrade_marks[data.self] = nil
+    F.upgrade_quality[data.self] = nil
     raise("on_cancelled_upgrade", { entity = data.self })
     return true
   end
@@ -2424,9 +2992,23 @@ local function make_entity(surface, params)
     data.ghost_name = params.inner_name
     data.ghost_prototype = entity_protos[params.inner_name]
     data.ghost_type = entity_protos[params.inner_name].type
+    -- A ghost of an inserter or a splitter keeps its settings as the entity has them (LuaEntity's functions work in a
+    -- ghost): an inserter's filters and "Use filters", a splitter's priorities (filter and priorities set by the test).
+    if data.ghost_type == "inserter" then
+      data.filter_slot_count = data.ghost_prototype.filter_count or 0
+      data.use_filters = false
+      data.inserter_filter_mode = "whitelist"
+      data.get_filter, data.set_filter = inserter_filter_slots(data)
+    elseif data.ghost_type == "splitter" or data.ghost_type == "lane-splitter" then
+      data.splitter_input_priority, data.splitter_output_priority = "none", "none"
+    end
     -- The recipe an assembler's ghost keeps from its blueprint (false: none). Not the game's API: the test reads
     -- it by reviving the ghost, as a real assembler's recipe reads.
     data.ghost_recipe = params.ghost_recipe or false
+    -- An assembler's ghost answers get_recipe with its recipe in the normal quality (Alt-mode's ghost views).
+    if data.ghost_recipe then
+      data.get_recipe = function() return prototypes.recipe[data.ghost_recipe], qualities.normal end
+    end
     -- A rolling stock ghost faces its way by orientation; its direction reads north (issue #13: the
     -- client drew every train ghost facing one way). Reviving it builds the carriage turned so.
     local stock = { locomotive = true, ["cargo-wagon"] = true, ["fluid-wagon"] = true, ["artillery-wagon"] = true }
@@ -2516,6 +3098,8 @@ local function make_entity(surface, params)
     shooting_target = true, commandable = true, chain_signal_state = true, item_request_proxy = true, max_health = true,
     -- A character's hub and cargo pod (LuaControl), nil when it sits in neither.
     hub = true, cargo_pod = true, cargo_pod_origin = true,
+    -- A roboport's logistic cell and a vehicle's logistics switch, nil when the test sets none.
+    logistic_cell = true, enable_logistics_while_moving = true,
   }
   local writable = {
     amount = true, walking_state = true, direction = true, health = true, riding_state = true,
@@ -2528,11 +3112,12 @@ local function make_entity(surface, params)
     held_stack = "harness", held_stack_position = "harness", position = "harness", crafting_progress = "harness",
     speed = "harness", shooting_target = "harness", orientation = "harness",
     relative_turret_orientation = true, torso_orientation = "harness", driver_is_gunner = true,
-    crafting_queue_progress = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
+    crafting_queue_progress = "harness", begin_crafting = "harness", status = "harness", energy = "harness", crafting_speed = "harness",
     signal_state = "harness", chain_signal_state = "harness", rail_layer = "harness",
     cliff_orientation = "harness",
     electric_network_id = "harness", is_flying = "harness", flight_height = "harness", productivity_bonus = "harness",
     color = true, character_inventory_slots_bonus = true, grid = "harness", allow_dispatching_robots = true,
+    enable_logistics_while_moving = true, logistic_cell = "harness",
     ignore_unprioritised_targets = true,
     mirroring = true, use_filters = true, inserter_filter_mode = true, inserter_stack_size_override = true,
     inserter_target_pickup_count = true,
@@ -2625,6 +3210,10 @@ local function make_entity(surface, params)
       return { left_top = { x = p.x + b.left_top.x, y = p.y + b.left_top.y },
         right_bottom = { x = p.x + b.right_bottom.x, y = p.y + b.right_bottom.y } }
     end
+    data.get_fluid_segment_filter = function(i)
+      storage_index(i)
+      return F.segment_filters[data.self]
+    end
     data.clear_fluid_segment_fluid = function(i)
       storage_index(i)
       local old = boxes[i]
@@ -2632,15 +3221,39 @@ local function make_entity(surface, params)
       boxes[i] = nil
       return old
     end
-    data.remove_fluid = function(spec)
-      assert(type(spec) == "table" and type(spec.index) == "number" and type(spec.amount) == "number",
-        "remove_fluid{index, amount}")
-      storage_index(spec.index)
-      local f = boxes[spec.index]
+    data.remove_fluid = function(i, amount)
+      assert(type(i) == "number" and type(amount) == "number", "remove_fluid(index, amount)")
+      storage_index(i)
+      local f = boxes[i]
       if f then
-        local left = f.amount - spec.amount
-        boxes[spec.index] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
+        local left = f.amount - amount
+        boxes[i] = left > 0 and strict("Fluid", { name = f.name, amount = left, temperature = f.temperature }) or nil
       end
+    end
+  end
+  -- A pump's or boiler's boxes: no segment (each box is its own), their neighbours from F.box_neighbours,
+  -- and clear_fluid(i) empties one. Their boxes come with F.set_fluid (the count grows with them).
+  if proto.type == "pump" or proto.type == "boiler" then
+    data.has_fluid_segment = function() return false end
+    data.get_fluid_box_neighbours = function(i)
+      local byBox = F.box_neighbours[data.self] or {}
+      return byBox[i] or {}
+    end
+    data.clear_fluid = function(i)
+      storage_index(i)
+      boxes[i] = nil
+    end
+  end
+  -- A pump's fluid filter (set_fluid_filter; the pump settings window's fluid, entity_ui.lua set_pump): one.
+  if proto.type == "pump" then
+    local fluid_filter = nil
+    data.get_fluid_filter = function(i)
+      assert(i == 1, "a pump has one fluid filter")
+      return fluid_filter and strict("LuaFluidPrototype", { name = fluid_filter }) or nil
+    end
+    data.set_fluid_filter = function(i, name)
+      assert(i == 1, "a pump has one fluid filter")
+      fluid_filter = name
     end
   end
   -- (L10) A crafting machine's storages' filters and connections, from the harness (F.fluid_conns).
@@ -3258,21 +3871,12 @@ local function make_entity(surface, params)
     data.splitter_input_priority, data.splitter_output_priority = "none", "none"
   elseif t == "inserter" then
     -- Filters by slot (fast and bulk inserters have five); the rest have none.
-    local filters = {}
     data.filter_slot_count = proto.filter_count or 0
     data.use_filters = false
     data.inserter_filter_mode = "whitelist"
     data.inserter_stack_size_override = 0
     data.inserter_target_pickup_count = 1
-    data.get_filter = function(i)
-      assert(i >= 1 and i <= data.filter_slot_count, "get_filter: slot out of range")
-      return filters[i] and { name = filters[i], quality = "normal", comparator = "=" } or nil
-    end
-    data.set_filter = function(i, f)
-      assert(i >= 1 and i <= data.filter_slot_count, "set_filter: slot out of range")
-      assert(f == nil or type(f) == "string", "set_filter: an item name or nil")
-      filters[i] = f
-    end
+    data.get_filter, data.set_filter = inserter_filter_slots(data)
     -- An empty hand resting over the pickup side.
     local d = data.direction / 16 * 2 * math.pi
     data.held_stack_position = { x = data.position.x - math.sin(d), y = data.position.y + math.cos(d) }
@@ -3392,7 +3996,7 @@ local function make_entity(surface, params)
   elseif t == "cargo-wagon" then
     invs.cargo = make_inventory(40)
   elseif t == "assembling-machine" then
-    invs.input, invs.output, invs.modules = make_inventory(6), make_inventory(4), make_inventory(2)
+    invs.input, invs.output, invs.modules = make_inventory(6), make_inventory(4), make_inventory(proto.module_inventory_size or 2)
     rawset(invs.modules, "index", defines.inventory.crafter_modules)
   elseif t == "space-platform-hub" then
     invs.chest, invs.trash = make_inventory(40), make_inventory(10)
@@ -3418,6 +4022,18 @@ local function make_entity(surface, params)
   -- vehicle's fuel slot: its burner's inventory.
   if t == "car" or t == "spider-vehicle" then
     invs.trunk = make_inventory(F.trunk_size or 20)
+    -- Logistic trash slots (F.vehicle_trash_size, 10 by default), and the requester point that holds
+    -- the vehicle's sections; none while the force has no vehicle logistics.
+    invs.vehicle_trash = make_inventory(F.vehicle_trash_size or 10)
+    local point = make_sections(true)
+    local member = t == "car" and "car_requester" or "spidertron_requester"
+    data.get_logistic_point = function(i)
+      assert(i == defines.logistic_member_index[member], "get_logistic_point: the vehicle's requester")
+      if forces.player.vehicle_logistics == false then
+        return nil
+      end
+      return point
+    end
   end
   if (t == "car" or t == "locomotive") and data.burner then
     invs.fuel = data.burner.inventory
@@ -3531,7 +4147,7 @@ local function make_entity(surface, params)
       for _, other in ipairs(surface.entities) do
         local a, b = data.position, other.position
         if other.type == "electric-pole" and other.force == data.force
-            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) then
+            and math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) <= (F.wire_reach or 9) + pole_growth(data.quality, 1) then
           F.connect(e, other, wire_type)
         end
       end
@@ -3621,10 +4237,19 @@ local function make_entity(surface, params)
     -- 2.x returns the recipe and its quality.
     data.get_recipe = function()
       if t == "furnace" then
-        local r = invs.input.get_item_count("iron-ore") > 0 and forces.player.recipes["iron-plate"] or nil
-        -- (previous_recipe: the last recipe it had, which the game keeps when the input runs out)
-        data.f3d_prev_recipe = r or data.f3d_prev_recipe
-        return r, qualities.normal
+        -- The recipe takes the quality of the ore in the input. (previous_recipe: the last recipe it had, with its
+        -- quality, which the game keeps when the input runs out.)
+        local ore
+        for _, it in ipairs(invs.input.get_contents()) do
+          if it.name == "iron-ore" then
+            ore = it.quality
+          end
+        end
+        local r = ore and forces.player.recipes["iron-plate"] or nil
+        if r then
+          data.f3d_prev_recipe, data.f3d_prev_quality = r, ore
+        end
+        return r, qualities[r and ore or "normal"]
       end
       return recipe, recipe and recipe_quality or nil
     end
@@ -3996,7 +4621,7 @@ local function make_entity(surface, params)
       if k == "previous_recipe" and t == "furnace" then
         data.get_recipe()
         local r = data.f3d_prev_recipe
-        return r and { name = prototypes.recipe[r.name], quality = qualities.normal } or nil
+        return r and { name = prototypes.recipe[r.name], quality = qualities[data.f3d_prev_quality or "normal"] } or nil
       end
       local v = data[k]
       if v == nil and not optional[k] and not (spider and k == "autopilot_destination") then
@@ -4062,7 +4687,7 @@ end
 
 local function make_surface(index, name, default_tile)
   local surface = {
-    index = index, name = name, entities = {}, tiles = {}, daytime = 0.2, darkness = 0, valid = true,
+    index = index, name = name, entities = {}, tiles = {}, tile_marks = {}, daytime = 0.2, darkness = 0, valid = true,
     ticks_per_day = 25000, always_day = false, freeze_daytime = false, min_brightness = 0.15, solar_power_multiplier = 1,
     dusk = 0.25, evening = 0.45, morning = 0.55, dawn = 0.75,
     map_gen_settings = { seed = 123456789 }, -- /seed (console.lua)
@@ -4082,6 +4707,12 @@ local function make_surface(index, name, default_tile)
   surface.get_tile = function(x, y)
     local n = surface.tiles[x .. "," .. y] or default_tile or ((x < -40) and "water" or "grass-1")
     return strict("LuaTile", { name = n, position = { x = x, y = y }, valid = true, prototype = tile_protos[n],
+      -- Marked for deconstruction (a cut of copied floor): surface.tile_marks, and a proxy as the game returns.
+      order_deconstruction = function(force)
+        assert(force, "LuaTile.order_deconstruction(force)")
+        surface.tile_marks[x .. "," .. y] = true
+        return strict("LuaEntity", { name = "deconstructible-tile-proxy", valid = true })
+      end,
       get_tile_ghosts = function(force)
         local out = {}
         for _, e in ipairs(surface.entities) do
@@ -4404,12 +5035,29 @@ local function make_surface(index, name, default_tile)
     end
     local out = {}
     for _, e in ipairs(surface.entities) do
-      if group and e.prototype.fast_replaceable_group == group and math.abs(e.position.x - x) < w / 2
+      -- The same building in another quality is replaced whatever its group (QW0).
+      local same_name = e.name == p.name and e.quality.name ~= (p.quality or "normal")
+      if (group and e.prototype.fast_replaceable_group == group or same_name) and math.abs(e.position.x - x) < w / 2
           and math.abs(e.position.y - y) < h / 2 and (e.name ~= p.name or e.quality.name ~= (p.quality or "normal")) then
         out[#out + 1] = e
       end
     end
     return out[1] and out or nil
+  end
+  -- The game's table for the same building in another quality (QW0): a splitter in the same or the opposite
+  -- direction, an underground entrance in the same direction, an exit in the opposite one, anything else in any.
+  local function same_name_replaces(old, p)
+    local d, od = old.direction, p.direction or 0
+    local opposite = (d + 8) % 16
+    if old.type == "splitter" then
+      return od == d or od == opposite
+    elseif old.type == "underground-belt" then
+      if old.belt_to_ground_type == "output" then
+        return od == opposite
+      end
+      return od == d
+    end
+    return true
   end
   -- A ghost's footprint (its inner prototype's tile size, turned for east and west) overlaps an existing ghost's.
   local function ghost_over_ghost(p)
@@ -4432,9 +5080,16 @@ local function make_surface(index, name, default_tile)
     end
     return false
   end
+  -- Says no where only the same building in the same direction would be replaced (QW0: it has no quality parameter).
   surface.can_fast_replace = function(p)
     assert(p.build_check_type == nil, "can_fast_replace takes no build_check_type")
-    return replaceable(p) ~= nil
+    local olds = replaceable(p)
+    for _, old in ipairs(olds or {}) do
+      if old.name ~= p.name or old.direction ~= p.direction then
+        return true
+      end
+    end
+    return false
   end
   surface.create_entity = function(p)
     if p.fast_replace then
@@ -4444,6 +5099,11 @@ local function make_surface(index, name, default_tile)
         "fast_replace without a player: pass spill = false, or the character to give the items to")
       local olds = replaceable(p)
       assert(olds, "create_entity: nothing to fast-replace")
+      for _, old in ipairs(olds) do
+        if old.name == p.name and not same_name_replaces(old, p) then
+          return nil -- refused, as the game's table says: nothing is removed
+        end
+      end
       for _, old in ipairs(olds) do
         if p.character then
           local inv = p.character.get_main_inventory()
@@ -4550,22 +5210,53 @@ local function make_surface(index, name, default_tile)
   F.planner_methods.deconstruct_area = { item = "deconstruction-planner", fn = function(p) mark(planner(p), true) end }
   F.planner_methods.cancel_deconstruct_area = { item = "deconstruction-planner", fn = function(p) mark(planner(p), false) end }
   local function upgrade(p, on)
-    -- The planner's own mappings when it has any (set_mapper), else the test's F.upgrades.
-    local map = F.upgrades
+    -- The planner's own mappings when it has any (set_mapper), else the prototypes' next_upgrade with
+    -- the test's F.upgrades on top.
+    local map = {}
+    for name, proto in pairs(entity_protos) do
+      if proto.next_upgrade then
+        map[name] = proto.next_upgrade.name
+      end
+    end
+    for from, to in pairs(F.upgrades or {}) do
+      map[from] = to
+    end
     local h = p.item and stack_handles[p.item]
     local slot = h and h[1][h[2]]
+    -- The planner's mappings, in order, when it has any: a mapping without a quality takes every quality
+    -- and gives normal; one with a quality takes only that quality (the game's comparator "=").
+    local list, text, comparators = nil, {}, {}
     if slot and slot.mappers and #slot.mappers > 0 then
       map = {}
+      list = {}
       for _, m in ipairs(slot.mappers) do
         if m.from and m.from.name and m.to and m.to.name then
           map[m.from.name] = m.to.name
+          list[#list + 1] = m
+          comparators[#comparators + 1] = m.from.comparator
+          text[#text + 1] = m.from.name .. "/" .. (m.from.quality or "normal") .. "=" .. m.to.name .. "/" .. (m.to.quality or "normal")
         end
       end
     end
+    -- The mapping the last upgrade used, for the tests (and as text, "from/quality=to/quality;...").
+    F.last_upgrade_map = map
+    F.last_upgrade_text = table.concat(text, ";")
+    -- The comparators of its "from" sides, in the mappings' order (a side with no quality has none).
+    F.last_upgrade_comparators = comparators
     for _, e in ipairs(in_area(planner(p).area)) do
-      local target = map[e.name] and entity_protos[map[e.name]]
+      local target_name, target_q = map[e.name], nil
+      if list then
+        target_name = nil
+        for _, m in ipairs(list) do
+          if m.from.name == e.name and (m.from.quality == nil or m.from.quality == "" or m.from.quality == e.quality.name) then
+            target_name, target_q = m.to.name, m.to.quality
+          end
+        end
+      end
+      local target = target_name and entity_protos[target_name]
       if target and (F.upgrade_marks[e] ~= nil) ~= on then
         F.upgrade_marks[e] = on and target or nil
+        F.upgrade_quality[e] = on and target_q ~= "normal" and target_q or nil
         raise(on and "on_marked_for_upgrade" or "on_cancelled_upgrade", { entity = e, target = target })
       end
     end
@@ -4791,12 +5482,31 @@ end
 -- blueprints held in a stack (the bridge's clipboard): create_blueprint stores what the area holds,
 -- relative to the area's centre
 
+-- A copy of a blueprint entity: its positions become {x, y}; its other tables (items, wires, tags) are copied
+-- as they are, so their rows keep their shape.
+local function entity_copy(t)
+  local out = {}
+  for k, v in pairs(t) do
+    if type(v) ~= "table" then
+      out[k] = v
+    elseif k == "position" or k == "pickup_position" or k == "drop_position" then
+      out[k] = { x = v.x or v[1], y = v.y or v[2] }
+    else
+      out[k] = entity_copy(v)
+    end
+  end
+  return out
+end
+
 F.stack_blueprint = {
+  -- Returns the mapping {[entity_number] = entity} of what was copied (ghosts and cars too, never trees). With
+  -- no entity in the area, the player's floor tiles there are kept instead (their corners as positions).
   create_blueprint = function(slot, p)
     assert(p.surface and p.force and p.area, "create_blueprint takes {surface, force, area}")
     local a1, a2 = p.area[1], p.area[2]
     -- 2.1.23 keeps the entities at their map positions; build_blueprint centres them.
-    slot.bp = {}
+    slot.bp, slot.tiles = {}, {}
+    local mapping = {}
     for _, e in ipairs(p.surface.entities) do
       local q = e.position
       if q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] and e.type ~= "character"
@@ -4815,40 +5525,102 @@ F.stack_blueprint = {
         end
         if (ghost and e.ghost_type or e.type) == "underground-belt" then
           b.utype = e.belt_to_ground_type
+          b.type = e.belt_to_ground_type
+        end
+        -- An inserter's own pickup or drop place (set by the harness) is kept too, in map positions as `position`.
+        if e.type == "inserter" then
+          if e.pickup_position then
+            b.pickup_position = { x = e.pickup_position.x, y = e.pickup_position.y }
+          end
+          if e.drop_position then
+            b.drop_position = { x = e.drop_position.x, y = e.drop_position.y }
+          end
         end
         slot.bp[#slot.bp + 1] = b
+        mapping[b.entity_number] = e
       end
     end
-    return {}
+    if #slot.bp == 0 then
+      for key, name in pairs(p.surface.tiles) do
+        local x, y = tonumber(key:match("^(-?%d+),")), tonumber(key:match(",(-?%d+)$"))
+        if x >= math.floor(a1[1]) and x < a2[1] and y >= math.floor(a1[2]) and y < a2[2] then
+          slot.tiles[#slot.tiles + 1] = { name = name, position = { x = x, y = y } }
+        end
+      end
+      -- The player's floor ghosts in the area are copied as floor too (the game's rule for floor alone).
+      for _, e in ipairs(p.surface.entities) do
+        local q = e.position
+        if e.type == "tile-ghost" and e.force == p.force and q.x >= a1[1] and q.x <= a2[1] and q.y >= a1[2] and q.y <= a2[2] then
+          slot.tiles[#slot.tiles + 1] = { name = e.ghost_name, position = { x = math.floor(q.x), y = math.floor(q.y) } }
+        end
+      end
+    end
+    return mapping
   end,
   -- A copy, as the game's is: changing it doesn't change the blueprint.
   get_blueprint_entities = function(slot)
     local out = {}
     for n, b in ipairs(slot.bp) do
-      local e = {}
-      for k, v in pairs(b) do
-        e[k] = type(v) == "table" and { x = v.x or v[1], y = v.y or v[2] } or v
-      end
-      out[n] = e
+      out[n] = entity_copy(b)
     end
     return out
   end,
-  is_blueprint_setup = function(slot) return #slot.bp > 0 end,
+  get_blueprint_tiles = function(slot)
+    local out = {}
+    for n, t in ipairs(slot.tiles or {}) do
+      out[n] = { name = t.name, position = { x = t.position.x, y = t.position.y } }
+    end
+    return out
+  end,
+  set_blueprint_tiles = function(slot, list)
+    slot.tiles = {}
+    for n, t in ipairs(list) do
+      slot.tiles[n] = { name = t.name, position = { x = t.position.x, y = t.position.y } }
+    end
+  end,
+  is_blueprint_setup = function(slot) return #slot.bp > 0 or #(slot.tiles or {}) > 0 end,
   build_blueprint = function(slot, p)
     assert(p.surface and p.force and p.position and p.build_mode ~= nil, "build_blueprint takes {surface, force, position, build_mode}")
+    F.last_build_mode = p.build_mode
+    F.last_build_grid = slot.snap ~= nil
     local made = {}
+    -- The blueprint turns by `direction` (quarter turns, (x, y) -> (-y, x), as the client's turned does): each
+    -- entity's place and direction, and the footprint's sizes turned.
+    local turns = math.floor((tonumber(p.direction) or 0) / 4) % 4
+    local rotated = {}
     local x1, y1, x2, y2 = math.huge, math.huge, -math.huge, -math.huge
-    for _, b in ipairs(slot.bp) do
-      local bx, by = b.position.x or b.position[1], b.position.y or b.position[2]
-      x1, y1, x2, y2 = math.min(x1, bx), math.min(y1, by), math.max(x2, bx), math.max(y2, by)
+    for i, b in ipairs(slot.bp) do
+      local x, y = b.position.x or b.position[1], b.position.y or b.position[2]
+      for _ = 1, turns do
+        x, y = -y, x
+      end
+      local proto = entity_protos[b.name]
+      -- A building without a direction (a chest, a lab) stays facing north, and only its place turns.
+      local nodir = proto and proto.supports_direction == false
+      rotated[i] = { x = x, y = y, direction = nodir and 0 or ((b.direction or 0) + (tonumber(p.direction) or 0)) % 16 }
+      local w, h = proto and proto.tile_width or 1, proto and proto.tile_height or 1
+      if rotated[i].direction % 8 == 4 then
+        w, h = h, w
+      end
+      x1, y1, x2, y2 = math.min(x1, x - w / 2), math.min(y1, y - h / 2), math.max(x2, x + w / 2), math.max(y2, y + h / 2)
     end
-    local cx, cy = math.floor((x1 + x2) / 2), math.floor((y1 + y2) / 2)
+    -- The footprint's middle goes where the game puts it (`snap` in the client): an odd size at the middle of
+    -- the tile, an even one at the nearest corner.
+    local function snap(v, size)
+      if size % 2 == 1 then
+        return math.floor(v) + 0.5
+      end
+      return math.floor(v + 0.5)
+    end
+    local mx, my = (x1 + x2) / 2, (y1 + y2) / 2
     local px, py = p.position.x or p.position[1], p.position.y or p.position[2]
-    for _, b in ipairs(slot.bp) do
+    local tx, ty = snap(px, math.floor(x2 - x1 + 0.5)), snap(py, math.floor(y2 - y1 + 0.5))
+    for i, b in ipairs(slot.bp) do
+      local r = rotated[i]
       made[#made + 1] = p.surface.create_entity({
         name = "entity-ghost", inner_name = b.name, force = p.force, raise_built = p.raise_built,
-        position = { x = px + (b.position.x or b.position[1]) - cx, y = py + (b.position.y or b.position[2]) - cy },
-        direction = b.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
+        position = { x = tx + r.x - mx, y = ty + r.y - my },
+        direction = r.direction, quality = b.quality, type = b.utype, mirror = b.mirror, ghost_recipe = b.recipe,
       })
       if #made == 1 then F.last_built = {} end
       F.last_built[#made] = b
@@ -4916,19 +5688,53 @@ function F.import(data)
       slot.bp[#slot.bp + 1] = b
     end
   elseif item == "blueprint-book" then
-    slot.pages = F.make_inventory(3)
-    slot.pages[1].set_stack({ name = "blueprint", count = 1 })
-    slot.pages[2].set_stack({ name = "blueprint", count = 1 })
+    slot.pages = {}
+    book_of[slot.pages] = slot
+    slot.pages[1] = { name = "blueprint", count = 1 }
+    slot.pages[2] = { name = "blueprint", count = 1 }
   end
   return slot
 end
 
--- A blueprint library record (LuaRecord) holding an exchange string.
-function F.make_record(type_name, label, data)
-  return strict("LuaRecord", {
-    type = type_name, label = label, export_record = function() return data end,
-    preview_icons = { { signal = { type = "item", name = "transport-belt" }, index = 1 } },
-  })
+-- A blueprint library record (LuaRecord) holding an exchange string. opts (all optional): `name` (the item, the type
+-- by default), `description`, `icons` (preview_icons), `setup` false for a blueprint that isn't set up, `preview` true
+-- for one not synchronised yet, and for a book `active` (its active place). A book's places are its `contents` (sparse, filled by the test); `contents_size` is
+-- the last place used, and get_active_index needs a player, as the game's does.
+function F.make_record(type_name, label, data, opts)
+  opts = opts or {}
+  local active = opts.active or 1
+  local record = {
+    type = type_name, name = opts.name or type_name, label = label, is_preview = opts.preview == true,
+    export_record = function() return data end,
+    preview_icons = opts.icons or { { signal = { type = "item", name = "transport-belt" }, index = 1 } },
+    is_blueprint_setup = function() return opts.setup ~= false end,
+  }
+  -- The game names the description by the record's type, and reading another type's field is an error.
+  local planner = type_name == "deconstruction-planner" or type_name == "upgrade-planner"
+  record[planner and "planner_description" or "blueprint_description"] = opts.description or ""
+  if type_name == "blueprint-book" then
+    record.contents = {}
+    record.get_active_index = function(player)
+      assert(player, "LuaRecord.get_active_index: a player")
+      return active
+    end
+  end
+  local rec = strict("LuaRecord", record)
+  if type_name == "blueprint-book" then
+    local mt = getmetatable(rec)
+    local missing = mt.__index
+    mt.__index = function(t, k)
+      if k == "contents_size" then
+        local last = 0
+        for place in pairs(record.contents) do
+          last = math.max(last, place)
+        end
+        return last
+      end
+      return missing(t, k)
+    end
+  end
+  return rec
 end
 
 -- LuaFlowStatistics: counts by name the harness sets in F.flow[kind] = {name = {in, out}}.
@@ -5093,6 +5899,15 @@ helpers = strict("LuaHelpers", {
     F.written[name] = (append and F.written[name] or "") .. data
   end,
   json_to_table = function(s) return F_from_json(s) end,
+  -- Any reversible text will do for the fake (the real one is zlib and base64): hex.
+  encode_string = function(s)
+    assert(type(s) == "string", "encode_string: a string")
+    return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+  end,
+  decode_string = function(s)
+    assert(type(s) == "string" and #s % 2 == 0, "decode_string: hex text")
+    return (s:gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end))
+  end,
   send_udp = function(port, data, who)
     assert(type(port) == "number", "send_udp: port must be a number")
     assert(type(data) == "string", "send_udp: data must be a string")
@@ -5378,8 +6193,18 @@ local function mine_run_between(character, e)
   end
 end
 
+-- The filter in a table given to set_quick_bar_slot: the game reads the table as a QuickBarSlot, so a bare
+-- {name, quality} is refused with its message.
+function F.quick_slot_filter(slot)
+  assert(slot.type ~= nil, "value for required field 'type' is missing")
+  assert(slot.type == "filter" and type(slot.filter) == "table", "set_quick_bar_slot: the fake only takes filters")
+  return slot.filter
+end
+
 function F.make_player(character)
   local quickbar, active = {}, { 1 }
+  -- Each slot's quality where it isn't normal (quickbar[k] is the name).
+  local quick_quality = {}
   local selected = nil
   local gui = {}
   for _, root in ipairs({ "top", "left", "center", "screen", "relative", "goal" }) do
@@ -5495,6 +6320,17 @@ function F.make_player(character)
       end
       return character.mine_entity(target)
     end,
+    -- LuaPlayer::stack_transfers (2.1): the game's own Shift and Ctrl clicks, answered with the moves it
+    -- made. Nothing moves by default (an empty list: a belt has no place in the guns, say); a test sets
+    -- F.stack_transfers to answer another way, and F.stack_transfer_calls keeps the arguments.
+    stack_transfers = function(args)
+      F.stack_transfer_calls = F.stack_transfer_calls or {}
+      F.stack_transfer_calls[#F.stack_transfer_calls + 1] = args
+      if F.stack_transfers then
+        return F.stack_transfers(args)
+      end
+      return {}
+    end,
   }
   local player = setmetatable({}, {
     __index = function(_, k)
@@ -5532,6 +6368,8 @@ function F.make_player(character)
         return F.player_admin ~= false  -- the single-player or hosting player is an admin
       elseif k == "name" then
         return "player"
+      elseif k == "blueprints" then
+        return F.my_blueprints
       elseif k == "chat_color" then
         return { r = 1, g = 0.5, b = 0, a = 1 }
       elseif k == "selected" then
@@ -5541,19 +6379,24 @@ function F.make_player(character)
       elseif k == "get_quick_bar_slot" then
         return function(page, slot)
           local name = quickbar[key(page, slot)]
-          return name and { type = "filter", filter = { name = name, quality = "normal" } } or nil
+          return name and { type = "filter", filter = { name = name, quality = quick_quality[key(page, slot)] or "normal" } } or nil
         end
       elseif k == "set_quick_bar_slot" then
         return function(page, slot, filter)
           assert(select("#", page, slot, filter) == 3 or filter == nil, "set_quick_bar_slot(page, slot, filter)")
+          local quality = "normal"
           if type(filter) == "table" then
+            filter = F.quick_slot_filter(filter)
+            quality = filter.quality or "normal"
             filter = filter.name
           end
           assert(filter == nil or item_protos[filter], "set_quick_bar_slot: unknown item " .. tostring(filter))
+          assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
           quickbar[key(page, slot)] = filter
+          quick_quality[key(page, slot)] = quality ~= "normal" and filter and quality or nil
         end
       elseif k == "get_active_quick_bar_page" then
-        return function(i) return active[i] end
+        return function(i) return active[i] or i end
       elseif k == "set_active_quick_bar_page" then
         return function(i, page) active[i] = page end
       end
@@ -5620,6 +6463,7 @@ function F.make_offline_player(index, name, x, y)
   local main, guns, ammo, armor, trash = make_inventory(80), make_inventory(3), make_inventory(3), make_inventory(1), make_inventory(10)
   local requester = make_sections(true)
   local quickbar, active = {}, { 1 }
+  local quick_quality = {}
   local d = {
     index = index, name = name, connected = false, admin = false, controller_type = defines.controllers.character,
     last_online = 50, physical_surface = surfaces[1], physical_position = { x = x, y = y },
@@ -5638,15 +6482,23 @@ function F.make_offline_player(index, name, x, y)
   end
   d.get_requester_point = function() return requester end
   d.insert = function(stack) return main.insert(stack) end
-  d.print = function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
+  d.print =function(msg) F.printed[#F.printed + 1] = "PLAYER " .. (type(msg) == "table" and tostring(msg[1]) or tostring(msg)) end
   d.get_quick_bar_slot = function(page, slot)
     local n = quickbar[(page - 1) * 10 + slot]
-    return n and { type = "filter", filter = { name = n, quality = "normal" } } or nil
+    return n and { type = "filter", filter = { name = n, quality = quick_quality[(page - 1) * 10 + slot] or "normal" } } or nil
   end
   d.set_quick_bar_slot = function(page, slot, filter)
-    quickbar[(page - 1) * 10 + slot] = type(filter) == "table" and filter.name or filter
+    if type(filter) == "table" then
+      filter = F.quick_slot_filter(filter)
+    end
+    local quality = type(filter) == "table" and filter.quality or "normal"
+    assert(qualities[quality], "set_quick_bar_slot: unknown quality " .. tostring(quality))
+    local i = (page - 1) * 10 + slot
+    quickbar[i] = type(filter) == "table" and filter.name or filter
+    quick_quality[i] = quality ~= "normal" and quickbar[i] and quality or nil
   end
-  d.get_active_quick_bar_page = function(i) return active[i] end
+  -- Every row answers (2.1 measured), shown or not; row i starts on page i.
+  d.get_active_quick_bar_page = function(i) return active[i] or i end
   d.set_active_quick_bar_page = function(i, page) active[i] = page end
   local player
   -- LuaPlayer::set_controller: only the character controller (L13: a player takes the bridge's character);
@@ -5821,7 +6673,11 @@ function F.make_grid(w, h)
     local pr = equipment_protos[name]
     local d = { name = name, type = pr.type, position = { x = x, y = y }, shape = { width = pr.w, height = pr.h },
       energy = pr.max_energy / 2, max_energy = pr.max_energy, shield = (pr.max_shield or 0) / 2, max_shield = pr.max_shield or 0,
-      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true }
+      movement_bonus = pr.movement or 0, quality = strict("LuaQualityPrototype", { name = quality or "normal" }), valid = true,
+      solar = pr.solar or 0,
+      -- The prototype: what taking it out gives (the item of the same name) and a roboport's charging spots.
+      prototype = { name = name, take_result = { name = name },
+        logistic_parameters = pr.charging and { charging_station_count = pr.charging } or nil } }
     return setmetatable({}, {
       __index = function(_, k)
         if d[k] == nil then
@@ -5919,6 +6775,12 @@ function F.make_grid(w, h)
         return n
       elseif k == "inventory_bonus" then
         return 0
+      elseif k == "max_solar_energy" then
+        local n = 0
+        for _, e in ipairs(list) do
+          n = n + e.solar
+        end
+        return n
       end
       error("LuaEquipmentGrid doesn't contain key " .. tostring(k), 2)
     end,

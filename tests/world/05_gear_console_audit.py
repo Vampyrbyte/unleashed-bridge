@@ -70,11 +70,166 @@ check(not puppet.allow_dispatching_robots and grid.inhibit_movement_bonus and eq
 send({"t": "eq_toggle", "what": "movement", "on": 1})
 tick(1)
 take()
+# --- EQ0: the equipment window's commands (amounts m, the item i, the logistics switch, the roboport and
+# solar fields) on a 6 by 8 grid, a tank's ----------------------------------------------------------
+def eq_fresh(w=6, h=8):
+    # A new grid for the character, sent on the next tick.
+    puppet.grid = F.make_grid(w, h)
+    g.storage.f3d.eq_sent = lua.table_from({})
+    return puppet.grid
+
+
+def eq_put_at(grid_, name, x, y):
+    grid_.put(lua.table_from({"name": name, "position": lua.table_from({"x": x, "y": y})}))
+
+
+def eq_empty_slot():
+    return next(i for i in range(1, 81) if not main[i].valid_for_read)
+
+
+def eq_slots_of(name):
+    return [i for i in range(1, 81) if main[i].valid_for_read and main[i].name == name]
+
+
+def eq_char(msgs):
+    return [m for m in of_type(msgs, "eq") if m["kind"] == "char"]
+
+
+shield = "energy-shield-equipment"
+for i in eq_slots_of(shield):
+    main[i].clear()
+# m 2: the whole stack goes in as far as the grid has room (12 two by twos in 6 by 8); the rest stays.
+tank = eq_fresh()
+slot = eq_empty_slot()
+main[slot].set_stack(lua.table_from({"name": shield, "count": 13}))
+send({"t": "eq_put", "kind": "char", "fi": slot, "m": 2})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 12 and main[slot].valid_for_read and main[slot].count == 1
+      and "No room for that in the grid" not in texts(msgs) and of_type(msgs, "slots"),
+      f"eq_put m 2: the stack goes in as far as it fits, the rest stays, slots at once: {len(tank.equipment)}")
+main[slot].clear()
+# m 3: half of the stack, rounded down (9 gave 4).
+tank = eq_fresh()
+slot = eq_empty_slot()
+main[slot].set_stack(lua.table_from({"name": shield, "count": 9}))
+send({"t": "eq_put", "kind": "char", "fi": slot, "m": 3})
+tick(1)
+take()
+check(len(tank.equipment) == 4 and main[slot].count == 5, f"eq_put m 3: half of the stack: {len(tank.equipment)} in, {main[slot].count} left")
+main[slot].clear()
+# m 5 with i: fi holds nothing, so the first slot with a shield is used; half of all shields (5 gave 2).
+tank = eq_fresh()
+a = eq_empty_slot()
+main[a].set_stack(lua.table_from({"name": shield, "count": 3}))
+b = eq_empty_slot()
+main[b].set_stack(lua.table_from({"name": shield, "count": 2}))
+c_slot = eq_empty_slot()
+send({"t": "eq_put", "kind": "char", "fi": c_slot, "i": shield, "m": 5})
+tick(1)
+take()
+check(len(tank.equipment) == 2 and main[a].count == 1 and main[b].count == 2,
+      f"eq_put m 5 with i: the slot that holds the item is used, half of all of them: {len(tank.equipment)}")
+for i in eq_slots_of(shield):
+    main[i].clear()
+# m 4 with i: every shield, the stack from slot fi first. A full grid refuses the rest, and then nothing goes in.
+tank = eq_fresh()
+a = eq_empty_slot()
+main[a].set_stack(lua.table_from({"name": shield, "count": 12}))
+send({"t": "eq_put", "kind": "char", "fi": a, "i": shield, "m": 2})
+tick(1)
+take()
+check(len(tank.equipment) == 12 and not eq_slots_of(shield), "eq_put m 2 on a full stack: all twelve go in")
+b = eq_empty_slot()
+main[b].set_stack(lua.table_from({"name": shield, "count": 2}))
+send({"t": "eq_put", "kind": "char", "fi": b, "m": 4})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 12 and main[b].count == 2 and "No room for that in the grid" in texts(msgs),
+      f"eq_put: nothing goes in to a full grid, and the message says so: {texts(msgs)}")
+main[b].clear()
+# Take m 2: every piece of the clicked one's name, into the inventory; m 3: half of them, rounded up, the
+# clicked one first, then by y and then x (5 gave 3, and the two left are the far ones).
+tank = eq_fresh()
+for x, y in [(0, 0), (2, 0), (4, 0), (0, 2), (2, 2)]:
+    eq_put_at(tank, shield, x, y)
+before = main.get_item_count(shield)
+send({"t": "eq_take", "kind": "char", "x": 2, "y": 2, "m": 3})
+tick(1)
+take()
+left = sorted((e.position.x, e.position.y) for e in tank.equipment.values())
+check(left == [(0, 2), (4, 0)] and main.get_item_count(shield) == before + 3,
+      f"eq_take m 3: half of five, the clicked one first, then by y and x: {left}")
+send({"t": "eq_take", "kind": "char", "x": 4, "y": 0, "m": 2})
+tick(1)
+take()
+check(len(tank.equipment) == 0 and main.get_item_count(shield) == before + 5, "eq_take m 2: every piece of its name")
+# With a full inventory nothing comes out: "Inventory full", for one or for all.
+main.remove(lua.table_from({"name": shield, "count": main.get_item_count(shield)}))
+main.insert(lua.table_from({"name": "iron-plate", "count": 10000}))
+check(not main.can_insert(lua.table_from({"name": shield, "count": 1})), "the inventory is full for the test")
+F.inventory_space = 0  # the character takes nothing more (the knob its can_insert reads)
+tank = eq_fresh()
+eq_put_at(tank, shield, 0, 0)
+eq_put_at(tank, shield, 2, 0)
+send({"t": "eq_take", "kind": "char", "x": 0, "y": 0, "m": 2})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 2 and "Inventory full" in texts(msgs), f"eq_take m 2 with a full inventory: nothing comes out: {len(tank.equipment)} left, {texts(msgs)}")
+send({"t": "eq_take", "kind": "char", "x": 0, "y": 0, "m": 1})
+tick(1)
+msgs = take()
+check(len(tank.equipment) == 2 and "Inventory full" in texts(msgs), "eq_take m 1 with a full inventory: nothing comes out")
+F.inventory_space = float("inf")
+main.remove(lua.table_from({"name": "iron-plate", "count": main.get_item_count("iron-plate")}))
+# The logistics switch and the new fields: the roboport's (without a cell none, then with one), the solar output.
+tank = eq_fresh()
+tick(1)
+eqs = eq_char(take())
+check(eqs and eqs[-1]["w"] == 6 and eqs[-1]["sol"] == 0 and "lm" not in eqs[-1] and "rp" not in eqs[-1],
+      f"eq: no switch, roboport or solar field without them: {eqs[-1:]}")
+send({"t": "eq_toggle", "what": "logistics", "on": 0})
+tick(1)
+eqs = eq_char(take())
+check(puppet.enable_logistics_while_moving == False and eqs and eqs[-1]["lm"] == 0,
+      f"eq_toggle logistics off: the owner's switch and lm 0: {eqs[-1:]}")
+send({"t": "eq_toggle", "what": "logistics", "on": 1})
+tick(1)
+eqs = eq_char(take())
+check(eqs and eqs[-1]["lm"] == 1, f"eq_toggle logistics on: lm 1: {eqs[-1:]}")
+eq_put_at(tank, "personal-roboport-equipment", 0, 0)
+eq_put_at(tank, "solar-panel-equipment", 2, 0)
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+eqs = eq_char(take())
+check(eqs and "rp" not in eqs[-1] and eqs[-1]["sol"] == 60000,
+      f"eq: a roboport with no cell gives no rp, and the solar panel's 60 kW is sol 60000: {eqs[-1:]}")
+puppet.logistic_cell = lua.table_from({"logistic_network": lua.table_from({"robot_limit": 50, "all_construction_robots": 60}),
+                                       "stationed_construction_robot_count": 3, "construction_radius": 25})
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+eqs = eq_char(take())
+rp = eqs[-1].get("rp") if eqs else None
+check(rp == {"out": 57, "limit": 50, "spots": 6, "side": 50}, f"eq: rp from the cell's network, the spots and the side: {rp}")
+puppet.logistic_cell = lua.table_from({"stationed_construction_robot_count": 3, "construction_radius": 25})
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+eqs = eq_char(take())
+rp = eqs[-1].get("rp") if eqs else None
+check(rp == {"out": 0, "limit": 0, "spots": 6, "side": 50}, f"eq: without a network out and limit are 0: {rp}")
+puppet.logistic_cell = None
+puppet.grid = grid
+g.storage.f3d.eq_sent = lua.table_from({})
+tick(1)
+take()
 car = F.spawn("car", puppet.position.x + 2, puppet.position.y, lua.table_from({"force": "player"}))
 car.grid = F.make_grid(4, 4)
 send(open_cmd(car))
-tick(31)
-veh = [m for m in of_type(take(), "eq") if m["kind"] == "veh"]
+tick(1)
+early = [m for m in of_type(take(), "eq") if m["kind"] == "veh"]
+check(early and early[-1]["u"] == car.unit_number and early[-1]["w"] == 4,
+      f"eq: the vehicle's grid comes on the next tick after its window opens: {early[-1:]}")
+veh = early
 check(veh and veh[-1]["u"] == car.unit_number and veh[-1]["w"] == 4, f"eq: the open car's grid: {veh[-1:]}")
 send({"t": "eq_put", "kind": "veh", "u": car.unit_number, "fi": gear_slots["battery-equipment"], "x": 0, "y": 0})
 tick(1)
@@ -473,6 +628,14 @@ check(F.quickbar[12] == "transport-belt" and player.get_active_quick_bar_page(1)
 send({"t": "qb_set", "i": 12, "item": ""})
 tick(1)
 check(F.quickbar[12] is None, "hybrid: and qb_set \"\" clears a slot")
+# Row 2 has its own page with the player: the game's row changes, the bridge's first row stays on 3.
+send({"t": "qb_page", "p": 4, "r": 2})
+tick(1)
+qb = of_type(take(), "qb")
+pg = qb[-1].get("pg") if qb else None
+check(pg == [3, 4, 3, 4] and player.get_active_quick_bar_page(2) == 4 and player.get_active_quick_bar_page(1) == 3,
+      f"hybrid: a row above the first changes its own page, the first stays: {pg}")
+take()
 player.set_quick_bar_slot(1, 5, "wood")
 tick(31)
 qb = of_type(take(), "qb")
@@ -1211,4 +1374,134 @@ refreshed = refresh_in(16)
 after_event = take()
 check(of_type(after_event, "del") and len(of_type(after_event, "chunk")) <= (1 if refreshed else 0),
       f"and removed with one, as `del`, no resend (a refresh tick: {refreshed})")
+
+# --- LO0: a vehicle's logistic sections, slot requests and logistic trash (the vehicle's panel) ---
+def slots_of(sec_):
+    """A section's filters from `lc` or `sec`, as {slot: [item, quality, min, max, from, mdc]}."""
+    return {f_[6]: f_[:6] for f_ in sec_["f"]}
+
+
+px, py = g.storage.f3d.puppet.position.x, g.storage.f3d.puppet.position.y
+vcar = spawn("car", px + 3.5, py + 3.5, force="player")
+vtrash_inv = vcar.get_inventory(g.defines.inventory.car_trash)
+send(open_cmd(vcar))
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc") if gui else None
+check(lc and lc["tu"] == 0 and lc["on"] == 1 and lc["sec"] == [] and isinstance(lc.get("gr"), list),
+      f"lc on a car: trash unrequested, its logistics on, no sections, the groups at the opening: {lc}")
+send({"t": "set_section", "u": vcar.unit_number, "i": 0, "g": "Ammo"})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(len(lc.get("sec", [])) == 1 and lc["sec"][0]["g"] == "Ammo" and ["Ammo", 1] in lc.get("gr", []),
+      f"set_section on a car adds a section in a new group, and the groups list counts it: {lc}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 2, "item": "iron-plate", "min": 50, "max": 200})
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 5, "item": "wood", "min": 5})
+tick(2)
+take()
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 3, "item": "iron-plate", "min": 1})
+tick(2)
+msgs = take()
+gui = guis(msgs, vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {2: ["iron-plate", "normal", 50, 200, "", -1], 5: ["wood", "normal", 5, -1, "", -1]},
+      f"set_request sets slots 2 and 5 (a max of none is -1), a slot is kept with its gap: {lc.get('sec')}")
+check("Slot 2 already asks for that" in texts(msgs), f"set_request refuses an item another slot has, with a message: {texts(msgs)}")
+check(3 not in slots_of(lc["sec"][0]), "and slot 3 stays empty")
+send({"t": "set_section", "u": vcar.unit_number, "i": 1, "f": [["iron-plate", "uncommon", 50, 200, "", -1]]})
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 1, "item": "iron-plate", "min": 70})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {1: ["iron-plate", "uncommon", 70, -1, "", -1]},
+      f"an edit of a slot keeps its item's quality: {lc.get('sec')}")
+# A held request with no quality and no comparator keeps both nil at min 0; at min 3 the API needs normal and "=".
+lp_sec = vcar.get_logistic_point(g.defines.logistic_member_index.car_requester).get_section(1)
+lp_sec.set_slot(7, lua.table_from({"value": lua.table_from({"type": "item", "name": "pipe"}), "min": 0}))
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7, "item": "pipe", "min": 0})
+tick(2)
+take()
+v7 = lp_sec.get_slot(7)["value"]
+check(v7["quality"] is None and v7["comparator"] is None,
+      f"an edit at min 0 keeps a held request's nil quality and comparator: {v7['quality']}, {v7['comparator']}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7, "item": "pipe", "min": 3})
+tick(2)
+take()
+v7 = lp_sec.get_slot(7)["value"]
+check(v7["quality"] == "normal" and v7["comparator"] == "=",
+      f"an edit at min 3 gives a held request with no quality normal and '=': {v7['quality']}, {v7['comparator']}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 7})
+tick(2)
+take()
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 4, "item": "wood", "min": 5})
+tick(1)
+send({"t": "swap_requests", "u": vcar.unit_number, "i": 1, "a": 1, "b": 4})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {4: ["iron-plate", "uncommon", 70, -1, "", -1], 1: ["wood", "normal", 5, -1, "", -1]},
+      f"swap_requests exchanges two used slots, each filter whole: {lc.get('sec')}")
+send({"t": "swap_requests", "u": vcar.unit_number, "i": 1, "a": 1, "b": 9})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {4: ["iron-plate", "uncommon", 70, -1, "", -1], 9: ["wood", "normal", 5, -1, "", -1]},
+      f"swap_requests with an empty slot moves the request and leaves a gap: {lc.get('sec')}")
+send({"t": "set_request", "u": vcar.unit_number, "i": 1, "s": 9})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(slots_of(lc["sec"][0]) == {4: ["iron-plate", "uncommon", 70, -1, "", -1]},
+      f"set_request without an item clears the slot: {lc.get('sec')}")
+send({"t": "set_chest_logistics", "u": vcar.unit_number, "tu": 1, "on": 0})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(lc.get("tu") == 1 and lc.get("on") == 0, f"set_chest_logistics on a car: trash unrequested and its logistics off: {lc}")
+send({"t": "set_chest_logistics", "u": vcar.unit_number, "tu": 0, "on": 1})
+send({"t": "del_group", "u": vcar.unit_number, "g": "Ammo"})
+tick(2)
+gui = guis(take(), vcar)
+lc = gui[-1].get("lc", {}) if gui else {}
+check(lc["sec"][0]["g"] == "" and all(x[0] != "Ammo" for x in lc.get("gr", [])) and lc.get("on") == 1,
+      f"del_group deletes the group, its section keeps its requests and is in no group: {lc}")
+vtrash_inv.insert(lua.table_from({"name": "wood", "count": 3}))
+tick(31)
+gui = guis(take(), vcar)
+slots_ = gui[-1].get("slots", {}) if gui else {}
+check(slots_.get("vtrash", [[]])[0] == ["wood", 3], f"the car's logistic trash is the vtrash slots: {slots_.get('vtrash')}")
+cmain = g.storage.f3d.puppet.get_main_inventory()  # the bridge's character (slice 05 reuses `main`)
+empty_main = next(i for i in range(1, 81) if not cmain[i].valid_for_read)
+wood_before = cmain.get_item_count("wood")
+send({"t": "move", "from": "vtrash", "fi": 1, "to": "main", "ti": empty_main, "u": vcar.unit_number})
+tick(1)
+check(cmain.get_item_count("wood") == wood_before + 3 and vtrash_inv.get_item_count("wood") == 0,
+      f"move takes the vtrash stack into the character's main inventory: {cmain.get_item_count('wood')} from {wood_before}")
+send({"t": "move", "from": "main", "fi": empty_main, "to": "vtrash", "ti": 1, "u": vcar.unit_number})
+tick(1)
+check(vtrash_inv.get_item_count("wood") == 3 and cmain.get_item_count("wood") == wood_before,
+      "and back into the car's trash")
+send({"t": "xfer", "k": "stack", "from": "vtrash", "fi": 1, "u": vcar.unit_number})
+tick(1)
+check(cmain.get_item_count("wood") == wood_before + 3 and vtrash_inv.get_item_count("wood") == 0,
+      "xfer from vtrash goes to the character's main inventory")
+g.game.forces.player.vehicle_logistics = False
+send(open_cmd(vcar))
+tick(2)
+gui = guis(take(), vcar)
+check(gui and gui[-1].get("lc") is None, "no lc for a car while its force has no vehicle logistics")
+g.game.forces.player.vehicle_logistics = True
+F.vehicle_trash_size = 0
+vcar2 = spawn("car", px + 4.5, py + 3.5, force="player")
+F.vehicle_trash_size = None
+send(open_cmd(vcar2))
+tick(2)
+gui = guis(take(), vcar2)
+check(gui and gui[-1].get("lc") is None, "no lc for a car with no trash slots")
+vcar2.destroy()
+send({"t": "close"})
+vcar.destroy()
+tick(1)
+take()
 

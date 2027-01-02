@@ -26,7 +26,7 @@ local CHUNK = 32
 local MAX_CHUNKS = 1024        -- per request; the nearest to its centre are kept
 local CHART_INTERVAL = 120
 local CHART_RADIUS = 96        -- tiles charted around a player-less character
-local RESOLUTIONS = { 2, 4, 8, 16, 32 } -- tiles per pixel
+local RESOLUTIONS = { 1, 2, 4, 8, 16, 32 } -- tiles per pixel (1: the game's own chart, `z`)
 
 -- Factorio's own chart colours (core/prototypes/utility-constants.lua, `chart`) for entities
 -- whose prototype has no map colour.
@@ -650,6 +650,9 @@ tracker.listeners[#tracker.listeners + 1] = chunk_touched
 
 -- {t = "chart", cx, cy, n, pal, px}: n x n pixels (32 / res), row by row from the north-west,
 -- each an index into pal ([[r, g, b], ...], 0-based). n = 0 for a chunk not charted yet.
+-- At res 1 the chart is the game's own (send_text_chart): {t = "chart", cx, cy, n = 32, z, v, st} with z the
+-- encoded picture and v 1 when seen now, or {t = "chart", cx, cy, same, v} when the client holds it. No pal,
+-- px or live parts then, and it is one job step.
 --
 -- A chunk is charted as a job in slices under the work budget (budget.lua), so a busy chunk (a
 -- thousand entities and more) never makes one slow tick: first how many entities it has and its
@@ -670,8 +673,15 @@ local function strips_for(count)
   return strips
 end
 
+-- A res 1 chart's price: packing its picture takes about 0.13 ms (measured in 2.1.25). The same when `text_charts`
+-- has it, as the price must not depend on what is module-local.
+local TEXT_CHART_PRICE = 6
+
 -- What the job's next slice costs, in units.
 local function job_price(job, res)
+  if res == 1 then
+    return TEXT_CHART_PRICE
+  end
   if job.step < 0 then
     return 2
   elseif job.step == 0 then
@@ -722,6 +732,61 @@ local function live_parts(msg, surface, own, cx, cy, hit)
   end
 end
 
+-- The stamp of a game chart (res 1): a hash of its encoded text `z`, so a client's picture is the same as
+-- what the bridge made it from.
+local function text_stamp(z)
+  local h = #z
+  for i = 1, #z do
+    h = (h * 31 + z:byte(i)) % 2147483647
+  end
+  return h
+end
+
+-- A res 1 chart: the game's own picture of the chunk (LuaForce.get_chunk_chart), encoded as text (`z`), or
+-- `same` when the client holds it (its stamp in `h`). `v` is 1 when the force sees the chunk now. The game gives the
+-- picture in a few microseconds; packing it is what takes time, so the packed text is kept with the picture it
+-- was made from (`text_charts`), and made again only when the picture is another. Module-local: it changes what
+-- a chart costs, never what is sent.
+local TEXT_CHARTS_MAX = 4096
+local text_charts = {}  -- "si,cx,cy" -> {chart, z, st}
+local text_charts_n = 0
+
+local function packed(key, chart)
+  local hit = text_charts[key]
+  if hit and hit[1] == chart then
+    return hit[2], hit[3]
+  end
+  if not hit then
+    if text_charts_n >= TEXT_CHARTS_MAX then
+      text_charts, text_charts_n = {}, 0
+    end
+    text_charts_n = text_charts_n + 1
+  end
+  local z = helpers.encode_string(chart)
+  local st = text_stamp(z)
+  text_charts[key] = { chart, z, st }
+  return z, st
+end
+
+-- Sends the res 1 chart of the job's chunk (see above).
+local function send_text_chart(surface, force, m)
+  local cx, cy = m.job.cx, m.job.cy
+  local si = surface.index
+  local chart = force.get_chunk_chart(surface, { cx, cy })
+  if not chart then
+    transport.send_now({ t = "chart", cx = cx, cy = cy, n = 0, si = si })
+    return
+  end
+  local z, st = packed(si .. "," .. cx .. "," .. cy, chart)
+  local v = force.is_chunk_visible(surface, { cx, cy }) and 1 or 0
+  if m.have and m.have[cx .. "," .. cy] == st then
+    transport.send_now({ t = "chart", cx = cx, cy = cy, si = si, same = st, v = v })
+    M.counts.same = M.counts.same + 1
+  else
+    transport.send_now({ t = "chart", cx = cx, cy = cy, n = CHUNK, z = z, v = v, si = si, st = st })
+  end
+end
+
 local function send_chart(surface, own, cx, cy, n, hit, st)
   local msg = { t = "chart", cx = cx, cy = cy, n = n, pal = hit.pal, px = hit.px, si = surface.index, st = st }
   live_parts(msg, surface, own, cx, cy, hit)
@@ -730,6 +795,11 @@ end
 
 -- One slice of the job in m.job; clears m.job when the chart is sent.
 local function chart_step(surface, force, m)
+  if m.res == 1 then
+    send_text_chart(surface, force, m)
+    m.job = nil
+    return
+  end
   local job, res = m.job, m.res
   local cx, cy = job.cx, job.cy
   local n = CHUNK / res
@@ -961,7 +1031,7 @@ end
 ---------------------------------------------------------------------------------------------
 -- Commands
 
--- {cx1, cy1, cx2, cy2 (chunks, inclusive), res (tiles per pixel: 2, 4, 8, 16 or 32)}: charts
+-- {cx1, cy1, cx2, cy2 (chunks, inclusive), res (tiles per pixel: 1, 2, 4, 8, 16 or 32)}: charts
 -- for that area, nearest its centre first. A new request replaces the one still being sent.
 -- A chunk coordinate from the client, or nil. Huge floats would make `cx + 1 == cx` and the loops
 -- below endless; Factorio's maps end at 2^20 tiles, 32768 chunks from the centre.
@@ -1026,7 +1096,10 @@ function M.request(cmd)
   -- `si`: another surface's map (the map view's surface switcher); else the character's.
   local si = tonumber(cmd.si)
   m.si = si and game.get_surface(math.floor(si)) and math.floor(si) or nil
-  m.tags_dirty = true
+  -- (The game's own charts are asked for every few seconds by a minimap: no tags with them.)
+  if res ~= 1 then
+    m.tags_dirty = true
+  end
 end
 
 -- {x, y (fixed), text, icon: [type, name] (optional)}: a new tag on the map.

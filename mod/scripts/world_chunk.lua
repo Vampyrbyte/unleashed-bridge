@@ -444,7 +444,8 @@ local function quality_of(entity)
   return entity.quality.name
 end
 
--- Marked for deconstruction (d = 1) or for an upgrade (up = the target's prototype id).
+-- Marked for deconstruction (d = 1) or for an upgrade (up = the target's prototype id, uq = its quality when it
+-- isn't normal, QW0).
 local function marks(entity)
   local out
   if entity.to_be_deconstructed() then
@@ -452,7 +453,12 @@ local function marks(entity)
   end
   if entity.to_be_upgraded() then
     out = out or {}
-    out.up = registry.entity_id(entity.get_upgrade_target().name)
+    local target, quality = entity.get_upgrade_target()
+    out.up = registry.entity_id(target.name)
+    local qname = quality and quality.name
+    if qname and qname ~= "normal" then
+      out.uq = qname
+    end
   end
   return out
 end
@@ -668,7 +674,12 @@ record_of = function(entity, t, id)
   end
   -- Alt-mode's icon (issue #9): with the record, so every loaded machine has it, no scanning.
   -- and its machine or pump arrows (part 2, extra.fa).
-  if rec[1] ~= 0 and alt_mode.TYPES[t] then
+  if alt_mode.av() then
+    -- A client that asks for views (`av`) gets extra.av in place of the three.
+    if rec[1] ~= 0 then
+      x = alt_mode.record_view(entity, x)
+    end
+  elseif rec[1] ~= 0 and alt_mode.TYPES[t] then
     local icon, arrows = alt_mode.state(entity)
     if icon then
       x = x or {}
