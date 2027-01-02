@@ -3294,6 +3294,53 @@ c00 = [m for m in of_type(take(), "chart") if (m["cx"], m["cy"]) == (0, 0)]
 wires = [r for r in (c00[0].get("ov", []) if c00 else []) if r[0] == "w"]
 check(wires == [["w", fixed(20.5), fixed(20.5), fixed(25.5), fixed(20.5)]], f"a copper wire between two poles, once (C10): {wires}")
 layer_ents.append(wired)
+
+# MT0: with `lay` a res 1 chart carries the rows of the kinds asked for (ov), `tags` 1 sends the tags with it.
+movers_mod.reset()
+tick(2)
+
+
+def lay_chart(extra, tags=None):
+    take()
+    req = {"t": "map", "cx1": 0, "cy1": 0, "cx2": 0, "cy2": 0, "res": 1, **extra}
+    if tags is not None:
+        req["tags"] = tags
+    send(req)
+    tick(4)
+    got = take()
+    return got, next((m for m in of_type(got, "chart") if (m["cx"], m["cy"]) == (0, 0)), {})
+
+
+def by_kind(rows):
+    return sorted(rows, key=lambda r: r[0])
+
+
+stop_row = ["s", fixed(16), fixed(16), "Iron"]
+_, c_s = lay_chart({"lay": "s"})
+check(c_s.get("ov") == [stop_row] and c_s.get("z"), f"res 1 with lay s: only the stop's row: {c_s.get('ov')}")
+_, c_sb = lay_chart({"lay": "sb"})
+check(by_kind(c_sb.get("ov", [])) == by_kind([stop_row, ["b", fixed(10.5), fixed(10.5)]]),
+      f"res 1 with lay sb: the stop and the robot, no poles: {c_sb.get('ov')}")
+_, c_e = lay_chart({"lay": "e"})
+check([r[0] for r in c_e.get("ov", [])] == ["e", "e"] and ["e", fixed(20.5), fixed(20.5), 2.5] in c_e.get("ov", []),
+      f"res 1 with lay e: the poles' supply areas, no wires: {c_e.get('ov')}")
+_, c_w = lay_chart({"lay": "w"})
+wires1 = [r for r in c_w.get("ov", []) if r[0] == "w"]
+check(wires1 == [["w", fixed(20.5), fixed(20.5), fixed(25.5), fixed(20.5)]] and len(c_w.get("ov", [])) == 1,
+      f"res 1 with lay w: the copper wire once and nothing else: {c_w.get('ov')}")
+_, c_none = lay_chart({})
+check("ov" not in c_none and c_none.get("z"), f"res 1 without lay: no ov: {sorted(c_none)}")
+_, c_junk = lay_chart({"lay": "xq"})
+check("ov" not in c_junk, f"res 1 with only unknown letters in lay: as without lay: {sorted(c_junk)}")
+_, c_xs = lay_chart({"lay": "xs"})
+check(c_xs.get("ov") == [stop_row], f"unknown letters in lay are ignored: {c_xs.get('ov')}")
+_, c_same = lay_chart({"lay": "s", "h": [[0, 0, c_s.get("st")]]})
+check(c_same.get("same") == c_s.get("st") and c_same.get("ov") == [stop_row] and "z" not in c_same,
+      f"an answer with same carries ov too: {c_same}")
+got_t, _ = lay_chart({}, tags=1)
+check(len(of_type(got_t, "tags")) == 1, f"res 1 with tags 1 sends the tags: {len(of_type(got_t, 'tags'))} messages")
+got_nt, _ = lay_chart({})
+check(not of_type(got_nt, "tags"), "res 1 without tags sends no tags")
 for e in layer_ents:
     e.destroy()
 

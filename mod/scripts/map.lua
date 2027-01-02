@@ -490,14 +490,66 @@ local function rounded(v)
   return math.floor(v * 100 + 0.5) / 100
 end
 
+-- The entity types each kind of layer reads (the kinds are the letters of overlay's rows; `e` and `w`
+-- are both poles).
+local KIND_TYPES = {
+  e = { "electric-pole" },
+  w = { "electric-pole" },
+  t = { "ammo-turret", "electric-turret", "fluid-turret" },
+  l = { "roboport" },
+  s = { "train-stop" },
+  g = { "rail-signal", "rail-chain-signal" },
+  c = { "assembling-machine", "furnace" },
+  b = { "construction-robot", "logistic-robot" },
+}
+local KIND_ORDER = "ewtlsgcb"
+
+-- The kinds of a `lay` string (a request's, or a job's) as a set of letters. Other letters are dropped;
+-- nil when none is left.
+local function lay_string(lay)
+  if type(lay) ~= "string" then
+    return nil
+  end
+  local out = lay:gsub("[^ewtlsgcb]", "")
+  return out ~= "" and out or nil
+end
+
+-- The set of kinds in a lay string (from lay_string).
+local function kinds_of(lay)
+  local want = {}
+  for k in lay:gmatch(".") do
+    want[k] = true
+  end
+  return want
+end
+
+-- The entity types to search for the kinds in `want`, each once, and never an empty list.
+local function types_for(want)
+  local types, seen = {}, {}
+  for k in KIND_ORDER:gmatch(".") do
+    for _, t in ipairs(want[k] and KIND_TYPES[k] or {}) do
+      if not seen[t] then
+        seen[t] = true
+        types[#types + 1] = t
+      end
+    end
+  end
+  return types
+end
+
+-- Whether overlay rows of `kind` are wanted: `want` nil is all of them (the charts at other resolutions).
+local function wanted(want, kind)
+  return want == nil or want[kind] == true
+end
+
 -- [[kind, x, y (fixed), ...], ...] for the chunk at x0, y0: "e" pole and supply radius, "w" a copper
 -- wire from a pole to x2, y2, "t" turret
 -- and range, "l" roboport and logistic and construction radius, "s" train stop and name, "g" rail
 -- signal and state (defines.signal_state), "c" machine and recipe, "b" worker robot.
 -- Adds what stays put to `out`, and the signals ({entity, x, y}) whose state is read when it is
 -- sent to `signals`, for entities whose centre lies in the chunk's rows ya..yb (a chart is read in
--- strips, and an entity across two strips is found in both).
-local function overlay(found, own, x0, y0, ya, yb, out, signals)
+-- strips, and an entity across two strips is found in both). `want` is the set of kinds wanted (nil: all).
+local function overlay(found, own, x0, y0, ya, yb, out, signals, want)
   local function inside(p)
     return p.x >= x0 and p.x < x0 + CHUNK and p.y >= ya and p.y < yb
   end
@@ -508,12 +560,12 @@ local function overlay(found, own, x0, y0, ya, yb, out, signals)
     if e.force.name == own and inside(e.position) then
       local t = e.type
       local x, y = world.fixed(e.position.x), world.fixed(e.position.y)
-      if t == "electric-pole" or TURRET_TYPES[t] then
-        local r = radius(e.prototype, t)
+      if t == "electric-pole" then
+        local r = wanted(want, "e") and radius(e.prototype, t)
         if r then
-          out[#out + 1] = { t == "electric-pole" and "e" or "t", x, y, rounded(r) }
+          out[#out + 1] = { "e", x, y, rounded(r) }
         end
-        if t == "electric-pole" then
+        if wanted(want, "w") then
           -- Its copper wires, each once (from the pole with the lower unit number).
           local ok, connector = pcall(e.get_wire_connector, defines.wire_connector_id.pole_copper, false)
           for _, c in pairs(ok and connector and connector.connections or {}) do
@@ -523,27 +575,38 @@ local function overlay(found, own, x0, y0, ya, yb, out, signals)
             end
           end
         end
+      elseif TURRET_TYPES[t] then
+        local r = wanted(want, "t") and radius(e.prototype, t)
+        if r then
+          out[#out + 1] = { "t", x, y, rounded(r) }
+        end
       elseif t == "roboport" then
-        local r = radius(e.prototype, t)
+        local r = wanted(want, "l") and radius(e.prototype, t)
         if r then
           out[#out + 1] = { "l", x, y, rounded(r[1]), rounded(r[2]) }
         end
       elseif t == "train-stop" then
-        out[#out + 1] = { "s", x, y, e.backer_name or "" }
+        if wanted(want, "s") then
+          out[#out + 1] = { "s", x, y, e.backer_name or "" }
+        end
       elseif SIGNAL_TYPES[t] then
-        signals[#signals + 1] = { e, x, y }
+        if wanted(want, "g") then
+          signals[#signals + 1] = { e, x, y }
+        end
       elseif t == "assembling-machine" or t == "furnace" then
-        local ok, recipe = pcall(e.get_recipe)
-        if ok and recipe then
-          out[#out + 1] = { "c", x, y, recipe.name }
+        if wanted(want, "c") then
+          local ok, recipe = pcall(e.get_recipe)
+          if ok and recipe then
+            out[#out + 1] = { "c", x, y, recipe.name }
+          end
         end
       end
     end
   end
 end
 
--- The overlay as sent: what stays put, the signals' states now, and the robots there now.
-local function live_overlay(surface, own, x0, y0, fixed_part, signals)
+-- The overlay as sent: what stays put, the signals' states now, and the robots there now (`want` as in overlay).
+local function live_overlay(surface, own, x0, y0, fixed_part, signals, want)
   local out = {}
   for i, row in ipairs(fixed_part) do
     out[i] = row
@@ -558,7 +621,7 @@ local function live_overlay(surface, own, x0, y0, fixed_part, signals)
       out[#out + 1] = { "g", sig[2], sig[3], ok and state or 0 }
     end
   end
-  if #out < MAX_OVERLAY then
+  if #out < MAX_OVERLAY and wanted(want, "b") then
     -- (From the movers' last search where it covers the chunk (M.robots_in, set by movers.lua): a
     -- search of the chunk for every chunk asked for was the other half of a refresh's cost.)
     local robots = M.robots_in and M.robots_in(surface, own, x0, y0, x0 + CHUNK, y0 + CHUNK)
@@ -573,6 +636,18 @@ local function live_overlay(surface, own, x0, y0, fixed_part, signals)
     end
   end
   return out
+end
+
+-- The overlay rows of a res 1 chart asked for with `lay` (a set of kinds, from kinds_of): read now from the
+-- chunk's entities of those types, and never cached.
+local function lay_overlay(surface, own, cx, cy, want)
+  local x0, y0 = cx * CHUNK, cy * CHUNK
+  local found = surface.find_entities_filtered({
+    area = { { x0, y0 }, { x0 + CHUNK, y0 + CHUNK } }, type = types_for(want), force = own,
+  })
+  local fixed, signals = {}, {}
+  overlay(found, own, x0, y0, y0, y0 + CHUNK, fixed, signals, want)
+  return live_overlay(surface, own, x0, y0, fixed, signals, want)
 end
 
 ---------------------------------------------------------------------------------------------
@@ -652,7 +727,8 @@ tracker.listeners[#tracker.listeners + 1] = chunk_touched
 -- each an index into pal ([[r, g, b], ...], 0-based). n = 0 for a chunk not charted yet.
 -- At res 1 the chart is the game's own (send_text_chart): {t = "chart", cx, cy, n = 32, z, v, st} with z the
 -- encoded picture and v 1 when seen now, or {t = "chart", cx, cy, same, v} when the client holds it. No pal,
--- px or live parts then, and it is one job step.
+-- px or pollution then; `ov` only when the request asked for layers (`lay`), and then the job counts its
+-- entities first. Without `lay` it is one job step.
 --
 -- A chunk is charted as a job in slices under the work budget (budget.lua), so a busy chunk (a
 -- thousand entities and more) never makes one slow tick: first how many entities it has and its
@@ -677,10 +753,14 @@ end
 -- has it, as the price must not depend on what is module-local.
 local TEXT_CHART_PRICE = 6
 
--- What the job's next slice costs, in units.
+-- What the job's next slice costs, in units. A res 1 job with `lay` counts its entities first (2), then
+-- sends the chart at the price plus that count.
 local function job_price(job, res)
   if res == 1 then
-    return TEXT_CHART_PRICE
+    if not job.lay then
+      return TEXT_CHART_PRICE
+    end
+    return job.step < 0 and 2 or TEXT_CHART_PRICE + job.count
   end
   if job.step < 0 then
     return 2
@@ -768,7 +848,7 @@ local function packed(key, chart)
   return z, st
 end
 
--- Sends the res 1 chart of the job's chunk (see above).
+-- Sends the res 1 chart of the job's chunk (see above), with its `ov` rows when the job has `lay`.
 local function send_text_chart(surface, force, m)
   local cx, cy = m.job.cx, m.job.cy
   local si = surface.index
@@ -779,12 +859,18 @@ local function send_text_chart(surface, force, m)
   end
   local z, st = packed(si .. "," .. cx .. "," .. cy, chart)
   local v = force.is_chunk_visible(surface, { cx, cy }) and 1 or 0
+  local ov = m.job.lay and lay_overlay(surface, force.name, cx, cy, kinds_of(m.job.lay)) or nil
+  local msg
   if m.have and m.have[cx .. "," .. cy] == st then
-    transport.send_now({ t = "chart", cx = cx, cy = cy, si = si, same = st, v = v })
+    msg = { t = "chart", cx = cx, cy = cy, si = si, same = st, v = v }
     M.counts.same = M.counts.same + 1
   else
-    transport.send_now({ t = "chart", cx = cx, cy = cy, n = CHUNK, z = z, v = v, si = si, st = st })
+    msg = { t = "chart", cx = cx, cy = cy, n = CHUNK, z = z, v = v, si = si, st = st }
   end
+  if ov and #ov > 0 then
+    msg.ov = ov
+  end
+  transport.send_now(msg)
 end
 
 local function send_chart(surface, own, cx, cy, n, hit, st)
@@ -796,6 +882,18 @@ end
 -- One slice of the job in m.job; clears m.job when the chart is sent.
 local function chart_step(surface, force, m)
   if m.res == 1 then
+    local job = m.job
+    if job.lay and job.step < 0 then
+      -- The layers' entities are counted first: the send is priced by them (job_price). Stored in the job, so
+      -- every peer prices alike; no more than MAX_OVERLAY rows can come of them.
+      local area = { { job.cx * CHUNK, job.cy * CHUNK }, { job.cx * CHUNK + CHUNK, job.cy * CHUNK + CHUNK } }
+      local count = surface.count_entities_filtered({
+        area = area, type = types_for(kinds_of(job.lay)), force = force.name,
+      })
+      job.count = math.min(count, MAX_OVERLAY)
+      job.step = 0
+      return
+    end
     send_text_chart(surface, force, m)
     m.job = nil
     return
@@ -1076,6 +1174,8 @@ function M.request(cmd)
   end)
   local m = state()
   m.queue, m.head, m.res, m.job = queue, 1, res, nil
+  -- `lay`: the kinds of overlay rows wanted, for the game's own charts (res 1) only.
+  m.lay = res == 1 and lay_string(cmd.lay) or nil
   -- `h`: [[cx, cy, stamp], ...], the pictures the client holds (chart_same), by chunk.
   m.have = nil
   if type(cmd.h) == "table" then
@@ -1096,8 +1196,8 @@ function M.request(cmd)
   -- `si`: another surface's map (the map view's surface switcher); else the character's.
   local si = tonumber(cmd.si)
   m.si = si and game.get_surface(math.floor(si)) and math.floor(si) or nil
-  -- (The game's own charts are asked for every few seconds by a minimap: no tags with them.)
-  if res ~= 1 then
+  -- (The game's own charts are asked for every few seconds by a minimap: no tags with them, unless `tags` is 1.)
+  if res ~= 1 or tonumber(cmd.tags) == 1 then
     m.tags_dirty = true
   end
 end
@@ -1793,7 +1893,7 @@ function M.tick()
       end
       m.queue[m.head] = nil
       m.head = m.head + 1
-      m.job = { cx = entry[1], cy = entry[2], step = -1, started = game.tick }
+      m.job = { cx = entry[1], cy = entry[2], step = -1, started = game.tick, lay = m.lay }
     end
     local price = job_price(m.job, m.res)
     if not budget.can(price, "map", MAP_SHARE) then

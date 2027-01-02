@@ -2230,6 +2230,9 @@ def problems(msg):
         ov = msg.get("ov")
         if ov is not None:
             sizes = {"e": 4, "w": 5, "t": 4, "l": 5, "s": 4, "g": 4, "c": 4, "b": 3}
+            # The layers come with a picture (a `z`, `n` pixels or a `same`), never for an uncharted chunk.
+            if not ("same" in msg or "z" in msg or (_int(n) and n > 0)):
+                out.append(f"chart: ov comes with a picture or same, not for an uncharted chunk: {msg!r}")
             if not isinstance(ov, list):
                 out.append(f"chart: ov must be a list: {ov!r}")
             else:
