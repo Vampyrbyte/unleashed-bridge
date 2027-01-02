@@ -3011,7 +3011,9 @@ F.visible["0,0"] = True
 take()
 send({"t": "map", "cx1": 0, "cy1": 0, "cx2": 2, "cy2": 0, "res": 1})
 tick(3)
-pics = {(m["cx"], m["cy"]): m for m in of_type(take(), "chart")}
+got = take()
+pics = {(m["cx"], m["cy"]): m for m in of_type(got, "chart")}
+check(not of_type(got, "tags"), "no tags come with charts at res 1")
 p00, p10, p20 = pics.get((0, 0), {}), pics.get((1, 0), {}), pics.get((2, 0), {})
 hex00 = "".join("%02x" % ord(c) for c in chart_text(7))
 check(p00.get("z") == hex00 and p00.get("n") == 32 and p00.get("v") == 1,

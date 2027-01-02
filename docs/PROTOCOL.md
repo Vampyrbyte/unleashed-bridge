@@ -1056,13 +1056,13 @@ the force hasn't charted. Charts are immediate (not resent): ask again for any t
 
 `map` with `res` 1 asks for the game's own chart instead (`LuaForce.get_chunk_chart`, the picture the
 game's map draws: RGB565, 32 x 32 pixels, row by row from the north-west, low byte first), one per chunk,
-nearest the centre first, each in one step of the work budget (price 4). It comes as `{"t": "chart", cx, cy,
+nearest the centre first, each in one step of the work budget (price 6). It comes as `{"t": "chart", cx, cy,
 si, n: 32, z, v, st}`: `z` is the picture encoded as text (`helpers.encode_string`, zlib and base64),
 `v` is 1 when the force sees the chunk now (`LuaForce.is_chunk_visible`), and `st` is a hash of `z` (from
 its first character on: `h` = its length, then for each character `h` = (h × 31 + byte) mod 2147483647),
 so the client can name it in `h`. A held picture with the same stamp comes as `{"t": "chart", cx, cy, si,
 same: st, v}` with no `z`. An uncharted chunk is `n` 0 as above. There is no `pal`, `px`, `pol` or `ov` at
-res 1, and these charts are not cached.
+res 1, and no `tags` follow.
 
 `st` (optional, a whole number up to 2^53) is the picture's stamp: what it was made from (the chunk's
 change count, its entity count and `res`, `/f3d-perf chart_same`), left out when the chunk changed while

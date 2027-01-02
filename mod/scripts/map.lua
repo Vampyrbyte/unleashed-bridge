@@ -1096,7 +1096,10 @@ function M.request(cmd)
   -- `si`: another surface's map (the map view's surface switcher); else the character's.
   local si = tonumber(cmd.si)
   m.si = si and game.get_surface(math.floor(si)) and math.floor(si) or nil
-  m.tags_dirty = true
+  -- (The game's own charts are asked for every few seconds by a minimap: no tags with them.)
+  if res ~= 1 then
+    m.tags_dirty = true
+  end
 end
 
 -- {x, y (fixed), text, icon: [type, name] (optional)}: a new tag on the map.
